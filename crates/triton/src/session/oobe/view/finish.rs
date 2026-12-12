@@ -74,15 +74,25 @@ pub(super) fn finish_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
                 NodeKey::named("oobe-finish-sb"),
                 Icon::Lock,
                 "Secure Boot",
-                "Enrolled",
+                "Restart required",
             ));
         }
-        return section(
+        let summary = section(
             "Summary",
             SectionStyle::Group,
             list_group(ListFill::Container, &app.theme, rows),
             &app.theme,
         );
+        if res.secure_boot_enrolled {
+            return col().w_full().gap(16.0).child(summary).child(info_banner(
+                &app.theme,
+                Icon::Lock,
+                BannerTone::Warning,
+                "Finish Secure Boot setup after restarting",
+                Some("In MokManager, choose Enroll MOK and enter the password “mercury”. Once the key is enrolled, enable Secure Boot in firmware settings."),
+            ));
+        }
+        return summary;
     }
 
     info_banner(
