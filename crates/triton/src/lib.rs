@@ -14,6 +14,7 @@ mod alert;
 pub mod clock;
 pub mod crash;
 pub mod display_profiles;
+pub mod dock_pins;
 pub mod doctor;
 pub mod housekeeping;
 pub mod init;
@@ -69,10 +70,12 @@ pub mod testing {
     pub use crate::keys::KeyPress;
     pub use crate::media::MediaMsg;
     pub use crate::niri::ipc::NiriAction;
+    pub use crate::pictures::PictureKey;
     pub use crate::state::{
-        BarMode, FocusedWindow, OutputKey, ScreenCast, ShellStatusSnapshot, SurfaceRole,
+        BarMode, DockMode, FocusedWindow, OutputKey, ScreenCast, ShellStatusSnapshot, SurfaceRole,
         WindowInfo, WorkspaceInfo,
     };
+    pub use crate::surfaces::dock::{DOCK_HIDE_DELAY, DOCK_REVEAL_DELAY_DEFAULT, DockMsg};
     pub use crate::surfaces::notifications::TOAST_TIMEOUT;
     pub use crate::surfaces::notifications::card::NotifyMsg;
     pub use crate::surfaces::osd::{OsdPayload, Switch};

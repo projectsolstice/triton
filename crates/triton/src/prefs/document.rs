@@ -58,6 +58,10 @@ sections! {
         show_network: bool,
         show_disk: bool,
     }
+    dock: Dock {
+        mode: String,
+        magnification: bool,
+    }
     quick_settings: QuickSettings {
         tiles: String,
     }
@@ -117,6 +121,11 @@ impl From<&Prefs> for Document {
             BarMode::Pinned => "pinned",
             BarMode::Hidden => "hidden",
         };
+        let dock = match prefs.dock_mode {
+            DockMode::Autohide => "autohide",
+            DockMode::Pinned => "pinned",
+            DockMode::Hidden => "hidden",
+        };
         let delay = u64::try_from(prefs.reveal_delay.as_millis()).unwrap_or(120);
         let (schedule, from, to) = match prefs.theme_schedule {
             Schedule::Off => ("off", 7 * 60, 19 * 60),
@@ -168,6 +177,11 @@ impl From<&Prefs> for Document {
                 show_gpu: Some(prefs.bar_stats.gpu),
                 show_network: Some(prefs.bar_stats.network),
                 show_disk: Some(prefs.bar_stats.disk),
+                ..Default::default()
+            },
+            dock: Dock {
+                mode: Some((dock).to_owned()),
+                magnification: Some(prefs.dock_magnification),
                 ..Default::default()
             },
             quick_settings: QuickSettings {
@@ -367,6 +381,15 @@ impl Document {
             Some("pinned") => prefs.bar_mode = BarMode::Pinned,
             Some("hidden") => prefs.bar_mode = BarMode::Hidden,
             _ => {}
+        }
+        match self.dock.mode.as_deref() {
+            Some("autohide") => prefs.dock_mode = DockMode::Autohide,
+            Some("pinned") => prefs.dock_mode = DockMode::Pinned,
+            Some("hidden") => prefs.dock_mode = DockMode::Hidden,
+            _ => {}
+        }
+        if let Some(v) = self.dock.magnification {
+            prefs.dock_magnification = v;
         }
         if let Some(ms) = self.bar.reveal_delay.filter(|ms| *ms <= 2000) {
             prefs.reveal_delay = Duration::from_millis(ms);

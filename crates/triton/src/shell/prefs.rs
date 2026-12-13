@@ -11,6 +11,7 @@ use super::events::redraw;
 use super::writes::Target;
 use super::{SurfaceId, TritonShell};
 use crate::TimerTag;
+use crate::dock_pins::DockPins;
 use crate::notice_apps::NoticeApps;
 use crate::prefs::{Accent, Prefs, SuspendAfter};
 use crate::theme::pipeline;
@@ -25,6 +26,7 @@ impl TritonShell {
         // There is nothing on screen yet for these to move.
         let _ = self.use_prefs(&prefs, Instant::now());
         self.load_notice_apps(&file);
+        self.load_dock_pins(&file);
         if let Some(profiles) = crate::display_profiles::file_beside(&file) {
             match crate::display_profiles::Profiles::load(profiles) {
                 Some(profiles) => self.state.display_profiles = profiles,
@@ -39,6 +41,10 @@ impl TritonShell {
 
     fn load_notice_apps(&mut self, prefs_file: &Path) {
         self.state.notice_apps = NoticeApps::load(prefs_file.to_path_buf());
+    }
+
+    fn load_dock_pins(&mut self, prefs_file: &Path) {
+        self.state.dock_pins = DockPins::load(prefs_file.to_path_buf());
     }
 
     /// One of the shell's own files was written: take up what it now says,
@@ -57,6 +63,7 @@ impl TritonShell {
             return Vec::new();
         };
         self.load_notice_apps(&file);
+        self.load_dock_pins(&file);
         let Some(prefs) = Prefs::reload(&file) else {
             self.files.prefs = Some((file, held));
             return self.system_note("config.json has a mistake; nothing was changed", now);
@@ -89,6 +96,7 @@ impl TritonShell {
             variant: was.variant,
             reduce_motion: was.reduce_motion,
             bar_mode: was.bar_mode,
+            dock_mode: was.dock_mode,
             purge: was.purge,
             keep_awake: was.keep_awake,
             ..*prefs
@@ -100,7 +108,9 @@ impl TritonShell {
         let mut cmds = self.apply_theme(Some(Box::new(scheme)), Some(prefs.variant), None);
         cmds.extend(self.set_reduce_motion(prefs.reduce_motion, now));
         cmds.extend(self.set_bar_mode(prefs.bar_mode, now));
+        cmds.extend(self.set_dock_mode(prefs.dock_mode, now));
         self.bar.set_reveal_delay(prefs.reveal_delay);
+        self.dock.set_reveal_delay(prefs.reveal_delay);
         self.set_purge(prefs.purge);
         self.use_twelve_hour(prefs.twelve_hour);
         cmds.extend(self.set_keep_awake(prefs.keep_awake, now));

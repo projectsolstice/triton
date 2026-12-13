@@ -12,6 +12,7 @@ mod caffeinate;
 mod calendar;
 mod color;
 mod displays;
+mod dock;
 mod drives;
 mod events;
 mod input;
@@ -66,6 +67,7 @@ use crate::state::{
 };
 use crate::surfaces::bar::BarController;
 use crate::surfaces::display_label;
+use crate::surfaces::dock::{DockController, DockMsg};
 use crate::surfaces::notifications::card::NotifyMsg;
 use crate::surfaces::notifications::toasts;
 use crate::surfaces::osd;
@@ -163,6 +165,8 @@ pub enum ShellMessage {
     Switcher(SwitcherMsg),
     /// Something done in the Settings window.
     Settings(SettingsMsg),
+    /// Interaction with the bottom Dock.
+    Dock(DockMsg),
 }
 
 /// Where the shell keeps what outlasts it, each set by its own `set_*_file`,
@@ -224,6 +228,7 @@ struct LockSession {
 pub struct TritonShell {
     state: ShellState,
     bar: BarController,
+    dock: DockController,
     registry: OutputRegistry,
     wallpapers: WallpaperSet,
     runtime: RuntimeHandles,
@@ -295,6 +300,7 @@ impl TritonShell {
         let mut shell = Self {
             state,
             bar: BarController::default(),
+            dock: DockController::default(),
             registry: OutputRegistry {
                 name_to_key: HashMap::new(),
                 key_to_name: HashMap::new(),
@@ -657,6 +663,7 @@ impl TritonShell {
             }
             SurfaceRole::Background
             | SurfaceRole::Bar
+            | SurfaceRole::Dock
             | SurfaceRole::Toasts
             | SurfaceRole::Settings
             | SurfaceRole::Monitor
@@ -709,6 +716,7 @@ impl TritonShell {
             }
             ShellMessage::QuickSettings(msg) => self.update_quick_settings(msg, now),
             ShellMessage::Settings(msg) => self.update_settings(msg, now),
+            ShellMessage::Dock(msg) => self.update_dock(id, msg, now),
             ShellMessage::Launcher(msg) => self.update_launcher(msg, now),
             ShellMessage::Clipboard(msg) => self.update_clipboard(msg, now),
             ShellMessage::Cheatsheet(msg) => self.update_cheatsheet(msg, now),
@@ -825,6 +833,7 @@ impl TritonShell {
                 cmds.extend(self.follow_monitor(now));
                 cmds
             }
+            TimerTag::Dock(timer, output) => self.dock.on_timer(timer, output, &self.state, now),
         }
     }
 }
@@ -854,6 +863,17 @@ impl ShellApp for TritonShell {
                         output: output_key,
                     },
                     bar_spec,
+                ));
+            }
+            if let Some(dock_spec) =
+                DockController::surface_spec(self.state.prefs.dock_mode, output)
+            {
+                specs.push((
+                    SurfaceId {
+                        role: SurfaceRole::Dock,
+                        output: output_key,
+                    },
+                    dock_spec,
                 ));
             }
         }
@@ -953,6 +973,10 @@ impl ShellApp for TritonShell {
                 let output_name = self.output_name(id.output).unwrap_or("");
                 self.bar.view(id, output_name, &self.state, ctx)
             }
+            SurfaceRole::Dock => {
+                let output_name = self.output_name(id.output).unwrap_or("");
+                self.dock.view(id, output_name, &self.state, ctx)
+            }
             SurfaceRole::Osd => match self.state.osd.as_ref().filter(|o| here(&o.output)) {
                 Some(osd) => {
                     let saver = self
@@ -1028,6 +1052,9 @@ impl ShellApp for TritonShell {
             SurfaceRole::Bar => self
                 .bar
                 .is_animating(id.output, self.state.prefs.bar_mode, now),
+            SurfaceRole::Dock => self
+                .dock
+                .is_animating(id.output, self.state.prefs.dock_mode, now),
             // Enter and exit, and the wallpaper's crossfade, run on the
             // engine's animator.
             SurfaceRole::Background
@@ -1107,6 +1134,11 @@ impl ShellApp for TritonShell {
         let Some(output_name) = self.output_name(id.output).map(str::to_owned) else {
             return Vec::new();
         };
+        if id.role == SurfaceRole::Dock {
+            return self
+                .dock
+                .on_pointer_enter(id, pos.1, &self.state, &output_name, now);
+        }
         self.bar
             .on_pointer_enter(id, pos.1, &self.state, &output_name, now)
     }
@@ -1145,6 +1177,9 @@ impl ShellApp for TritonShell {
     ) -> Vec<AppCommand<Self::SurfaceId, Self::Timer>> {
         if id.role == SurfaceRole::Screenshot {
             return self.hold_screenshot(false, now);
+        }
+        if id.role == SurfaceRole::Dock {
+            return self.dock.on_pointer_leave(id, &self.state, now);
         }
         self.bar.on_pointer_leave(id, &self.state, now)
     }

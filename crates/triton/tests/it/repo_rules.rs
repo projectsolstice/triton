@@ -276,6 +276,7 @@ fn layer_namespaces_are_triton_role() {
         match role {
             SurfaceRole::Background
             | SurfaceRole::Bar
+            | SurfaceRole::Dock
             | SurfaceRole::Osd
             | SurfaceRole::Toasts
             | SurfaceRole::Screenshot
@@ -296,6 +297,7 @@ fn layer_namespaces_are_triton_role() {
     let mut roles = vec![
         SurfaceRole::Background,
         SurfaceRole::Bar,
+        SurfaceRole::Dock,
         SurfaceRole::Osd,
         SurfaceRole::Toasts,
         SurfaceRole::Screenshot,

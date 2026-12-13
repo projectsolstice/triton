@@ -4,6 +4,7 @@
 pub mod bar;
 pub mod bar_layout;
 pub(crate) mod display_label;
+pub mod dock;
 pub(crate) mod notifications;
 pub(crate) mod osd;
 pub mod panel;

@@ -92,6 +92,7 @@ fn render_layer_rules_body(out: &mut String, variant: Variant, bar_mode: BarMode
         .map(|kind| (kind.namespace(), kind.material()));
     let surfaces = [
         (SurfaceRole::Bar.namespace(), bar_material),
+        (SurfaceRole::Dock.namespace(), Material::Glass),
         (SurfaceRole::Osd.namespace(), Material::Glass),
         (SurfaceRole::Preview.namespace(), Material::Glass),
         (SurfaceRole::Switcher.namespace(), Material::Thick),

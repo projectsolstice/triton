@@ -31,13 +31,14 @@ fn reconciles_surfaces_across_multi_output_hotplug_and_removal() {
     let mut shell = TritonShell::new(BackendMode::Fake);
     let mut session = HeadlessSession::<ShellMessage>::new((1920.0, 1080.0), 1.0);
 
-    // Fake dev backend starts with synthetic eDP-1 (Background + Bar, no OSD).
+    // Fake dev backend starts with synthetic eDP-1 (Background + Bar + Dock, no OSD).
     let initial = role_output_set(&shell);
     assert_eq!(
         initial,
         BTreeSet::from([
             (SurfaceRole::Background, "eDP-1".to_owned()),
             (SurfaceRole::Bar, "eDP-1".to_owned()),
+            (SurfaceRole::Dock, "eDP-1".to_owned()),
         ])
     );
 
@@ -52,8 +53,10 @@ fn reconciles_surfaces_across_multi_output_hotplug_and_removal() {
         BTreeSet::from([
             (SurfaceRole::Background, "eDP-1".to_owned()),
             (SurfaceRole::Bar, "eDP-1".to_owned()),
+            (SurfaceRole::Dock, "eDP-1".to_owned()),
             (SurfaceRole::Background, "DP-1".to_owned()),
             (SurfaceRole::Bar, "DP-1".to_owned()),
+            (SurfaceRole::Dock, "DP-1".to_owned()),
         ])
     );
 
@@ -66,6 +69,7 @@ fn reconciles_surfaces_across_multi_output_hotplug_and_removal() {
         BTreeSet::from([
             (SurfaceRole::Background, "DP-1".to_owned()),
             (SurfaceRole::Bar, "DP-1".to_owned()),
+            (SurfaceRole::Dock, "DP-1".to_owned()),
         ])
     );
 }
@@ -112,12 +116,15 @@ fn bar_mode_transitions_reconcile_autohide_pinned_and_hidden() {
     session.render_surface(&mut shell, pinned_bar.0, pinned_bar.1.sizing);
     assert!(!session.draw_list().batches.is_empty());
 
-    // Switch to Hidden: Bar unmounts while Background remains.
+    // Switch to Hidden: Bar unmounts while Background and Dock remain.
     tx.send(ShellEvent::SetBarMode(BarMode::Hidden)).unwrap();
     let _ = session.drain_events(&mut shell, &rx, TritonShell::handle_event);
     assert_eq!(
         role_output_set(&shell),
-        BTreeSet::from([(SurfaceRole::Background, "eDP-1".to_owned())])
+        BTreeSet::from([
+            (SurfaceRole::Background, "eDP-1".to_owned()),
+            (SurfaceRole::Dock, "eDP-1".to_owned()),
+        ])
     );
 
     // ToggleBarHidden restores the last visible mode (Pinned).
@@ -201,7 +208,7 @@ fn fake_dev_backend_has_synthetic_state_while_real_services_starts_clean() {
     assert_eq!(fake.state().outputs.len(), 1);
     assert_eq!(fake.state().workspaces.len(), 4);
     assert!(fake.state().focused_window.is_some());
-    assert_eq!(fake.surfaces().len(), 2);
+    assert_eq!(fake.surfaces().len(), 3);
 
     let real = TritonShell::new(BackendMode::RealServices);
     assert_eq!(real.state().backend, BackendMode::RealServices);

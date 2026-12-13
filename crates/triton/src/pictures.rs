@@ -14,8 +14,8 @@ use triton_services::{NotificationImage, TrayIcon, TrayItem, icons};
 
 /// Longest side kept after decoding; enough for any in-panel use at 2×.
 const MAX_SIDE: u32 = 128;
-/// Icons are only ever drawn small.
-const ICON_SIDE: u32 = 80;
+/// Icons are drawn up to 64 logical px (magnified dock) at 2× HiDPI.
+const ICON_SIDE: u32 = 128;
 /// Longest side kept for a clipboard preview.
 const PREVIEW_SIDE: u32 = 768;
 /// Longest side of a wallpaper thumbnail: its width at twice the scale.

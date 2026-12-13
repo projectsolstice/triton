@@ -105,7 +105,7 @@ pub fn connected_corners(index: usize, count: usize, end: f32) -> [f32; 4] {
 /// to read as one (a toolbar panel around a segmented group, a track around its
 /// thumb). It is not for loose layout: a card's corner stays its own token no matter
 /// what sits 20 px inside it, as in Material.
-pub fn concentric(inner: f32, inset: f32) -> f32 {
+pub const fn concentric(inner: f32, inset: f32) -> f32 {
     inner + inset
 }
 
