@@ -395,6 +395,11 @@ const ENTRIES: &[Entry] = &[
         Page::Shortcuts,
     ),
     entry(
+        "Window switcher",
+        "alt+tab alt tab scope workspace monitor output all",
+        Page::Windows,
+    ),
+    entry(
         "Apps and commands",
         "shortcuts terminal spawn",
         Page::Shortcuts,

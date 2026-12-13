@@ -1267,6 +1267,8 @@ pub enum Command {
     AuthRespond(PromptId, Secret),
     /// Dismiss it.
     AuthCancel(PromptId),
+    /// Capture one-shot thumbnails for these niri window ids.
+    CaptureWindows(Vec<u64>),
 }
 
 /// What did not happen.
@@ -1324,6 +1326,21 @@ impl PartialEq for Coordinates {
 
 impl Eq for Coordinates {}
 
+/// Writable built-in backlight range (`1..=100`): raw 0 is never written
+/// directly; powering off monitors is an explicit DPMS step at 1%.
+pub fn clamp_brightness(percent: u8) -> u8 {
+    percent.clamp(1, 100)
+}
+
+/// A captured window thumbnail in straight RGBA8.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowPreview {
+    pub window: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// Something the services tell the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -1376,6 +1393,8 @@ pub enum Event {
     /// The microphone's level, from 0 to 100, while
     /// [`Command::WatchMicLevel`] is on.
     MicLevel(u8),
+    /// A one-shot window thumbnail captured over `ext-image-copy-capture-v1`.
+    WindowPreview(WindowPreview),
 }
 
 #[cfg(test)]

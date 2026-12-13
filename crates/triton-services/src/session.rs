@@ -111,12 +111,18 @@ impl BacklightWatch {
 impl Backlight {
     fn percent(&self) -> Option<u8> {
         let raw = read_number(&self.dir.join("brightness"))?;
-        Some(((u64::from(raw) * 100 + u64::from(self.max) / 2) / u64::from(self.max)) as u8)
+        if raw == 0 {
+            return Some(0);
+        }
+        let pct = ((u64::from(raw) * 100 + u64::from(self.max) / 2) / u64::from(self.max)) as u8;
+        Some(pct.max(1))
     }
 
-    /// Raw value for `percent`. Never zero: a black panel is a lockout.
+    /// Raw value for `percent`. Clamped to `1..=100` so the panel never goes
+    /// dark-without-DPMS; powering off monitors is an explicit step at 1%.
     fn raw(&self, percent: u8) -> u32 {
-        let raw = u64::from(self.max) * u64::from(percent.min(100)) / 100;
+        let p = u64::from(crate::model::clamp_brightness(percent));
+        let raw = (u64::from(self.max) * p + 50) / 100;
         u32::try_from(raw).unwrap_or(self.max).max(1)
     }
 }
@@ -609,7 +615,7 @@ async fn handle(
                 )
                 .await;
             match result {
-                Ok(_) => brightness.show(Some(percent.min(100))),
+                Ok(_) => brightness.show(Some(crate::model::clamp_brightness(percent))),
                 Err(err) => {
                     warn!(%err, "setting brightness failed");
                     sink.event(Event::Failed(Failure::Brightness));
@@ -691,7 +697,8 @@ mod tests {
         let light = find_backlight(tmp.path()).expect("backlight");
         assert_eq!(light.name, "amdgpu_bl1");
         assert_eq!(light.percent(), Some(50));
-        assert_eq!(light.raw(0), 1);
+        assert_eq!(light.raw(0), light.raw(1));
+        assert_eq!(light.raw(1), 3);
         assert_eq!(light.raw(100), 255);
         assert_eq!(light.raw(200), 255);
     }

@@ -1041,7 +1041,9 @@ pub fn apply(current: &SystemState, command: &Command, now: SystemTime) -> Vec<U
         | Command::OpenPath(_)
         | Command::ReadMeasurement(_) => {}
         Command::SetBrightness(percent) => {
-            next.brightness = next.brightness.map(|_| (*percent).min(100));
+            next.brightness = next
+                .brightness
+                .map(|_| crate::model::clamp_brightness(*percent));
         }
         Command::SetPowerProfile(profile) => next.power.active_profile = Some(*profile),
         Command::HoldPowerSaver(hold) if *hold != next.power.saver_held => {
@@ -1084,7 +1086,8 @@ pub fn apply(current: &SystemState, command: &Command, now: SystemTime) -> Vec<U
         | Command::OpenDrive(_)
         | Command::EjectDrive(_)
         | Command::ForceEjectDrive(_)
-        | Command::EnrollThunderbolt(_) => {}
+        | Command::EnrollThunderbolt(_)
+        | Command::CaptureWindows(_) => {}
         Command::SetStreamVolume(..) | Command::SetStreamMuted(..) => next.audio.take(command),
         Command::SetRealName(name) => {
             if let Some(account) = &mut next.account {

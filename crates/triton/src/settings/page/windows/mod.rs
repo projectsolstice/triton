@@ -289,6 +289,22 @@ pub(super) fn body(
         page.push(group("", rows, state));
     }
 
+    let scopes = crate::surfaces::switcher::SwitcherScope::ALL.map(|scope| {
+        (
+            scope.label().to_owned(),
+            state.prefs.switcher_scope == scope,
+            SettingsMsg::SwitcherScope(scope),
+        )
+    });
+    page.push(group(
+        "Window switcher",
+        [Setting::new("Alt+Tab scope")
+            .subtitle("Which windows appear in the switcher")
+            .below(choice("settings-switcher-scope", scopes, state))
+            .build(state)],
+        state,
+    ));
+
     page.extend(window_rules_section(state, ctx));
     page
 }

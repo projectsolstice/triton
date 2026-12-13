@@ -8,11 +8,13 @@ use triton_design::icon::{Icon, IconStyle};
 use triton_design::shape::SIZE;
 use triton_design::swatch;
 use triton_design::typography::TypeStyle;
-use triton_engine::{Corners, Element, FontSpec, Gradient, Rgba, box_, col, icon, row, text};
-use triton_kit::Theme;
-use triton_kit::empty_state;
+use triton_engine::{
+    Corners, Element, FontSpec, Gradient, Rgba, ViewContext, box_, col, icon, row, text,
+};
+use triton_kit::{Button, ButtonSize, ButtonTone, Theme, button, empty_state};
 use triton_services::{DayWeather, Weather};
 
+use super::centre::CentreMsg;
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use crate::weather::{age, condition, degrees, imperial, stale, wind};
@@ -49,7 +51,14 @@ fn chip(glyph: Icon, value: String, label: &str, theme: &Theme) -> Element<Shell
         .child(
             col()
                 .min_w(0.0)
-                .child(text(value, TypeStyle::LABEL_L, on(theme)).truncate())
+                .child(
+                    text(
+                        value,
+                        FontSpec::from(TypeStyle::LABEL_L).tabular(),
+                        on(theme),
+                    )
+                    .truncate(),
+                )
                 .child(text(label.to_owned(), TypeStyle::BODY_S, quiet(theme)).truncate()),
         )
 }
@@ -58,6 +67,7 @@ fn now_column(
     weather: &Weather,
     automatic: bool,
     far: bool,
+    twelve_hour: bool,
     at: Timestamp,
     theme: &Theme,
 ) -> Element<ShellMessage> {
@@ -100,8 +110,9 @@ fn now_column(
     // The next hour's chance of rain.
     let rain = weather.hours.get(1).map_or(0, |hour| hour.rain);
     let today = weather.days.first();
+    let clock_fmt = if twelve_hour { "%-I:%M %p" } else { "%H:%M" };
     let clock = |at: Option<jiff::civil::Time>| {
-        at.map_or_else(|| "—".to_owned(), |t| t.strftime("%H:%M").to_string())
+        at.map_or_else(|| "—".to_owned(), |t| t.strftime(clock_fmt).to_string())
     };
     let pair = |first: Element<ShellMessage>, second: Element<ShellMessage>| {
         row().w_full().gap(m::GRID_GAP).child(first).child(second)
@@ -172,7 +183,7 @@ fn now_column(
     col().h_full().gap(m::GRID_GAP).child(head).child(chips)
 }
 
-fn hours(weather: &Weather, far: bool, theme: &Theme) -> Element<ShellMessage> {
+fn hours(weather: &Weather, far: bool, twelve_hour: bool, theme: &Theme) -> Element<ShellMessage> {
     let column = |label: String, glyph: Icon, temperature: String| {
         col()
             .flex_1()
@@ -184,16 +195,21 @@ fn hours(weather: &Weather, far: bool, theme: &Theme) -> Element<ShellMessage> {
                 quiet(theme),
             ))
             .child(icon(glyph, IconStyle::Outlined, SIZE.icon_s, on(theme)))
-            .child(text(temperature, TypeStyle::LABEL_L, on(theme)))
+            .child(text(
+                temperature,
+                FontSpec::from(TypeStyle::LABEL_L).tabular(),
+                on(theme),
+            ))
     };
     let now = column(
         "Now".to_owned(),
         condition(weather.now.code, weather.now.day).0,
         degrees(weather.now.temperature, far),
     );
+    let hour_fmt = if twelve_hour { "%-I %p" } else { "%H:%M" };
     let later = weather.hours.iter().skip(1).take(7).map(|hour| {
         column(
-            hour.at.strftime("%H:%M").to_string(),
+            hour.at.strftime(hour_fmt).to_string(),
             condition(hour.code, hour.day).0,
             degrees(hour.temperature, far),
         )
@@ -315,6 +331,29 @@ fn week(weather: &Weather, width: f32, far: bool, theme: &Theme) -> Element<Shel
         }))
 }
 
+/// Centered empty state shown across the panel when weather is not configured or loaded yet.
+pub(super) fn empty(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage> {
+    let theme = &state.theme;
+    let setup = button(
+        theme,
+        ctx.widgets(),
+        Button::new("weather-settings", "Weather settings")
+            .tone(ButtonTone::Veil)
+            .size(ButtonSize::S)
+            .on_click(|| ShellMessage::Centre(CentreMsg::OpenCalendarSettings)),
+    );
+    col()
+        .items_center()
+        .gap(m::GAP)
+        .child(empty_state(
+            Some(Icon::Cloud),
+            "No weather yet",
+            Some("Choose a city or turn on automatic location in Settings"),
+            theme,
+        ))
+        .child(setup)
+}
+
 /// The two columns, the right one `width` wide.
 pub(super) fn view(
     width: f32,
@@ -327,12 +366,13 @@ pub(super) fn view(
         return (box_(), col().h_full().child(nothing));
     };
     let far = imperial(state.weather.units, state.imperial);
+    let twelve = state.prefs.twelve_hour;
     let dim = if stale(weather, at) { m::STALE } else { 1.0 };
-    let left = now_column(weather, state.weather.automatic, far, at, theme).opacity(dim);
+    let left = now_column(weather, state.weather.automatic, far, twelve, at, theme).opacity(dim);
     let right = col()
         .h_full()
         .opacity(dim)
-        .child(hours(weather, far, theme))
+        .child(hours(weather, far, twelve, theme))
         .child(box_().h(list::GROUP_GAP))
         .child(week(weather, width, far, theme).flex_1());
     (left, right)

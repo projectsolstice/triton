@@ -94,6 +94,7 @@ pub enum SettingsMsg {
     BarMode(BarMode),
     RevealDelay(Duration),
     KeyHints(bool),
+    SwitcherScope(crate::surfaces::switcher::SwitcherScope),
     /// Which of the machine's readings the bar shows.
     BarStats(crate::state::BarStats),
     /// Put an item in a section of the bar, at its end, or off the bar.

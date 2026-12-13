@@ -17,6 +17,7 @@ pub mod autologin;
 mod bluetooth;
 mod bluetooth_agent;
 mod calendar;
+mod capture;
 mod charge;
 mod clipboard;
 mod dbus;
@@ -88,6 +89,7 @@ pub use model::{
     PromptId, PromptKind, Proxy, ProxyMode, Repeat, RestartInto, RestartTarget, Secret,
     SessionAction, SessionCaps, SoundSource, SystemState, TimeState, TrayEntry, TrayIcon, TrayItem,
     TrayMenu, Update, Urgency, Vpn, Weather, WeatherNow, WifiDetails, WifiSecurity, WifiShare,
+    WindowPreview,
 };
 pub use night_light::wayland_socket_from_env;
 pub use polkit::Helper as PolkitHelper;

@@ -10,7 +10,7 @@ use triton_design::icon::{Icon, IconStyle};
 use triton_design::material::Material;
 use triton_design::shape::SIZE;
 use triton_design::typography::{TypeStyle, Weight};
-use triton_engine::{Element, NodeKey, Rgba, ViewContext, box_, icon, row, text};
+use triton_engine::{Element, FontSpec, NodeKey, Rgba, ViewContext, box_, icon, row, text};
 use triton_kit::MaterialExt;
 use triton_kit::{
     CapsHint, PasswordField, PasswordStatus, PasswordStyle, TextInputState, password_field,
@@ -163,7 +163,11 @@ fn waiting(app: &LockApp) -> Option<Part> {
                     .rounded(m::COUNT / 2.0)
                     .smoothing(0.0)
                     .bg(theme.veil_hi())
-                    .child(text(count.to_string(), TypeStyle::CAPTION, s.on_surface)),
+                    .child(text(
+                        count.to_string(),
+                        FontSpec::from(TypeStyle::CAPTION).tabular(),
+                        s.on_surface,
+                    )),
             );
         }
         pill = pill.child(one);
@@ -288,7 +292,7 @@ fn battery(app: &LockApp) -> Option<Part> {
             .child(glyph(which, tone))
             .child(text(
                 format!("{}%", battery.percent),
-                TypeStyle::LABEL_L,
+                FontSpec::from(TypeStyle::LABEL_L).tabular(),
                 tone,
             )),
     )
