@@ -15,7 +15,8 @@ use triton_engine::{
     row, text,
 };
 use triton_kit::{
-    ButtonSize, ButtonTone, CapPart, IconButton, KeyHint, hint_strip, icon_button, panel,
+    Button, ButtonSize, ButtonTone, CapPart, IconButton, KeyHint, button, hint_strip, icon_button,
+    panel,
 };
 
 use super::{Card, Effect, Placement};
@@ -42,6 +43,7 @@ pub enum WallpaperMsg {
     Key(KeyPress),
     /// A picture is tried on, and kept the second time; a folder is opened.
     Pick(usize),
+    Shortcut(PathBuf),
     /// Go to the folder this one is in.
     Up,
 }
@@ -192,6 +194,10 @@ impl State {
                 }
                 return self.select(at, state);
             }
+            WallpaperMsg::Shortcut(path) => {
+                self.depth = 0;
+                return vec![Effect::BrowseWallpapers(path)];
+            }
             WallpaperMsg::Up => return self.up(state),
         }
         Vec::new()
@@ -336,7 +342,7 @@ fn dock(
             .disabled(listed.path.parent().is_none())
             .on_click(|| send(WallpaperMsg::Up)),
     );
-    let header = row()
+    let mut header = row()
         .w_full()
         .items_center()
         .gap(m::SWATCH_GAP)
@@ -351,6 +357,19 @@ fn dock(
                 .truncate(),
             ),
         );
+
+    for (label, path) in &listed.shortcuts {
+        let target = path.clone();
+        header = header.child(button(
+            theme,
+            ctx.widgets(),
+            Button::new(format!("wallpapers-{label}"), *label)
+                .tone(ButtonTone::Veil)
+                .size(ButtonSize::S)
+                .disabled(path == &listed.path)
+                .on_click(move || send(WallpaperMsg::Shortcut(target.clone()))),
+        ));
+    }
 
     let in_use = view.before.on(state.target_output_name());
     let height = m::THUMB_HEIGHT + m::CAPTION_GAP + m::CAPTION;
@@ -405,16 +424,23 @@ fn dock(
 fn palette(view: &State, state: &ShellState) -> Element<ShellMessage> {
     let theme = &state.theme;
     let s = &theme.scheme;
-    let name = view
+    let active = view
         .tried
-        .as_deref()
+        .as_ref()
+        .or_else(|| view.before.on(state.target_output_name()));
+    let picture = state
+        .wallpapers
+        .images
+        .iter()
+        .find(|w| Some(&w.path) == active);
+    let name = picture
+        .map(|w| w.name.clone())
         .or_else(|| {
-            view.before
-                .on(state.target_output_name())
-                .map(PathBuf::as_path)
+            active?
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
         })
-        .and_then(Path::file_stem)
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        .unwrap_or_default();
     let swatches = [
         s.primary,
         s.secondary,
@@ -422,7 +448,9 @@ fn palette(view: &State, state: &ShellState) -> Element<ShellMessage> {
         s.primary_container,
         s.secondary_container,
     ];
-    let note = if view.tried.is_some() {
+    let note = if let Some(artist) = picture.and_then(|w| w.artist.as_deref()) {
+        artist
+    } else if view.tried.is_some() {
         "The desktop keeps these when you set it."
     } else {
         "Browse to try another on your desktop."

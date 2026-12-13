@@ -75,13 +75,14 @@ impl TritonShell {
         let spawned = thread::Builder::new()
             .name("triton-wallpapers".to_owned())
             .spawn(move || {
-                let folder = folder.or_else(|| {
-                    let (home, config) = xdg::home().zip(xdg::config_home())?;
+                if let Some((home, config)) = xdg::home().zip(xdg::config_home()) {
                     let pictures = wallpaper_library::pictures_dir(&home, &config);
-                    Some(wallpaper_library::start_dir(in_use.as_deref(), &pictures))
-                });
-                if let Some(folder) = folder {
-                    let listed = wallpaper_library::list(&folder);
+                    let listed = wallpaper_library::browse(
+                        folder.as_deref(),
+                        in_use.as_deref(),
+                        &pictures,
+                        Path::new("/usr/share/backgrounds"),
+                    );
                     let _ = sender.send(ShellEvent::WallpapersScanned(listed));
                 }
             });

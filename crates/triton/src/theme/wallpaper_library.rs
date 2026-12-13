@@ -19,6 +19,7 @@ const SAMPLES: [&str; 7] = ["Orbit", "Nebula", "Dune", "Ice", "Dusk", "Planet", 
 pub struct Wallpaper {
     pub path: PathBuf,
     pub name: String,
+    pub artist: Option<String>,
 }
 
 impl Wallpaper {
@@ -43,6 +44,7 @@ pub struct Folder {
     pub folders: Vec<PathBuf>,
     /// The pictures directly in it, by name.
     pub images: Vec<Wallpaper>,
+    pub shortcuts: Vec<(&'static str, PathBuf)>,
 }
 
 /// What the fake backend offers instead of reading the host.
@@ -50,11 +52,13 @@ pub(crate) fn samples() -> Folder {
     Folder {
         path: PathBuf::from(SAMPLE_DIR),
         folders: Vec::new(),
+        shortcuts: Vec::new(),
         images: SAMPLES
             .iter()
             .map(|name| Wallpaper {
                 path: Path::new(SAMPLE_DIR).join(name),
                 name: (*name).to_owned(),
+                artist: None,
             })
             .collect(),
     }
@@ -73,6 +77,48 @@ impl Choice {
             .and_then(|o| self.per_output.get(o))
             .or(self.default_path.as_ref())
     }
+}
+
+/// A system collection may label its files. The directory itself decides
+/// which pictures exist, even if the credits are missing or malformed.
+#[derive(serde::Deserialize)]
+struct Credit {
+    title: String,
+    artist: Option<String>,
+}
+
+pub(crate) fn browse(
+    folder: Option<&Path>,
+    in_use: Option<&Path>,
+    pictures: &Path,
+    system: &Path,
+) -> Folder {
+    let path = folder
+        .map(Path::to_owned)
+        .unwrap_or_else(|| start_dir(in_use, pictures));
+    let mut listed = list(&path);
+    if system.is_dir() {
+        listed.shortcuts.push(("System", system.to_owned()));
+    }
+    listed.shortcuts.push(("Pictures", pictures.to_owned()));
+    if path.starts_with(system) && !listed.images.is_empty() {
+        let credits = std::fs::read(path.join("credits.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice::<BTreeMap<String, Credit>>(&data).ok())
+            .unwrap_or_default();
+        for picture in &mut listed.images {
+            if let Some(credit) = picture
+                .path
+                .file_name()
+                .and_then(|f| f.to_str())
+                .and_then(|f| credits.get(f))
+            {
+                picture.name.clone_from(&credit.title);
+                picture.artist.clone_from(&credit.artist);
+            }
+        }
+    }
+    listed
 }
 
 /// Read what is directly in `dir`, hidden entries aside. Blocking.
@@ -105,6 +151,7 @@ pub(crate) fn list(dir: &Path) -> Folder {
         if let (true, Some(name)) = (image, path.file_stem().and_then(|s| s.to_str())) {
             listed.images.push(Wallpaper {
                 name: name.to_owned(),
+                artist: None,
                 path,
             });
         }
@@ -176,6 +223,42 @@ pub(crate) fn save_choice(file: &Path, wallpaper: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_and_personal_folders_stay_reachable_and_credits_are_optional() {
+        let tmp = tempfile::tempdir().unwrap();
+        let system = tmp.path().join("backgrounds");
+        let collection = system.join("orbit");
+        let pictures = tmp.path().join("Photos");
+        std::fs::create_dir_all(&collection).unwrap();
+        std::fs::create_dir(&pictures).unwrap();
+        let personal = pictures.join("home.png");
+        std::fs::write(&personal, b"x").unwrap();
+        let opened = browse(None, Some(&personal), &pictures, &system);
+        assert_eq!(opened.path, pictures);
+        assert_eq!(opened.shortcuts[0], ("System", system.clone()));
+        assert_eq!(
+            browse(Some(&system), None, &pictures, &system).folders,
+            std::slice::from_ref(&collection)
+        );
+        std::fs::write(collection.join("moon.jpg"), b"x").unwrap();
+        std::fs::write(collection.join("stars.webp"), b"x").unwrap();
+        let credits = collection.join("credits.json");
+        std::fs::write(
+            &credits,
+            br#"{"moon.jpg":{"title":"Moonrise","artist":"Sky"},"gone.png":{"title":"Gone"}}"#,
+        )
+        .unwrap();
+        let scan = || browse(Some(&collection), None, &pictures, &system);
+        let listed = scan();
+        assert_eq!(listed.shortcuts[1], ("Pictures", pictures.clone()));
+        assert_eq!(listed.images.len(), 2);
+        assert_eq!(listed.images[0].name, "Moonrise");
+        assert_eq!(listed.images[0].artist.as_deref(), Some("Sky"));
+        assert_eq!(listed.images[1].name, "stars");
+        std::fs::write(credits, b"invalid").unwrap();
+        assert_eq!(scan().images[0].name, "moon");
+    }
 
     #[test]
     fn opens_beside_the_wallpaper_in_use_and_remembers_a_choice() {

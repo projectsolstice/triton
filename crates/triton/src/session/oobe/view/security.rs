@@ -52,8 +52,8 @@ pub(super) fn security_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
             [
                 icon(Icon::Lock, IconStyle::Outlined, SIZE.icon_m, s.primary),
                 list_row_text(
-                    "Enroll Secure Boot keys",
-                    Some("Enroll signing keys into firmware (requires Setup Mode)."),
+                    "Set up Secure Boot",
+                    Some("Confirm the Mercury key in MokManager on restart."),
                     false,
                     &app.theme,
                 ),
