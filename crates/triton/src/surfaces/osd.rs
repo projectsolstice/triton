@@ -408,19 +408,110 @@ fn level_content(glyph: Icon, level: f32, theme: &Theme, ctx: &mut ViewContext<'
     }
 }
 
-/// Muted: the wave goes flat and empty.
-fn muted_content(theme: &Theme) -> Content {
-    let label = "Muted";
-    let track = box_()
-        .size(metric::osd::LEVEL, metric::osd::STROKE)
-        .pill(metric::osd::STROKE)
-        .bg(theme.veil());
+/// Volume: keeps `wavy_progress` mounted across mute/unmute so the wave
+/// smoothly flattens and drains to empty when muted and springs back when
+/// unmuted, while the disc colour and trailing label transition in place.
+fn volume_content(level: f32, muted: bool, theme: &Theme, ctx: &mut ViewContext<'_>) -> Content {
+    let s = &theme.scheme;
+    let (target_fill, target_ink, glyph) = if muted {
+        (
+            s.tertiary_container,
+            s.on_tertiary_container,
+            Icon::VolumeOff,
+        )
+    } else {
+        (theme.veil(), s.on_surface, volume_glyph(level))
+    };
+    let fill = ctx
+        .anim
+        .animate(NodeKey::named("osd-vol-fill"), target_fill, Spring::EFFECTS);
+    let ink = ctx
+        .anim
+        .animate(NodeKey::named("osd-vol-ink"), target_ink, Spring::EFFECTS);
+    let size = metric::osd::DISC;
+    let badge = box_()
+        .size(size, size)
+        .flex_shrink(0.0)
+        .items_center()
+        .justify_center()
+        .bg(fill);
+    let badge = if muted {
+        badge.wave()
+    } else {
+        badge.pill(size)
+    };
+    let badge = badge.child(icon(glyph, IconStyle::Filled, SIZE.icon_m, ink));
+
+    let mute_t = ctx
+        .anim
+        .spring(
+            NodeKey::named("osd-vol-mute"),
+            if muted { 1.0 } else { 0.0 },
+            Spring::EFFECTS,
+        )
+        .clamp(0.0, 1.0);
+
+    let bar_level = if muted { 0.0 } else { level.clamp(0.0, 1.0) };
+    let bar = wavy_progress(
+        NodeKey::named("osd-progress"),
+        metric::osd::LEVEL,
+        metric::osd::STROKE,
+        Progress::Determinate(bar_level),
+        theme,
+        ctx.anim,
+    );
+
+    // Reserve the wider label ("Muted") so toggling mute/unmute cross-fades
+    // cleanly in place with zero pill-width jump.
+    let reading = level.max(0.0);
+    let mut trailing = box_().child(text("Muted", TypeStyle::LABEL_L, Rgba::TRANSPARENT));
+    if mute_t > 0.01 {
+        trailing = trailing.child(
+            row()
+                .absolute()
+                .inset_xy(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .child(text("Muted", TypeStyle::LABEL_L, s.on_surface))
+                .transform(SubtreeTransform {
+                    opacity: mute_t,
+                    ..SubtreeTransform::IDENTITY
+                }),
+        );
+    }
+    if 1.0 - mute_t > 0.01 {
+        trailing = trailing.child(
+            row()
+                .absolute()
+                .inset_xy(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .child(text(
+                    format!("{:.0}", reading * 100.0),
+                    TypeStyle::NUMERAL,
+                    s.on_surface,
+                ))
+                .transform(SubtreeTransform {
+                    opacity: 1.0 - mute_t,
+                    ..SubtreeTransform::IDENTITY
+                }),
+        );
+    }
+
     let body = row()
         .gap(metric::osd::GAP)
         .items_center()
-        .child(track)
-        .child(text(label, TypeStyle::LABEL_L, theme.scheme.on_surface));
-    beside(disc(Icon::VolumeOff, Disc::Off, theme), body)
+        .child(bar)
+        .child(trailing);
+
+    Content {
+        end: metric::osd::PAD_END,
+        ..beside(badge, body)
+    }
 }
 
 /// One or two lines of text, no wider than `TEXT_MAX`.
@@ -564,8 +655,7 @@ fn payload_content(
     ctx: &mut ViewContext<'_>,
 ) -> Content {
     match payload {
-        OsdPayload::Volume { muted: true, .. } => muted_content(theme),
-        OsdPayload::Volume { level, .. } => level_content(volume_glyph(*level), *level, theme, ctx),
+        OsdPayload::Volume { level, muted } => volume_content(*level, *muted, theme, ctx),
         OsdPayload::Brightness { level } => {
             level_content(brightness_glyph(*level), *level, theme, ctx)
         }

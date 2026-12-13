@@ -108,9 +108,9 @@ impl Bus {
         Config {
             system_bus: Some(self.address.clone()),
             session_bus: Some(self.address.clone()),
-            pactl: self.dir.path().join("no-pactl"),
+            pulse_socket: Some(self.dir.path().join("no-pulse")),
             passwd: self.dir.path().join("no-passwd"),
-            rfkill: self.dir.path().join("no-rfkill"),
+            rfkill_device: self.dir.path().join("no-rfkill"),
             rfkill_root: self.dir.path().join("rfkill"),
             ddcutil: self.dir.path().join("no-ddcutil"),
             curl: self.dir.path().join("no-curl"),

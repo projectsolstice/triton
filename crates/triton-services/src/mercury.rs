@@ -436,19 +436,22 @@ pub fn probe_capabilities_blocking() -> SystemCapabilities {
     crate::runtime::block_on(probe_capabilities()).unwrap_or_default()
 }
 
-/// Set the static hostname via `hostnamectl` (allowed for `greeter` during OOBE).
+/// Set the static hostname via `org.freedesktop.hostname1` over D-Bus
+/// (allowed for `greeter` during OOBE).
 pub async fn set_hostname(hostname: &str) -> Result<(), String> {
-    let output = Command::new("hostnamectl")
-        .args(["set-hostname", hostname])
-        .env("LC_ALL", "C")
-        .output()
+    let conn = zbus::Connection::system()
         .await
-        .map_err(|err| format!("could not run hostnamectl: {err}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(failed("hostname update", &output))
-    }
+        .map_err(|err| format!("could not connect to system bus: {err}"))?;
+    crate::dbus::call::<_, ()>(
+        &conn,
+        "org.freedesktop.hostname1",
+        "/org/freedesktop/hostname1",
+        "org.freedesktop.hostname1",
+        "SetStaticHostname",
+        &(hostname, true),
+    )
+    .await
+    .map_err(|err| format!("hostname update failed: {err}"))
 }
 
 /// Run [`set_hostname`] on the shared setup runtime.
