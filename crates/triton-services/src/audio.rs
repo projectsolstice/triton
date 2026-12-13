@@ -1,91 +1,37 @@
-//! `PipeWire` through its `PulseAudio` interface, using `pactl` off the UI thread:
-//! `pactl subscribe` reports changes, JSON listings give the state.
+//! `PipeWire` through its `PulseAudio` native socket interface
+//! (`$XDG_RUNTIME_DIR/pulse/native`), off the UI thread.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdout};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::dbus;
 use crate::model::{
-    Audio, AudioCard, AudioDevice, AudioPort, AudioStream, CardProfile, ComboJack, Command,
-    JackUse, Update,
+    Audio, AudioCard, AudioDevice, AudioPort, AudioStream, CardProfile, ComboJack, Command, Event,
+    Failure, JackUse, Update,
 };
-use crate::model::{Event, Failure};
+use crate::pulse::{
+    self, CardInfo, CardPortInfo, DIRECTION_INPUT, DeviceInfo, Facility, PORT_AVAILABLE_NO,
+    PORT_TYPE_HEADPHONES, PORT_TYPE_HEADSET, PORT_TYPE_MIC, PORT_TYPE_SPEAKER, PulseClient,
+    RecordStream, SUB_MASK_ALL_AUDIO, SinkInputInfo, SourceOutputInfo, VOLUME_NORM,
+};
 use crate::runtime::{Sink, drain_latest};
 
 /// `PulseAudio`'s 100 % volume value.
-const NORM: f64 = 65_536.0;
+const NORM: f64 = VOLUME_NORM as f64;
 
-#[derive(Debug, Deserialize)]
-struct Channel {
-    value: u32,
+/// Short coalesce window for back-to-back subscribe events from the server.
+const EVENT_COALESCE: Duration = Duration::from_millis(10);
+
+fn percent_to_pa(percent: u8) -> u32 {
+    (f64::from(percent) * NORM / 100.0).round() as u32
 }
 
-#[derive(Debug, Deserialize)]
-struct Device {
-    index: u32,
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    mute: bool,
-    #[serde(default)]
-    volume: std::collections::BTreeMap<String, Channel>,
-    /// The speaker positions in order, comma separated.
-    #[serde(default)]
-    channel_map: String,
-    #[serde(default)]
-    properties: std::collections::BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
-    ports: Vec<Port>,
-    #[serde(default)]
-    active_port: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Port {
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    availability: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct CardProfileEntry {
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    available: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct CardPort {
-    #[serde(default, rename = "type")]
-    kind: String,
-    #[serde(default)]
-    availability_group: String,
-    #[serde(default)]
-    availability: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct Card {
-    name: String,
-    #[serde(default)]
-    properties: std::collections::BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
-    profiles: std::collections::BTreeMap<String, CardProfileEntry>,
-    #[serde(default)]
-    active_profile: String,
-    #[serde(default)]
-    ports: std::collections::BTreeMap<String, CardPort>,
+fn pa_to_percent(raw: u32) -> u8 {
+    (f64::from(raw) * 100.0 / NORM).round().clamp(0.0, 255.0) as u8
 }
 
 /// A card's ports that matter to a combo jack, by name, found as gvc's
@@ -100,262 +46,232 @@ struct JackPorts<'a> {
     internal_mic: Option<&'a str>,
 }
 
-/// `PulseAudio` names inputs `analog-input-…`, `PipeWire` `[In] …`.
-fn is_input(port: &str) -> bool {
-    port.starts_with("[In]") || port.contains("input")
+fn is_input_port(port: &CardPortInfo) -> bool {
+    port.direction == DIRECTION_INPUT
+        || port.name.starts_with("[In]")
+        || port.name.contains("input")
 }
 
-impl Card {
-    fn jack_ports(&self) -> JackPorts<'_> {
-        let mut found = JackPorts::default();
-        for (name, port) in &self.ports {
-            match port.kind.as_str() {
-                "Headphones" if !port.availability_group.is_empty() => {
-                    found.headphones.get_or_insert(name);
-                }
-                "Speaker" => {
-                    found.speaker.get_or_insert(name);
-                }
-                "Mic" if port.availability_group.is_empty() && is_input(name) => {
-                    found.internal_mic.get_or_insert(name);
-                }
-                _ => {}
+fn card_jack_ports(card: &CardInfo) -> JackPorts<'_> {
+    let mut found = JackPorts::default();
+    for port in &card.ports {
+        match port.port_type {
+            PORT_TYPE_HEADPHONES if !port.availability_group.is_empty() => {
+                found.headphones.get_or_insert(&port.name);
             }
+            PORT_TYPE_SPEAKER => {
+                found.speaker.get_or_insert(&port.name);
+            }
+            PORT_TYPE_MIC if port.availability_group.is_empty() && is_input_port(port) => {
+                found.internal_mic.get_or_insert(&port.name);
+            }
+            _ => {}
         }
-        let group = found
-            .headphones
-            .and_then(|h| self.ports.get(h))
-            .map(|h| h.availability_group.as_str());
-        for (name, port) in &self.ports {
-            if Some(port.availability_group.as_str()) != group || !is_input(name) {
-                continue;
-            }
-            match port.kind.as_str() {
-                "Headset" => {
-                    found.headset_mic.get_or_insert(name);
-                }
-                "Mic" => {
-                    found.headphone_mic.get_or_insert(name);
-                }
-                _ => {}
-            }
+    }
+    let group = found
+        .headphones
+        .and_then(|h| card.ports.iter().find(|p| p.name == h))
+        .map(|h| h.availability_group.as_str());
+    for port in &card.ports {
+        if Some(port.availability_group.as_str()) != group || !is_input_port(port) {
+            continue;
         }
-        found
+        match port.port_type {
+            PORT_TYPE_HEADSET => {
+                found.headset_mic.get_or_insert(&port.name);
+            }
+            PORT_TYPE_MIC => {
+                found.headphone_mic.get_or_insert(&port.name);
+            }
+            _ => {}
+        }
     }
-
-    fn jack(&self) -> Option<ComboJack> {
-        let ports = self.jack_ports();
-        let headphones = self.ports.get(ports.headphones?)?;
-        (ports.headset_mic.is_some() || ports.headphone_mic.is_some()).then(|| ComboJack {
-            plugged: headphones.availability != "not available",
-            headset: ports.headset_mic.is_some(),
-            mic: ports.headphone_mic.is_some(),
-        })
-    }
+    found
 }
 
-/// The `pactl` calls that make `card` use its jack for `what`, as gvc's
+fn card_jack(card: &CardInfo) -> Option<ComboJack> {
+    let ports = card_jack_ports(card);
+    let headphones = card
+        .ports
+        .iter()
+        .find(|p| Some(p.name.as_str()) == ports.headphones)?;
+    (ports.headset_mic.is_some() || ports.headphone_mic.is_some()).then(|| ComboJack {
+        plugged: headphones.available != PORT_AVAILABLE_NO,
+        headset: ports.headset_mic.is_some(),
+        mic: ports.headphone_mic.is_some(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JackAction {
+    SinkPort(String, String),
+    DefaultSink(String),
+    SourcePort(String, String),
+    DefaultSource(String),
+}
+
+/// The actions that make `card` use its jack for `what`, as gvc's
 /// `gvc_mixer_control_set_headset_port` does: the port on whichever of the
 /// card's outputs and inputs has it, and that device made the default.
-fn use_jack(
-    cards: &[Card],
-    sinks: &[Device],
-    sources: &[Device],
+fn use_jack<'a>(
+    cards: &'a [CardInfo],
+    sinks: &'a [DeviceInfo],
+    sources: &'a [DeviceInfo],
     card: &str,
     what: JackUse,
-) -> Vec<Vec<String>> {
+) -> Vec<JackAction> {
     let Some(found) = cards.iter().find(|c| c.name == card) else {
         return Vec::new();
     };
-    let ports = found.jack_ports();
+    let ports = card_jack_ports(found);
     let (output, input) = match what {
         JackUse::Headphones => (ports.headphones, ports.internal_mic),
         JackUse::Headset => (ports.headphones, ports.headset_mic),
         JackUse::Microphone => (ports.speaker, ports.headphone_mic),
     };
-    let mut calls = Vec::new();
-    let mut choose = |devices: &[Device], port: Option<&str>, set_port: &str, default: &str| {
-        let Some(port) = port else { return };
-        let Some(device) = devices.iter().find(|d| {
-            d.properties
-                .get("device.name")
-                .and_then(serde_json::Value::as_str)
-                == Some(card)
+    let mut actions = Vec::new();
+    let pick = |devices: &'a [DeviceInfo], port: Option<&'a str>| {
+        let port = port?;
+        let device = devices.iter().find(|d| {
+            d.properties.get("device.name").map(String::as_str) == Some(card)
                 && d.ports.iter().any(|p| p.name == port)
-        }) else {
-            return;
-        };
-        if device.active_port.as_deref() != Some(port) {
-            calls.push(vec![
-                set_port.to_owned(),
-                device.name.clone(),
-                port.to_owned(),
-            ]);
-        }
-        calls.push(vec![default.to_owned(), device.name.clone()]);
+        })?;
+        Some((device, port))
     };
-    choose(sinks, output, "set-sink-port", "set-default-sink");
-    choose(sources, input, "set-source-port", "set-default-source");
-    calls
+    if let Some((device, port)) = pick(sinks, output) {
+        if device.active_port.as_deref() != Some(port) {
+            actions.push(JackAction::SinkPort(device.name.clone(), port.to_owned()));
+        }
+        actions.push(JackAction::DefaultSink(device.name.clone()));
+    }
+    if let Some((device, port)) = pick(sources, input) {
+        if device.active_port.as_deref() != Some(port) {
+            actions.push(JackAction::SourcePort(device.name.clone(), port.to_owned()));
+        }
+        actions.push(JackAction::DefaultSource(device.name.clone()));
+    }
+    actions
 }
 
-impl Card {
-    fn summary(&self) -> AudioCard {
-        let text = |key| self.properties.get(key).and_then(serde_json::Value::as_str);
-        let mut profiles: Vec<CardProfile> = self
-            .profiles
+fn card_summary(card: &CardInfo) -> AudioCard {
+    let text = |key| card.properties.get(key).map(String::as_str);
+    let mut profiles: Vec<CardProfile> = card
+        .profiles
+        .iter()
+        .filter(|p| p.available && p.name != "off")
+        .map(|p| CardProfile {
+            name: p.name.clone(),
+            label: if p.description.is_empty() {
+                p.name.clone()
+            } else {
+                p.description.clone()
+            },
+        })
+        .collect();
+    profiles.sort_by(|a, b| a.label.cmp(&b.label));
+    AudioCard {
+        name: card.name.clone(),
+        label: text("device.description").unwrap_or(&card.name).to_owned(),
+        bluetooth: text("api.bluez5.address").map(str::to_owned),
+        profiles,
+        active: card.active_profile.clone(),
+        jack: card_jack(card),
+    }
+}
+
+fn device_positions(device: &DeviceInfo) -> Vec<String> {
+    device
+        .channel_map
+        .iter()
+        .map(|&p| pulse::channel_position_name(p).to_owned())
+        .collect()
+}
+
+fn device_balance(device: &DeviceInfo) -> i8 {
+    let levels: Vec<(&str, u32)> = device
+        .channel_map
+        .iter()
+        .zip(&device.volumes)
+        .map(|(&pos, &val)| (pulse::channel_position_name(pos), val))
+        .collect();
+    balance(&levels)
+}
+
+fn device_percent(device: &DeviceInfo) -> u8 {
+    let loudest = device.volumes.iter().copied().max().unwrap_or(0);
+    pa_to_percent(loudest)
+}
+
+fn is_monitor(device: &DeviceInfo) -> bool {
+    device.name.ends_with(".monitor")
+}
+
+fn device_summary(device: &DeviceInfo, default: &str) -> AudioDevice {
+    AudioDevice {
+        id: device.name.clone(),
+        label: if device.description.is_empty() {
+            device.name.clone()
+        } else {
+            device.description.clone()
+        },
+        is_default: device.name == default,
+        card: device.properties.get("device.name").cloned(),
+        // GNOME lists only connectors that are, or may be, plugged in.
+        ports: device
+            .ports
             .iter()
-            .filter(|(name, p)| p.available && name.as_str() != "off")
-            .map(|(name, p)| CardProfile {
-                name: name.clone(),
+            .filter(|p| p.available != PORT_AVAILABLE_NO)
+            .map(|p| AudioPort {
+                name: p.name.clone(),
                 label: if p.description.is_empty() {
-                    name.clone()
+                    p.name.clone()
                 } else {
                     p.description.clone()
                 },
             })
-            .collect();
-        profiles.sort_by(|a, b| a.label.cmp(&b.label));
-        AudioCard {
-            name: self.name.clone(),
-            label: text("device.description").unwrap_or(&self.name).to_owned(),
-            bluetooth: text("api.bluez5.address").map(str::to_owned),
-            profiles,
-            active: self.active_profile.clone(),
-            jack: self.jack(),
-        }
+            .collect(),
+        port: device.active_port.clone(),
     }
 }
 
-impl Device {
-    fn positions(&self) -> Vec<String> {
-        self.channel_map
-            .split(',')
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
-            .collect()
-    }
-
-    fn balance(&self) -> i8 {
-        let levels: Vec<(&str, u32)> = self
-            .volume
-            .iter()
-            .map(|(position, c)| (position.as_str(), c.value))
-            .collect();
-        balance(&levels)
-    }
-
-    fn percent(&self) -> u8 {
-        let loudest = self.volume.values().map(|c| c.value).max().unwrap_or(0);
-        (f64::from(loudest) * 100.0 / NORM)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    }
-
-    fn is_monitor(&self) -> bool {
-        self.name.ends_with(".monitor")
-    }
-
-    fn summary(&self, default: &str) -> AudioDevice {
-        AudioDevice {
-            id: self.name.clone(),
-            label: if self.description.is_empty() {
-                self.name.clone()
-            } else {
-                self.description.clone()
-            },
-            is_default: self.name == default,
-            card: self
-                .properties
-                .get("device.name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
-            // GNOME lists only connectors that are, or may be, plugged in.
-            ports: self
-                .ports
-                .iter()
-                .filter(|p| p.availability != "not available")
-                .map(|p| AudioPort {
-                    name: p.name.clone(),
-                    label: if p.description.is_empty() {
-                        p.name.clone()
-                    } else {
-                        p.description.clone()
-                    },
-                })
-                .collect(),
-            port: self.active_port.clone(),
-        }
-    }
+fn recorder_is_meter(rec: &SourceOutputInfo) -> bool {
+    rec.properties.get("application.id").map(String::as_str) == Some(METER_ID)
 }
 
-#[derive(Debug, Deserialize)]
-struct Recorder {
-    source: u32,
-    #[serde(default)]
-    corked: bool,
-    #[serde(default)]
-    properties: std::collections::BTreeMap<String, serde_json::Value>,
+fn recorder_app(rec: &SourceOutputInfo) -> String {
+    rec.properties
+        .get("application.name")
+        .filter(|name| !name.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "Microphone".to_owned())
 }
 
-impl Recorder {
-    fn is_meter(&self) -> bool {
-        self.properties
-            .get("application.id")
-            .and_then(serde_json::Value::as_str)
-            == Some(METER_ID)
+/// `None` for sounds that are not an application's, such as event sounds.
+fn player_stream(player: &SinkInputInfo) -> Option<AudioStream> {
+    let text = |key| player.properties.get(key).map(String::as_str);
+    if text("media.role") == Some("event") {
+        return None;
     }
-
-    fn app(&self) -> String {
-        self.properties
-            .get("application.name")
-            .and_then(serde_json::Value::as_str)
-            .filter(|name| !name.is_empty())
-            .map_or_else(|| "Microphone".to_owned(), str::to_owned)
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct Player {
-    index: u32,
-    #[serde(default)]
-    mute: bool,
-    #[serde(default)]
-    volume: std::collections::BTreeMap<String, Channel>,
-    #[serde(default)]
-    properties: std::collections::BTreeMap<String, serde_json::Value>,
-}
-
-impl Player {
-    /// `None` for sounds that are not an application's, such as event sounds.
-    fn stream(&self) -> Option<AudioStream> {
-        let text = |key| self.properties.get(key).and_then(serde_json::Value::as_str);
-        if text("media.role") == Some("event") {
-            return None;
-        }
-        let loudest = self.volume.values().map(|c| c.value).max().unwrap_or(0);
-        Some(AudioStream {
-            index: self.index,
-            app: text("application.name")
-                .filter(|n| !n.is_empty())
-                .or_else(|| text("media.name"))
-                .unwrap_or("Application")
-                .to_owned(),
-            volume: (f64::from(loudest) * 100.0 / NORM)
-                .round()
-                .clamp(0.0, 255.0) as u8,
-            muted: self.mute,
-        })
-    }
+    let loudest = player.volumes.iter().copied().max().unwrap_or(0);
+    Some(AudioStream {
+        index: player.index,
+        app: text("application.name")
+            .filter(|n| !n.is_empty())
+            .or_else(|| text("media.name"))
+            .unwrap_or("Application")
+            .to_owned(),
+        volume: pa_to_percent(loudest),
+        muted: player.mute,
+    })
 }
 
 /// The lists of one read, parsed.
 struct Listing<'a> {
-    sinks: &'a [Device],
-    sources: &'a [Device],
-    recorders: &'a [Recorder],
-    players: &'a [Player],
-    cards: &'a [Card],
+    sinks: &'a [DeviceInfo],
+    sources: &'a [DeviceInfo],
+    recorders: &'a [SourceOutputInfo],
+    players: &'a [SinkInputInfo],
+    cards: &'a [CardInfo],
     default_sink: &'a str,
     default_source: &'a str,
 }
@@ -372,36 +288,35 @@ fn summary(listing: &Listing<'_>) -> Audio {
     let sink = sinks.iter().find(|d| d.name == listing.default_sink);
     let source = sources
         .iter()
-        .find(|d| d.name == listing.default_source && !d.is_monitor());
+        .find(|d| d.name == listing.default_source && !is_monitor(d));
     let recording = recorders.iter().find(|r| {
         !r.corked
-            && !r.is_meter()
+            && !recorder_is_meter(r)
             && sources
                 .iter()
-                .any(|s| s.index == r.source && !s.is_monitor())
+                .any(|s| s.index == r.source && !is_monitor(s))
     });
-    let mic_app = recording.map(Recorder::app);
     Audio {
         available: !sinks.is_empty(),
-        volume: sink.map_or(0, Device::percent),
+        volume: sink.map_or(0, device_percent),
         muted: sink.is_some_and(|d| d.mute),
-        mic_volume: source.map_or(0, Device::percent),
+        mic_volume: source.map_or(0, device_percent),
         mic_muted: source.is_some_and(|d| d.mute),
-        mic_app,
+        mic_app: recording.map(recorder_app),
         outputs: sinks
             .iter()
-            .map(|d| d.summary(listing.default_sink))
+            .map(|d| device_summary(d, listing.default_sink))
             .collect(),
         inputs: sources
             .iter()
-            .filter(|d| !d.is_monitor())
-            .map(|d| d.summary(listing.default_source))
+            .filter(|d| !is_monitor(d))
+            .map(|d| device_summary(d, listing.default_source))
             .collect(),
-        streams: players.iter().filter_map(Player::stream).collect(),
-        balance: sink.map_or(0, Device::balance),
-        channels: sink.map(Device::positions).unwrap_or_default(),
+        streams: players.iter().filter_map(player_stream).collect(),
+        balance: sink.map_or(0, device_balance),
+        channels: sink.map(device_positions).unwrap_or_default(),
         alert_volume: 100,
-        cards: cards.iter().map(Card::summary).collect(),
+        cards: cards.iter().map(card_summary).collect(),
     }
 }
 
@@ -505,13 +420,25 @@ fn with_alert_volume(entry: Option<&str>, percent: u8) -> String {
     value.to_string()
 }
 
-async fn alert_listing() -> std::io::Result<String> {
-    run_tool(
-        Path::new("pw-metadata"),
-        &["-n", "route-settings", "0", ALERT_KEY],
-    )
-    .await
-    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+async fn run_pw_metadata(args: &[&str]) -> io::Result<String> {
+    let output = tokio::process::Command::new("pw-metadata")
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ))
+    }
+}
+
+async fn alert_listing() -> io::Result<String> {
+    run_pw_metadata(&["-n", "route-settings", "0", ALERT_KEY]).await
 }
 
 /// Full volume when nothing was ever set, as for any new stream.
@@ -525,7 +452,7 @@ async fn read_alert_volume() -> u8 {
     }
 }
 
-async fn set_alert_volume(percent: u8) -> std::io::Result<()> {
+async fn set_alert_volume(percent: u8) -> io::Result<()> {
     let listing = alert_listing().await?;
     let entry = with_alert_volume(alert_entry(&listing), percent);
     let args = [
@@ -536,7 +463,7 @@ async fn set_alert_volume(percent: u8) -> std::io::Result<()> {
         &entry,
         "Spa:String:JSON",
     ];
-    run_tool(Path::new("pw-metadata"), &args).await.map(drop)
+    run_pw_metadata(&args).await.map(drop)
 }
 
 /// What the level meter's own recording is called, so it is not taken for an
@@ -547,38 +474,22 @@ const METER_ID: &str = "triton.level-meter";
 const METER_RATE: usize = 8000;
 const METER_CHUNK: usize = METER_RATE / 25;
 
-/// The running recording the meter reads; stopped when dropped.
+/// Live capture stream over a dedicated PulseAudio socket; stopped when dropped.
 struct Meter {
-    _child: Child,
-    stdout: ChildStdout,
+    stream: RecordStream,
     buffer: Vec<u8>,
 }
 
-fn start_meter() -> std::io::Result<Meter> {
-    // No device: `PipeWire` keeps an untargeted stream on the default source.
-    let mut child = tokio::process::Command::new("parec")
-        .args([
-            "--raw",
-            "--format=s16le",
-            "--channels=1",
-            "--latency-msec=40",
-            "--client-name=Triton",
-        ])
-        .arg(format!("--rate={METER_RATE}"))
-        .arg(format!("--property=application.id={METER_ID}"))
-        .arg("--property=media.role=Production")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| std::io::Error::other("parec has no stdout"))?;
+async fn start_meter(socket: &Path) -> io::Result<Meter> {
+    let stream = PulseClient::start_record_stream(
+        socket,
+        METER_RATE as u32,
+        (METER_CHUNK * 2) as u32,
+        METER_ID,
+    )
+    .await?;
     Ok(Meter {
-        _child: child,
-        stdout,
+        stream,
         buffer: Vec::with_capacity(METER_CHUNK * 2),
     })
 }
@@ -602,44 +513,21 @@ fn level(samples: &[u8]) -> u8 {
 
 /// The next reading; `None` once the recording ends.
 async fn next_level(meter: &mut Option<Meter>) -> Option<u8> {
-    use tokio::io::AsyncReadExt;
     let Some(meter) = meter else {
         return std::future::pending().await;
     };
-    let mut chunk = [0_u8; 512];
     loop {
-        let read = meter.stdout.read(&mut chunk).await.ok()?;
-        if read == 0 {
-            return None;
-        }
-        meter.buffer.extend_from_slice(&chunk[..read]);
+        let chunk = meter.stream.next_samples().await.ok()?;
+        meter.buffer.extend_from_slice(&chunk);
         if meter.buffer.len() >= METER_CHUNK * 2 {
-            let level = level(&meter.buffer);
+            let reading = level(&meter.buffer);
             meter.buffer.clear();
-            return Some(level);
+            return Some(reading);
         }
     }
 }
 
-async fn run_tool(pactl: &Path, args: &[&str]) -> std::io::Result<Vec<u8>> {
-    // Awaited on the services thread, never the UI thread.
-    let output = tokio::process::Command::new(pactl)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(std::io::Error::other(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ))
-    }
-}
-
-/// One `pactl` list (or default) as last read.
+/// One PulseAudio list (or server defaults) as last read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum List {
     Sinks,
@@ -647,63 +535,40 @@ enum List {
     Recorders,
     Players,
     Cards,
-    DefaultSink,
-    DefaultSource,
+    Server,
 }
 
 impl List {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 6] = [
         Self::Sinks,
         Self::Sources,
         Self::Recorders,
         Self::Players,
         Self::Cards,
-        Self::DefaultSink,
-        Self::DefaultSource,
+        Self::Server,
     ];
 
-    fn args(self) -> &'static [&'static str] {
-        match self {
-            Self::Sinks => &["-f", "json", "list", "sinks"],
-            Self::Sources => &["-f", "json", "list", "sources"],
-            Self::Recorders => &["-f", "json", "list", "source-outputs"],
-            Self::Players => &["-f", "json", "list", "sink-inputs"],
-            Self::Cards => &["-f", "json", "list", "cards"],
-            Self::DefaultSink => &["get-default-sink"],
-            Self::DefaultSource => &["get-default-source"],
-        }
-    }
-
-    /// What a `pactl subscribe` line says changed; nothing for clients,
-    /// modules and samples, which are not shown.
-    fn named_by(line: &str) -> &'static [Self] {
-        if line.contains(" on sink-input ") {
-            &[Self::Players]
-        } else if line.contains(" on sink ") {
-            &[Self::Sinks]
-        } else if line.contains(" on source-output ") {
-            &[Self::Recorders]
-        } else if line.contains(" on source ") {
-            &[Self::Sources]
-        } else if line.contains(" on card ") {
-            &[Self::Cards]
-        } else if line.contains(" on server") {
-            &[Self::DefaultSink, Self::DefaultSource]
-        } else {
-            &[]
+    fn from_facility(facility: Facility) -> Option<Self> {
+        match facility {
+            Facility::Sink => Some(Self::Sinks),
+            Facility::Source => Some(Self::Sources),
+            Facility::SinkInput => Some(Self::Players),
+            Facility::SourceOutput => Some(Self::Recorders),
+            Facility::Card => Some(Self::Cards),
+            Facility::Server => Some(Self::Server),
+            Facility::Other(_) => None,
         }
     }
 }
 
-/// What `pactl` said, each list kept parsed until an event names it: a
-/// stream starting costs one `pactl` call and one parse, not seven.
+/// Each list kept cached until a subscribe event invalidates it.
 #[derive(Debug, Default)]
 struct Lists {
-    sinks: Option<Vec<Device>>,
-    sources: Option<Vec<Device>>,
-    recorders: Option<Vec<Recorder>>,
-    players: Option<Vec<Player>>,
-    cards: Option<Vec<Card>>,
+    sinks: Option<Vec<DeviceInfo>>,
+    sources: Option<Vec<DeviceInfo>>,
+    recorders: Option<Vec<SourceOutputInfo>>,
+    players: Option<Vec<SinkInputInfo>>,
+    cards: Option<Vec<CardInfo>>,
     default_sink: Option<String>,
     default_source: Option<String>,
 }
@@ -716,8 +581,10 @@ impl Lists {
             List::Recorders => self.recorders = None,
             List::Players => self.players = None,
             List::Cards => self.cards = None,
-            List::DefaultSink => self.default_sink = None,
-            List::DefaultSource => self.default_source = None,
+            List::Server => {
+                self.default_sink = None;
+                self.default_source = None;
+            }
         }
     }
 
@@ -732,27 +599,10 @@ impl Lists {
             List::Recorders => self.recorders.is_some(),
             List::Players => self.players.is_some(),
             List::Cards => self.cards.is_some(),
-            List::DefaultSink => self.default_sink.is_some(),
-            List::DefaultSource => self.default_source.is_some(),
+            List::Server => self.default_sink.is_some() && self.default_source.is_some(),
         }
     }
 
-    /// Keep `pactl`'s reply for `list`.
-    fn take(&mut self, list: List, reply: &[u8]) -> Result<(), serde_json::Error> {
-        let text = || String::from_utf8_lossy(reply).trim().to_owned();
-        match list {
-            List::Sinks => self.sinks = Some(serde_json::from_slice(reply)?),
-            List::Sources => self.sources = Some(serde_json::from_slice(reply)?),
-            List::Recorders => self.recorders = Some(serde_json::from_slice(reply)?),
-            List::Players => self.players = Some(serde_json::from_slice(reply)?),
-            List::Cards => self.cards = Some(serde_json::from_slice(reply)?),
-            List::DefaultSink => self.default_sink = Some(text()),
-            List::DefaultSource => self.default_source = Some(text()),
-        }
-        Ok(())
-    }
-
-    /// The state, once every list is held.
     fn audio(&self) -> Option<Audio> {
         Some(summary(&Listing {
             sinks: self.sinks.as_deref()?,
@@ -765,150 +615,177 @@ impl Lists {
         }))
     }
 
-    async fn read(&mut self, pactl: &Path) -> Audio {
+    fn default_sink_channels(&self) -> usize {
+        let Some(name) = self.default_sink.as_deref() else {
+            return 2;
+        };
+        self.sinks
+            .as_deref()
+            .and_then(|sinks| sinks.iter().find(|d| d.name == name))
+            .map(|d| d.channel_map.len().max(d.volumes.len()))
+            .filter(|&n| n > 0)
+            .unwrap_or(2)
+    }
+
+    fn default_source_channels(&self) -> usize {
+        let Some(name) = self.default_source.as_deref() else {
+            return 1;
+        };
+        self.sources
+            .as_deref()
+            .and_then(|sources| sources.iter().find(|d| d.name == name))
+            .map(|d| d.channel_map.len().max(d.volumes.len()))
+            .filter(|&n| n > 0)
+            .unwrap_or(1)
+    }
+
+    fn stream_channels(&self, index: u32) -> usize {
+        self.players
+            .as_deref()
+            .and_then(|players| players.iter().find(|p| p.index == index))
+            .map(|p| p.volumes.len())
+            .filter(|&n| n > 0)
+            .unwrap_or(2)
+    }
+
+    async fn read(&mut self, client: &mut PulseClient) -> io::Result<Audio> {
         for list in List::ALL {
             if self.holds(list) {
                 continue;
             }
-            let taken = match run_tool(pactl, list.args()).await {
-                Ok(reply) => self.take(list, &reply),
-                Err(err) => {
-                    debug!(%err, "audio unavailable");
-                    self.forget_all();
-                    return Audio::default();
+            match list {
+                List::Sinks => self.sinks = Some(client.get_sinks().await?),
+                List::Sources => self.sources = Some(client.get_sources().await?),
+                List::Recorders => self.recorders = Some(client.get_source_outputs().await?),
+                List::Players => self.players = Some(client.get_sink_inputs().await?),
+                List::Cards => self.cards = Some(client.get_cards().await?),
+                List::Server => {
+                    let info = client.get_server_info().await?;
+                    self.default_sink = Some(info.default_sink);
+                    self.default_source = Some(info.default_source);
                 }
-            };
-            if let Err(err) = taken {
-                debug!(%err, "audio unreadable");
-                self.forget_all();
-                return Audio::default();
             }
         }
-        self.audio().unwrap_or_default()
+        Ok(self.audio().unwrap_or_default())
     }
 }
 
-fn arguments(command: &Command) -> Option<[String; 3]> {
-    let flag = |on: bool| if on { "1" } else { "0" }.to_owned();
-    let args =
-        |verb: &str, target: &str, value: String| [verb.to_owned(), target.to_owned(), value];
-    Some(match command {
-        Command::SetVolume(v) => args("set-sink-volume", "@DEFAULT_SINK@", format!("{v}%")),
-        Command::SetMuted(m) => args("set-sink-mute", "@DEFAULT_SINK@", flag(*m)),
-        Command::SetMicVolume(v) => args("set-source-volume", "@DEFAULT_SOURCE@", format!("{v}%")),
-        Command::SetMicMuted(m) => args("set-source-mute", "@DEFAULT_SOURCE@", flag(*m)),
-        _ => return None,
-    })
-}
-
-/// Set every speaker of the default output, keeping the balance.
-async fn set_spread(
-    pactl: &Path,
-    positions: &[String],
-    percent: u8,
-    balance: i8,
-) -> std::io::Result<()> {
-    let values: Vec<String> = spread(positions, percent, balance)
-        .iter()
-        .map(u32::to_string)
-        .collect();
-    let mut args = vec!["set-sink-volume", "@DEFAULT_SINK@"];
-    args.extend(values.iter().map(String::as_str));
-    run_tool(pactl, &args).await.map(drop)
-}
-
-/// `sink_muted` is whether the default output may be muted: setting its
-/// volume unmutes it first only then.
 async fn run_command(
-    pactl: &Path,
+    client: &mut PulseClient,
+    lists: &mut Lists,
     command: &Command,
     held: Option<&Audio>,
     sink_muted: bool,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     let positions = held.map_or(&[][..], |a| a.channels.as_slice());
     let balance = held.map_or(0, |a| a.balance);
+    let sink_name = lists.default_sink.as_deref().unwrap_or("@DEFAULT_SINK@");
+    let source_name = lists
+        .default_source
+        .as_deref()
+        .unwrap_or("@DEFAULT_SOURCE@");
+
     match command {
         Command::SetBalance(balance) => {
             if !balances(positions) {
                 return Ok(());
             }
             let percent = held.map_or(100, |a| a.volume);
-            set_spread(pactl, positions, percent, *balance).await
+            let vols = spread(positions, percent, *balance);
+            client.set_sink_volume(sink_name, &vols).await?;
+            lists.forget(List::Sinks);
+            Ok(())
         }
         Command::SetAlertVolume(percent) => set_alert_volume(*percent).await,
         Command::TestSpeaker(position) => crate::sounds::test_speaker(position).await,
-        // Kept by the loop that runs the meter.
         Command::WatchMicLevel(_) => Ok(()),
-        // Setting a volume on a muted device should be audible, and keeps
-        // the balance.
-        Command::SetVolume(percent) if balance != 0 && balances(positions) => {
+        Command::SetVolume(percent) => {
             if sink_muted {
-                run_tool(pactl, &["set-sink-mute", "@DEFAULT_SINK@", "0"]).await?;
+                client.set_sink_mute(sink_name, false).await?;
             }
-            set_spread(pactl, positions, *percent, balance).await
+            let vols = if balance != 0 && balances(positions) {
+                spread(positions, *percent, balance)
+            } else {
+                vec![percent_to_pa(*percent); lists.default_sink_channels()]
+            };
+            client.set_sink_volume(sink_name, &vols).await?;
+            lists.forget(List::Sinks);
+            Ok(())
         }
-        Command::SetStreamVolume(index, v) => {
-            let (index, v) = (index.to_string(), format!("{v}%"));
-            run_tool(pactl, &["set-sink-input-volume", &index, &v])
-                .await
-                .map(drop)
+        Command::SetMuted(muted) => {
+            client.set_sink_mute(sink_name, *muted).await?;
+            lists.forget(List::Sinks);
+            Ok(())
+        }
+        Command::SetMicVolume(percent) => {
+            let vols = vec![percent_to_pa(*percent); lists.default_source_channels()];
+            client.set_source_volume(source_name, &vols).await?;
+            lists.forget(List::Sources);
+            Ok(())
+        }
+        Command::SetMicMuted(muted) => {
+            client.set_source_mute(source_name, *muted).await?;
+            lists.forget(List::Sources);
+            Ok(())
+        }
+        Command::SetStreamVolume(index, percent) => {
+            let vols = vec![percent_to_pa(*percent); lists.stream_channels(*index)];
+            client.set_sink_input_volume(*index, &vols).await?;
+            lists.forget(List::Players);
+            Ok(())
         }
         Command::SetStreamMuted(index, muted) => {
-            let (index, muted) = (index.to_string(), if *muted { "1" } else { "0" });
-            run_tool(pactl, &["set-sink-input-mute", &index, muted])
-                .await
-                .map(drop)
+            client.set_sink_input_mute(*index, *muted).await?;
+            lists.forget(List::Players);
+            Ok(())
         }
-        Command::SetOutput(id) => run_tool(pactl, &["set-default-sink", id]).await.map(drop),
+        Command::SetOutput(id) => {
+            client.set_default_sink(id).await?;
+            lists.forget(List::Server);
+            Ok(())
+        }
+        Command::SetInput(id) => {
+            client.set_default_source(id).await?;
+            lists.forget(List::Server);
+            Ok(())
+        }
         Command::SetCardProfile { card, profile } => {
-            run_tool(pactl, &["set-card-profile", card, profile])
-                .await
-                .map(drop)
+            client.set_card_profile(card, profile).await?;
+            lists.forget(List::Cards);
+            Ok(())
         }
         Command::SetPort {
             input,
             device,
             port,
         } => {
-            let verb = if *input {
-                "set-source-port"
+            if *input {
+                client.set_source_port(device, port).await?;
+                lists.forget(List::Sources);
             } else {
-                "set-sink-port"
-            };
-            run_tool(pactl, &[verb, device, port]).await.map(drop)
-        }
-        Command::UseJack { card, what } => {
-            let mut fresh = Lists::default();
-            for list in [List::Sinks, List::Sources, List::Cards] {
-                let reply = run_tool(pactl, list.args()).await?;
-                fresh.take(list, &reply).map_err(std::io::Error::other)?;
-            }
-            let (Some(sinks), Some(sources), Some(cards)) =
-                (&fresh.sinks, &fresh.sources, &fresh.cards)
-            else {
-                return Ok(());
-            };
-            for call in use_jack(cards, sinks, sources, card, *what) {
-                let args: Vec<&str> = call.iter().map(String::as_str).collect();
-                run_tool(pactl, &args).await?;
+                client.set_sink_port(device, port).await?;
+                lists.forget(List::Sinks);
             }
             Ok(())
         }
-        Command::SetInput(id) => run_tool(pactl, &["set-default-source", id]).await.map(drop),
-        // Setting a volume on a muted device should be audible.
-        Command::SetVolume(_) => {
-            if sink_muted {
-                run_tool(pactl, &["set-sink-mute", "@DEFAULT_SINK@", "0"]).await?;
+        Command::UseJack { card, what } => {
+            let sinks = client.get_sinks().await?;
+            let sources = client.get_sources().await?;
+            let cards = client.get_cards().await?;
+            for action in use_jack(&cards, &sinks, &sources, card, *what) {
+                match action {
+                    JackAction::SinkPort(dev, port) => client.set_sink_port(&dev, &port).await?,
+                    JackAction::DefaultSink(dev) => client.set_default_sink(&dev).await?,
+                    JackAction::SourcePort(dev, port) => {
+                        client.set_source_port(&dev, &port).await?;
+                    }
+                    JackAction::DefaultSource(dev) => client.set_default_source(&dev).await?,
+                }
             }
-            let [a, b, c] = arguments(command).unwrap_or_default();
-            run_tool(pactl, &[&a, &b, &c]).await.map(drop)
+            lists.forget_all();
+            Ok(())
         }
-        _ => {
-            let Some([a, b, c]) = arguments(command) else {
-                return Ok(());
-            };
-            run_tool(pactl, &[&a, &b, &c]).await.map(drop)
-        }
+        _ => Ok(()),
     }
 }
 
@@ -935,53 +812,28 @@ fn muted_after(command: &Command, before: bool, ran: bool) -> bool {
     }
 }
 
-/// The running `pactl subscribe`; killed when dropped, so it ends with the
-/// task that follows it.
-struct Subscription {
-    _child: Child,
-    lines: Lines<BufReader<ChildStdout>>,
-}
-
-fn subscribe(pactl: &Path) -> std::io::Result<Subscription> {
-    let mut child = tokio::process::Command::new(pactl)
-        .arg("subscribe")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| std::io::Error::other("pactl subscribe has no stdout"))?;
-    Ok(Subscription {
-        _child: child,
-        lines: BufReader::new(stdout).lines(),
-    })
-}
-
-/// The lists the next event that matters names; `None` once the
-/// subscription ends.
-async fn next_event(subscription: &mut Option<Subscription>) -> Option<&'static [List]> {
-    let Some(sub) = subscription else {
+async fn next_event(client: &mut Option<PulseClient>) -> Option<List> {
+    let Some(c) = client else {
         return std::future::pending().await;
     };
     loop {
-        let line = sub.lines.next_line().await.ok()??;
-        let named = List::named_by(&line);
-        if !named.is_empty() {
-            return Some(named);
+        let ev = c.next_event().await.ok()?;
+        if let Some(list) = List::from_facility(ev.facility) {
+            return Some(list);
         }
     }
 }
 
-/// Waits before subscribing again, doubling while the sound server stays away.
+/// Waits before reconnecting, doubling while the sound server stays away.
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
-pub(crate) async fn run(pactl: PathBuf, mut commands: mpsc::Receiver<Command>, sink: Sink) {
-    let mut subscription = None;
+pub(crate) async fn run(
+    socket: Option<PathBuf>,
+    mut commands: mpsc::Receiver<Command>,
+    sink: Sink,
+) {
+    let mut client: Option<PulseClient> = None;
     let mut retry = crate::runtime::Backoff::new(RETRY_FIRST, RETRY_MAX);
     let mut retry_at = Some(tokio::time::Instant::now());
     let mut state = crate::runtime::Shown::new(sink.clone(), Update::Audio);
@@ -991,43 +843,50 @@ pub(crate) async fn run(pactl: PathBuf, mut commands: mpsc::Receiver<Command>, s
     let mut metering = false;
 
     loop {
+        let resolved = socket.clone().or_else(pulse::default_socket);
         tokio::select! {
             () = tokio::time::sleep_until(retry_at.unwrap_or_else(tokio::time::Instant::now)),
                 if retry_at.is_some() =>
             {
                 retry_at = None;
-                match subscribe(&pactl) {
-                    Ok(sub) => {
-                        subscription = Some(sub);
+                let connected = match resolved.as_deref() {
+                    Some(path) => match PulseClient::connect(path).await {
+                        Ok(mut c) => c.subscribe(SUB_MASK_ALL_AUDIO).await.map(|()| c),
+                        Err(err) => Err(err),
+                    },
+                    None => Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "no PulseAudio socket path",
+                    )),
+                };
+                match connected {
+                    Ok(c) => {
+                        client = Some(c);
                         lists.forget_all();
                     }
-                    // Not installed: asking again will not help.
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        warn!(%err, "pactl is not installed; no audio");
-                    }
                     Err(err) => {
-                        warn!(%err, "cannot watch audio");
+                        debug!(%err, "PulseAudio socket unavailable");
                         retry_at = Some(tokio::time::Instant::now() + retry.take());
                     }
                 }
             }
-            event = next_event(&mut subscription) => {
-                let Some(named) = event else {
-                    // The sound server went away or restarted.
-                    warn!(?retry, "pactl subscribe ended; trying again");
-                    subscription = None;
+            event = next_event(&mut client) => {
+                let Some(list) = event else {
+                    warn!(?retry, "PulseAudio connection ended; reconnecting");
+                    client = None;
                     alert_volume = None;
-                    retry_at = Some(tokio::time::Instant::now() + retry.take());
                     lists.forget_all();
+                    retry_at = Some(tokio::time::Instant::now() + retry.take());
+                    state.show(Audio::default());
                     continue;
                 };
                 retry.reset();
-                named.iter().for_each(|list| lists.forget(*list));
-                let deadline = tokio::time::Instant::now() + dbus::SETTLE;
-                while let Ok(Some(named)) =
-                    tokio::time::timeout_at(deadline, next_event(&mut subscription)).await
+                lists.forget(list);
+                let deadline = tokio::time::Instant::now() + EVENT_COALESCE;
+                while let Ok(Some(list)) =
+                    tokio::time::timeout_at(deadline, next_event(&mut client)).await
                 {
-                    named.iter().for_each(|list| lists.forget(*list));
+                    lists.forget(list);
                 }
             }
             reading = next_level(&mut meter) => {
@@ -1043,7 +902,6 @@ pub(crate) async fn run(pactl: PathBuf, mut commands: mpsc::Receiver<Command>, s
             }
             command = commands.recv() => {
                 let Some(command) = command else { return };
-                // Unknown until read: then unmuting is not skipped.
                 let mut sink_muted = state.current().is_none_or(|a| a.muted);
                 for command in drain_latest(command, &mut commands) {
                     match command {
@@ -1051,7 +909,20 @@ pub(crate) async fn run(pactl: PathBuf, mut commands: mpsc::Receiver<Command>, s
                         Command::SetAlertVolume(_) => alert_volume = None,
                         _ => {}
                     }
-                    let ran = run_command(&pactl, &command, state.current(), sink_muted).await;
+                    let ran = match client.as_mut() {
+                        Some(c) => {
+                            run_command(c, &mut lists, &command, state.current(), sink_muted).await
+                        }
+                        None => match &command {
+                            Command::WatchMicLevel(_) => Ok(()),
+                            Command::SetAlertVolume(p) => set_alert_volume(*p).await,
+                            Command::TestSpeaker(pos) => crate::sounds::test_speaker(pos).await,
+                            _ => Err(io::Error::new(
+                                io::ErrorKind::NotConnected,
+                                "audio server not connected",
+                            )),
+                        },
+                    };
                     sink_muted = muted_after(&command, sink_muted, ran.is_ok());
                     if let Err(err) = ran {
                         warn!(%err, ?command, "audio command failed");
@@ -1060,18 +931,36 @@ pub(crate) async fn run(pactl: PathBuf, mut commands: mpsc::Receiver<Command>, s
                 }
             }
         }
-        if metering && meter.is_none() && subscription.is_some() {
-            meter = start_meter()
+
+        if metering
+            && meter.is_none()
+            && client.is_some()
+            && let Some(path) = resolved.as_deref()
+        {
+            meter = start_meter(path)
+                .await
                 .inspect_err(|err| warn!(%err, "cannot meter the microphone"))
                 .ok();
         } else if !metering {
             meter = None;
         }
-        // A command's own change comes back as an event; until then what
-        // was read stands.
-        let mut next = lists.read(&pactl).await;
+
+        let Some(c) = client.as_mut() else {
+            state.show(Audio::default());
+            continue;
+        };
+        let mut next = match lists.read(c).await {
+            Ok(audio) => audio,
+            Err(err) => {
+                warn!(%err, "PulseAudio read failed; reconnecting");
+                client = None;
+                alert_volume = None;
+                lists.forget_all();
+                retry_at = Some(tokio::time::Instant::now() + retry.take());
+                Audio::default()
+            }
+        };
         if next.available {
-            // Read once, and again after it is set: no event says it changed.
             let alert = match alert_volume {
                 Some(percent) => percent,
                 None => *alert_volume.insert(read_alert_volume().await),
@@ -1084,59 +973,170 @@ pub(crate) async fn run(pactl: PathBuf, mut commands: mpsc::Receiver<Command>, s
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::pulse::{CardProfileInfo, PortInfo};
 
-    const SINKS: &str = r#"[
-        {"index":54,"name":"speakers","description":"Built-in Speaker","mute":false,
-         "channel_map":"front-left,front-right",
-         "volume":{"front-left":{"value":32768},"front-right":{"value":42598}}},
-        {"index":55,"name":"headset","description":"","mute":true,"volume":{}}
-    ]"#;
-    const SOURCES: &str = r#"[
-        {"index":60,"name":"speakers.monitor","mute":false,"volume":{}},
-        {"index":61,"name":"mic","description":"Mic","mute":true,"volume":{"mono":{"value":65536}}}
-    ]"#;
-
-    const PLAYERS: &str = r#"[{"index":7,"properties":{"application.name":"Music"},
-        "volume":{"mono":{"value":32768}}},
-        {"index":8,"properties":{"media.role":"event"}}]"#;
-    const CARDS: &str = r#"[{"name":"bluez_card.AA","active_profile":"a2dp-sink-aac",
-        "properties":{"device.description":"Buds","api.bluez5.address":"AA:BB"},
-        "profiles":{"off":{"description":"Off","available":true},
-        "a2dp-sink-aac":{"description":"High Fidelity Playback (A2DP Sink, codec AAC)","available":true},
-        "a2dp-sink-ldac":{"description":"High Fidelity Playback (A2DP Sink, codec LDAC)","available":false}}}]"#;
-
-    fn lists(recorders: &str) -> Lists {
-        let mut lists = Lists::default();
-        for (list, reply) in [
-            (List::Sinks, SINKS),
-            (List::Sources, SOURCES),
-            (List::Recorders, recorders),
-            (List::Players, PLAYERS),
-            (List::Cards, CARDS),
-            (List::DefaultSink, "speakers\n"),
-            (List::DefaultSource, "mic\n"),
-        ] {
-            lists.take(list, reply.as_bytes()).expect("parse");
-        }
-        lists
+    fn props(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
     }
 
-    fn parse(recorders: &str) -> Audio {
-        lists(recorders).audio().expect("every list held")
+    fn sample_lists(recorders: Vec<SourceOutputInfo>) -> Lists {
+        Lists {
+            sinks: Some(vec![
+                DeviceInfo {
+                    index: 54,
+                    name: "speakers".into(),
+                    description: "Built-in Speaker".into(),
+                    channel_map: vec![1, 2], // front-left, front-right
+                    volumes: vec![32_768, 42_598],
+                    mute: false,
+                    properties: BTreeMap::new(),
+                    ports: Vec::new(),
+                    active_port: None,
+                },
+                DeviceInfo {
+                    index: 55,
+                    name: "headset".into(),
+                    description: String::new(),
+                    channel_map: Vec::new(),
+                    volumes: Vec::new(),
+                    mute: true,
+                    properties: BTreeMap::new(),
+                    ports: Vec::new(),
+                    active_port: None,
+                },
+            ]),
+            sources: Some(vec![
+                DeviceInfo {
+                    index: 60,
+                    name: "speakers.monitor".into(),
+                    description: String::new(),
+                    channel_map: Vec::new(),
+                    volumes: Vec::new(),
+                    mute: false,
+                    properties: BTreeMap::new(),
+                    ports: Vec::new(),
+                    active_port: None,
+                },
+                DeviceInfo {
+                    index: 61,
+                    name: "mic".into(),
+                    description: "Mic".into(),
+                    channel_map: vec![0],
+                    volumes: vec![65_536],
+                    mute: true,
+                    properties: BTreeMap::new(),
+                    ports: Vec::new(),
+                    active_port: None,
+                },
+            ]),
+            recorders: Some(recorders),
+            players: Some(vec![
+                SinkInputInfo {
+                    index: 7,
+                    volumes: vec![32_768],
+                    mute: false,
+                    properties: props(&[("application.name", "Music")]),
+                },
+                SinkInputInfo {
+                    index: 8,
+                    volumes: Vec::new(),
+                    mute: false,
+                    properties: props(&[("media.role", "event")]),
+                },
+            ]),
+            cards: Some(vec![CardInfo {
+                name: "bluez_card.AA".into(),
+                active_profile: "a2dp-sink-aac".into(),
+                properties: props(&[
+                    ("device.description", "Buds"),
+                    ("api.bluez5.address", "AA:BB"),
+                ]),
+                profiles: vec![
+                    CardProfileInfo {
+                        name: "off".into(),
+                        description: "Off".into(),
+                        available: true,
+                    },
+                    CardProfileInfo {
+                        name: "a2dp-sink-aac".into(),
+                        description: "High Fidelity Playback (A2DP Sink, codec AAC)".into(),
+                        available: true,
+                    },
+                    CardProfileInfo {
+                        name: "a2dp-sink-ldac".into(),
+                        description: "High Fidelity Playback (A2DP Sink, codec LDAC)".into(),
+                        available: false,
+                    },
+                ],
+                ports: Vec::new(),
+            }]),
+            default_sink: Some("speakers".into()),
+            default_source: Some("mic".into()),
+        }
+    }
+
+    fn jack_card() -> CardInfo {
+        CardInfo {
+            name: "alsa_card.pci".into(),
+            active_profile: "HiFi".into(),
+            properties: BTreeMap::new(),
+            profiles: Vec::new(),
+            ports: vec![
+                CardPortInfo {
+                    name: "[Out] Speaker".into(),
+                    available: 0,
+                    direction: 1,
+                    availability_group: String::new(),
+                    port_type: PORT_TYPE_SPEAKER,
+                },
+                CardPortInfo {
+                    name: "[Out] Headphones".into(),
+                    available: 2,
+                    direction: 1,
+                    availability_group: "Headphone Mic".into(),
+                    port_type: PORT_TYPE_HEADPHONES,
+                },
+                CardPortInfo {
+                    name: "[In] Mic1".into(),
+                    available: 0,
+                    direction: DIRECTION_INPUT,
+                    availability_group: String::new(),
+                    port_type: PORT_TYPE_MIC,
+                },
+                CardPortInfo {
+                    name: "[In] Headset Mic".into(),
+                    available: 2,
+                    direction: DIRECTION_INPUT,
+                    availability_group: "Headphone Mic".into(),
+                    port_type: PORT_TYPE_HEADSET,
+                },
+                CardPortInfo {
+                    name: "[In] Mic2".into(),
+                    available: 2,
+                    direction: DIRECTION_INPUT,
+                    availability_group: "Headphone Mic".into(),
+                    port_type: PORT_TYPE_MIC,
+                },
+            ],
+        }
     }
 
     #[test]
     fn a_list_is_read_again_only_once_forgotten() {
-        let mut lists = lists("[]");
+        let mut lists = sample_lists(Vec::new());
         assert!(List::ALL.iter().all(|list| lists.holds(*list)));
         lists.forget(List::Players);
         assert!(!lists.holds(List::Players));
         assert!(lists.holds(List::Sinks), "the rest stay parsed");
         assert_eq!(lists.audio(), None, "not whole until it is read again");
-        lists.take(List::Players, b"[]").expect("parse");
+        lists.players = Some(Vec::new());
         assert!(lists.audio().expect("whole").streams.is_empty());
-        assert!(lists.take(List::Sinks, b"not json").is_err());
     }
 
     #[test]
@@ -1154,19 +1154,11 @@ mod tests {
         );
     }
 
-    const JACK_CARD: &str = r#"[{"name":"alsa_card.pci","active_profile":"HiFi","profiles":{},
-        "ports":{
-          "[Out] Speaker":{"type":"Speaker","availability_group":"","availability":"availability unknown"},
-          "[Out] Headphones":{"type":"Headphones","availability_group":"Headphone Mic","availability":"available"},
-          "[In] Mic1":{"type":"Mic","availability_group":"","availability":"availability unknown"},
-          "[In] Headset Mic":{"type":"Headset","availability_group":"Headphone Mic","availability":"available"},
-          "[In] Mic2":{"type":"Mic","availability_group":"Headphone Mic","availability":"available"}}}]"#;
-
     #[test]
     fn a_jack_that_cannot_tell_headphones_from_a_headset_asks() {
-        let cards: Vec<Card> = serde_json::from_str(JACK_CARD).unwrap();
+        let card = jack_card();
         assert_eq!(
-            cards[0].jack(),
+            card_jack(&card),
             Some(ComboJack {
                 plugged: true,
                 headset: true,
@@ -1174,59 +1166,107 @@ mod tests {
             })
         );
         // Headphones whose group holds no microphone can be told apart.
-        let plain = r#"[{"name":"c","ports":{
-          "[Out] Headphones":{"type":"Headphones","availability_group":"Headphone","availability":"not available"},
-          "[In] Mic1":{"type":"Mic","availability_group":"","availability":"availability unknown"}}}]"#;
-        let cards: Vec<Card> = serde_json::from_str(plain).unwrap();
-        assert_eq!(cards[0].jack(), None);
+        let plain = CardInfo {
+            name: "c".into(),
+            active_profile: String::new(),
+            properties: BTreeMap::new(),
+            profiles: Vec::new(),
+            ports: vec![
+                CardPortInfo {
+                    name: "[Out] Headphones".into(),
+                    available: PORT_AVAILABLE_NO,
+                    direction: 1,
+                    availability_group: "Headphone".into(),
+                    port_type: PORT_TYPE_HEADPHONES,
+                },
+                CardPortInfo {
+                    name: "[In] Mic1".into(),
+                    available: 0,
+                    direction: DIRECTION_INPUT,
+                    availability_group: String::new(),
+                    port_type: PORT_TYPE_MIC,
+                },
+            ],
+        };
+        assert_eq!(card_jack(&plain), None);
     }
 
     #[test]
     fn using_the_jack_picks_ports_and_defaults_as_gvc_does() {
-        let sinks = br#"[{"index":1,"name":"out","properties":{"device.name":"alsa_card.pci"},
-            "ports":[{"name":"[Out] Speaker"},{"name":"[Out] Headphones"}],"active_port":"[Out] Speaker"}]"#;
-        let sources = br#"[{"index":2,"name":"in","properties":{"device.name":"alsa_card.pci"},
-            "ports":[{"name":"[In] Mic1"},{"name":"[In] Headset Mic"},{"name":"[In] Mic2"}],
-            "active_port":"[In] Mic1"}]"#;
-        let sinks: Vec<Device> = serde_json::from_slice(sinks).unwrap();
-        let sources: Vec<Device> = serde_json::from_slice(sources).unwrap();
-        let cards: Vec<Card> = serde_json::from_str(JACK_CARD).unwrap();
-        let calls = |what| {
-            use_jack(&cards, &sinks, &sources, "alsa_card.pci", what)
-                .into_iter()
-                .map(|c| c.join(" "))
-                .collect::<Vec<_>>()
+        let port = |name: &str| PortInfo {
+            name: name.into(),
+            description: String::new(),
+            available: 2,
         };
+        let sinks = vec![DeviceInfo {
+            index: 1,
+            name: "out".into(),
+            description: String::new(),
+            channel_map: Vec::new(),
+            volumes: Vec::new(),
+            mute: false,
+            properties: props(&[("device.name", "alsa_card.pci")]),
+            ports: vec![port("[Out] Speaker"), port("[Out] Headphones")],
+            active_port: Some("[Out] Speaker".into()),
+        }];
+        let sources = vec![DeviceInfo {
+            index: 2,
+            name: "in".into(),
+            description: String::new(),
+            channel_map: Vec::new(),
+            volumes: Vec::new(),
+            mute: false,
+            properties: props(&[("device.name", "alsa_card.pci")]),
+            ports: vec![
+                port("[In] Mic1"),
+                port("[In] Headset Mic"),
+                port("[In] Mic2"),
+            ],
+            active_port: Some("[In] Mic1".into()),
+        }];
+        let cards = vec![jack_card()];
         assert_eq!(
-            calls(JackUse::Headset),
+            use_jack(&cards, &sinks, &sources, "alsa_card.pci", JackUse::Headset),
             [
-                "set-sink-port out [Out] Headphones",
-                "set-default-sink out",
-                "set-source-port in [In] Headset Mic",
-                "set-default-source in",
+                JackAction::SinkPort("out".into(), "[Out] Headphones".into()),
+                JackAction::DefaultSink("out".into()),
+                JackAction::SourcePort("in".into(), "[In] Headset Mic".into()),
+                JackAction::DefaultSource("in".into()),
             ]
         );
         assert_eq!(
-            calls(JackUse::Headphones),
+            use_jack(
+                &cards,
+                &sinks,
+                &sources,
+                "alsa_card.pci",
+                JackUse::Headphones
+            ),
             [
-                "set-sink-port out [Out] Headphones",
-                "set-default-sink out",
-                "set-default-source in",
+                JackAction::SinkPort("out".into(), "[Out] Headphones".into()),
+                JackAction::DefaultSink("out".into()),
+                JackAction::DefaultSource("in".into()),
             ]
         );
         assert_eq!(
-            calls(JackUse::Microphone),
+            use_jack(
+                &cards,
+                &sinks,
+                &sources,
+                "alsa_card.pci",
+                JackUse::Microphone
+            ),
             [
-                "set-default-sink out",
-                "set-source-port in [In] Mic2",
-                "set-default-source in",
+                JackAction::DefaultSink("out".into()),
+                JackAction::SourcePort("in".into(), "[In] Mic2".into()),
+                JackAction::DefaultSource("in".into()),
             ]
         );
     }
 
     #[test]
     fn cards_offer_the_profiles_that_can_be_used() {
-        let audio = parse("[]");
+        let audio = sample_lists(Vec::new()).audio().expect("audio");
         let card = audio.bluetooth_card("aa:bb").expect("the headset's card");
         assert_eq!(card.label, "Buds");
         assert_eq!(card.active, "a2dp-sink-aac");
@@ -1236,7 +1276,7 @@ mod tests {
 
     #[test]
     fn parses_default_devices_and_skips_monitors() {
-        let audio = parse("[]");
+        let audio = sample_lists(Vec::new()).audio().expect("audio");
         assert!(audio.available);
         assert_eq!(audio.volume, 65, "the loudest channel");
         assert!(!audio.muted);
@@ -1254,22 +1294,56 @@ mod tests {
 
     #[test]
     fn only_live_recording_from_a_real_source_counts() {
-        let app = |json| parse(json).mic_app;
-        let named = r#"[{"source":61,"corked":false,"properties":{"application.name":"Meet"}}]"#;
-        assert_eq!(app(named).as_deref(), Some("Meet"));
+        let app = |recorders| sample_lists(recorders).audio().expect("audio").mic_app;
         assert_eq!(
-            app(r#"[{"source":61,"corked":false}]"#).as_deref(),
+            app(vec![SourceOutputInfo {
+                source: 61,
+                corked: false,
+                properties: props(&[("application.name", "Meet")]),
+            }])
+            .as_deref(),
+            Some("Meet")
+        );
+        assert_eq!(
+            app(vec![SourceOutputInfo {
+                source: 61,
+                corked: false,
+                properties: BTreeMap::new(),
+            }])
+            .as_deref(),
             Some("Microphone")
         );
-        assert_eq!(app(r#"[{"source":61,"corked":true}]"#), None);
-        assert_eq!(app(r#"[{"source":60,"corked":false}]"#), None, "monitor");
-        let meter = r#"[{"source":61,"corked":false,"properties":{"application.id":"triton.level-meter"}}]"#;
-        assert_eq!(app(meter), None, "the shell's own level meter");
+        assert_eq!(
+            app(vec![SourceOutputInfo {
+                source: 61,
+                corked: true,
+                properties: BTreeMap::new(),
+            }]),
+            None
+        );
+        assert_eq!(
+            app(vec![SourceOutputInfo {
+                source: 60,
+                corked: false,
+                properties: BTreeMap::new(),
+            }]),
+            None,
+            "monitor"
+        );
+        assert_eq!(
+            app(vec![SourceOutputInfo {
+                source: 61,
+                corked: false,
+                properties: props(&[("application.id", METER_ID)]),
+            }]),
+            None,
+            "the shell's own level meter"
+        );
     }
 
     #[test]
     fn balance_is_how_much_quieter_one_side_is() {
-        let audio = parse("[]");
+        let audio = sample_lists(Vec::new()).audio().expect("audio");
         assert_eq!(audio.channels, ["front-left", "front-right"]);
         assert_eq!(audio.balance, 23, "left at 50 %, right at 65 %");
         assert_eq!(balance(&[("front-left", 100), ("front-right", 100)]), 0);
@@ -1280,7 +1354,7 @@ mod tests {
     #[test]
     fn spreading_keeps_the_loudest_and_quietens_the_other_side() {
         let positions = ["front-left", "front-right", "lfe"].map(str::to_owned);
-        let full = 65_536;
+        let full = VOLUME_NORM;
         assert_eq!(spread(&positions, 100, 0), [full, full, full]);
         assert_eq!(spread(&positions, 100, 50), [full / 2, full, full]);
         assert_eq!(spread(&positions, 50, -100), [full / 2, 0, full / 2]);
@@ -1325,23 +1399,18 @@ mod tests {
 
     #[test]
     fn an_event_names_only_what_it_changed() {
-        assert_eq!(List::named_by("Event 'change' on sink #54"), [List::Sinks]);
+        assert_eq!(List::from_facility(Facility::Sink), Some(List::Sinks));
         assert_eq!(
-            List::named_by("Event 'new' on source-output #6"),
-            [List::Recorders]
+            List::from_facility(Facility::SourceOutput),
+            Some(List::Recorders)
         );
+        assert_eq!(List::from_facility(Facility::Source), Some(List::Sources));
         assert_eq!(
-            List::named_by("Event 'remove' on source #6"),
-            [List::Sources]
+            List::from_facility(Facility::SinkInput),
+            Some(List::Players)
         );
-        assert_eq!(
-            List::named_by("Event 'change' on sink-input #9"),
-            [List::Players]
-        );
-        assert_eq!(
-            List::named_by("Event 'change' on server #-1"),
-            [List::DefaultSink, List::DefaultSource]
-        );
-        assert_eq!(List::named_by("Event 'new' on client #627"), []);
+        assert_eq!(List::from_facility(Facility::Server), Some(List::Server));
+        assert_eq!(List::from_facility(Facility::Card), Some(List::Cards));
+        assert_eq!(List::from_facility(Facility::Other(5)), None);
     }
 }

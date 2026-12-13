@@ -53,6 +53,7 @@ mod power;
 pub mod printers;
 mod privacy;
 mod proxy;
+mod pulse;
 mod runtime;
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {

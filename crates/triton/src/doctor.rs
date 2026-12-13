@@ -16,9 +16,7 @@ use crate::session::lock::auth;
 const NIRI: (u32, u32) = (26, 4);
 
 /// What stops working without each program.
-const PROGRAMS: [(&str, &str); 7] = [
-    ("pactl", "sound"),
-    ("rfkill", "airplane mode"),
+const PROGRAMS: [(&str, &str); 5] = [
     ("curl", "weather and calendar links"),
     ("gsettings", "colors and fonts of GTK apps"),
     ("gapplication", "starting D-Bus activated apps"),

@@ -132,11 +132,12 @@ pub struct Config {
     pub system_bus: Option<String>,
     /// Bus address; `None` uses the session default.
     pub session_bus: Option<String>,
-    pub pactl: PathBuf,
+    /// PulseAudio native Unix socket; `None` uses `$PULSE_SERVER` / `$XDG_RUNTIME_DIR/pulse/native`.
+    pub pulse_socket: Option<PathBuf>,
     /// What changes the user's password.
     pub passwd: PathBuf,
-    /// What blocks and watches the radios.
-    pub rfkill: PathBuf,
+    /// Kernel rfkill character device (`/dev/rfkill`).
+    pub rfkill_device: PathBuf,
     /// Where the kernel lists them.
     pub rfkill_root: PathBuf,
     /// What sets the brightness of external monitors.
@@ -173,9 +174,9 @@ impl Default for Config {
         Self {
             system_bus: None,
             session_bus: None,
-            pactl: PathBuf::from("pactl"),
+            pulse_socket: None,
             passwd: PathBuf::from("passwd"),
-            rfkill: PathBuf::from("rfkill"),
+            rfkill_device: PathBuf::from("/dev/rfkill"),
             rfkill_root: PathBuf::from("/sys/class/rfkill"),
             ddcutil: PathBuf::from("ddcutil"),
             curl: PathBuf::from("curl"),
@@ -449,7 +450,11 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
     let all = config.mode == Mode::Full;
     let setup_services = setup || all;
     if !setup {
-        tokio::spawn(audio::run(config.pactl, route(Domain::Audio), sink.clone()));
+        tokio::spawn(audio::run(
+            config.pulse_socket,
+            route(Domain::Audio),
+            sink.clone(),
+        ));
     }
     if all {
         tokio::spawn(desktop::run(route(Domain::Desktop), sink.clone()));
@@ -461,7 +466,7 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
             sink.clone(),
         ));
         tokio::spawn(airplane::run(
-            config.rfkill,
+            config.rfkill_device,
             config.rfkill_root,
             route(Domain::Airplane),
             sink.clone(),

@@ -109,16 +109,39 @@ pub(crate) fn write(
         changed = true;
     }
     if changed {
-        // Ghostty reloads its config on SIGUSR2; none running is fine. This
-        // runs on a writer thread, so waiting on pkill blocks nothing.
-        let _ = std::process::Command::new("pkill")
-            .args(["-USR2", "-x", "ghostty"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .and_then(|mut child| child.wait());
+        // Ghostty reloads its config on SIGUSR2; none running is fine.
+        signal_user_processes("ghostty", rustix::process::Signal::USR2);
     }
     Ok(())
+}
+
+/// Send `signal` to every process owned by the current user whose `/proc/<pid>/comm` matches `comm`.
+fn signal_user_processes(comm: &str, signal: rustix::process::Signal) {
+    use std::os::unix::fs::MetadataExt;
+    let uid = rustix::process::getuid().as_raw();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(raw_pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.uid() != uid {
+            continue;
+        }
+        let Ok(name) = std::fs::read_to_string(path.join("comm")) else {
+            continue;
+        };
+        if name.trim() == comm
+            && let Some(pid) = rustix::process::Pid::from_raw(raw_pid)
+        {
+            let _ = rustix::process::kill_process(pid, signal);
+        }
+    }
 }
 
 fn hex(c: Color) -> String {

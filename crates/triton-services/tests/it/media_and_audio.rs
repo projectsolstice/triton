@@ -1,4 +1,4 @@
-//! MPRIS against a fake player, and audio against a fake `pactl`.
+//! MPRIS against a fake player, and audio against a fake PulseAudio socket.
 
 // Fake D-Bus objects take `self` and unwrap by design.
 #![allow(
@@ -139,66 +139,289 @@ fn a_player_appears_is_controlled_and_leaves() {
     seen.until_event("the failure", |e| *e == Event::Failed(Failure::Media));
 }
 
-/// A `pactl` that serves fixtures, records writes and streams `events`.
-fn fake_pactl(dir: &std::path::Path) -> std::path::PathBuf {
-    let script = dir.join("pactl");
-    let body = r#"#!/bin/sh
-d=$(dirname "$0")
-case "$*" in
-  subscribe) rm "$d/server-restarts" 2>/dev/null && exit 1
-             exec tail -n +1 -F "$d/events" ;;
-  "-f json list sinks") echo sinks >> "$d/reads"; cat "$d/sinks" ;;
-  "-f json list sources") echo '[{"index":2,"name":"mic","mute":false,"volume":{}}]' ;;
-  "-f json list source-outputs") echo '[]' ;;
-  "-f json list sink-inputs") echo players >> "$d/reads"; echo '[]' ;;
-  "-f json list cards") echo '[]' ;;
-  get-default-sink) echo speakers ;;
-  get-default-source) echo mic ;;
-  *) echo "$*" >> "$d/writes" ;;
-esac
-"#;
-    common::executable(&script, body);
-    script
+/// Minimal fake PulseAudio native protocol server over a Unix socket.
+struct FakePulse {
+    path: std::path::PathBuf,
+    volume: Arc<Mutex<u32>>,
+    reads: Log,
+    writes: Log,
+    events: tokio::sync::broadcast::Sender<(u32, u32)>,
+    drop_first: Arc<std::sync::atomic::AtomicBool>,
+    _task: std::thread::JoinHandle<()>,
 }
 
-fn sinks(percent: u32) -> String {
-    format!(
-        r#"[{{"index":1,"name":"speakers","description":"Speakers","mute":false,
-            "volume":{{"mono":{{"value":{}}}}}}}]"#,
-        65536 * percent / 100
-    )
+impl FakePulse {
+    fn start(dir: &std::path::Path, initial_percent: u32, drop_first: bool) -> Self {
+        let path = dir.join("pulse-native");
+        let volume = Arc::new(Mutex::new(65_536 * initial_percent / 100));
+        let reads: Log = Arc::default();
+        let writes: Log = Arc::default();
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        let drop_first = Arc::new(std::sync::atomic::AtomicBool::new(drop_first));
+
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let state = (
+            volume.clone(),
+            reads.clone(),
+            writes.clone(),
+            events.clone(),
+            drop_first.clone(),
+        );
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let (volume, reads, writes, events, drop_first) = state.clone();
+                    tokio::spawn(async move {
+                        serve_pulse_client(stream, volume, reads, writes, events, drop_first).await;
+                    });
+                }
+            });
+        });
+
+        Self {
+            path,
+            volume,
+            reads,
+            writes,
+            events,
+            drop_first,
+            _task: handle,
+        }
+    }
+
+    fn set_percent(&self, percent: u32) {
+        *self.volume.lock().unwrap() = 65_536 * percent / 100;
+    }
+
+    fn emit(&self, facility: u32, index: u32) {
+        let _ = self.events.send((facility, index));
+    }
+
+    fn read_count(&self, what: &str) -> usize {
+        self.reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.as_str() == what)
+            .count()
+    }
+
+    fn writes(&self) -> Vec<String> {
+        self.writes.lock().unwrap().clone()
+    }
+}
+
+async fn write_pa_frame(
+    stream: &mut tokio::net::UnixStream,
+    payload: &[u8],
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut hdr = [0_u8; 20];
+    hdr[0..4].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    hdr[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
+    stream.write_all(&hdr).await?;
+    stream.write_all(payload).await
+}
+
+async fn read_pa_frame(stream: &mut tokio::net::UnixStream) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut hdr = [0_u8; 20];
+    stream.read_exact(&mut hdr).await?;
+    let len = u32::from_be_bytes(hdr[0..4].try_into().unwrap()) as usize;
+    let mut payload = vec![0_u8; len];
+    stream.read_exact(&mut payload).await?;
+    Ok(payload)
+}
+
+fn put_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.push(b'L');
+    buf.extend_from_slice(&v.to_be_bytes());
+}
+
+fn put_str(buf: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        Some(s) => {
+            buf.push(b't');
+            buf.extend_from_slice(s.as_bytes());
+            buf.push(0);
+        }
+        None => buf.push(b'N'),
+    }
+}
+
+fn put_device(buf: &mut Vec<u8>, index: u32, name: &str, desc: &str, vol: Option<u32>) {
+    put_u32(buf, index);
+    put_str(buf, Some(name));
+    put_str(buf, Some(desc));
+    // sample_spec: format=3, channels=1, rate=48000
+    buf.push(b'a');
+    buf.extend_from_slice(&[3, 1]);
+    buf.extend_from_slice(&48_000_u32.to_be_bytes());
+    // channel_map: mono
+    buf.extend_from_slice(&[b'm', 1, 0]);
+    // owner_module
+    put_u32(buf, u32::MAX);
+    // cvolume
+    match vol {
+        Some(v) => {
+            buf.extend_from_slice(&[b'v', 1]);
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        None => buf.extend_from_slice(&[b'v', 0]),
+    }
+    // mute = false
+    buf.push(b'0');
+    // monitor_idx, monitor_name, latency, driver, flags
+    put_u32(buf, u32::MAX);
+    put_str(buf, None);
+    buf.push(b'U');
+    buf.extend_from_slice(&0_u64.to_be_bytes());
+    put_str(buf, Some("pipewire"));
+    put_u32(buf, 0);
+    // version >= 13: empty proplist + configured_latency
+    buf.extend_from_slice(b"PN");
+    buf.push(b'U');
+    buf.extend_from_slice(&0_u64.to_be_bytes());
+    // version >= 15: base_volume, state, n_volume_steps, card
+    buf.push(b'V');
+    buf.extend_from_slice(&65_536_u32.to_be_bytes());
+    put_u32(buf, 0);
+    put_u32(buf, 65_537);
+    put_u32(buf, u32::MAX);
+    // version >= 16: 0 ports + null active_port
+    put_u32(buf, 0);
+    put_str(buf, None);
+    // version >= 21/22: 0 formats
+    buf.extend_from_slice(&[b'B', 0]);
+}
+
+async fn serve_pulse_client(
+    mut stream: tokio::net::UnixStream,
+    volume: Arc<Mutex<u32>>,
+    reads: Log,
+    writes: Log,
+    events: tokio::sync::broadcast::Sender<(u32, u32)>,
+    drop_first: Arc<std::sync::atomic::AtomicBool>,
+) {
+    let mut rx = events.subscribe();
+    let mut subscribed = false;
+    loop {
+        tokio::select! {
+            ev = rx.recv(), if subscribed => {
+                let Ok((facility, index)) = ev else { break };
+                let mut reply = Vec::new();
+                put_u32(&mut reply, 66); // CMD_SUBSCRIBE_EVENT
+                put_u32(&mut reply, u32::MAX);
+                put_u32(&mut reply, facility);
+                put_u32(&mut reply, index);
+                if write_pa_frame(&mut stream, &reply).await.is_err() {
+                    break;
+                }
+            }
+            frame = read_pa_frame(&mut stream) => {
+                let Ok(frame) = frame else { break };
+                // Header: tag 'L' + cmd(4) + tag 'L' + req_tag(4)
+                let cmd = u32::from_be_bytes(frame[1..5].try_into().unwrap());
+                let tag = u32::from_be_bytes(frame[6..10].try_into().unwrap());
+                let body = &frame[10..];
+                let mut reply = Vec::new();
+                put_u32(&mut reply, 2); // CMD_REPLY
+                put_u32(&mut reply, tag);
+                match cmd {
+                    8 => put_u32(&mut reply, 35), // AUTH -> protocol v35
+                    9 => put_u32(&mut reply, 1),  // SET_CLIENT_NAME
+                    35 => {
+                        // SUBSCRIBE
+                        subscribed = true;
+                        if drop_first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            let _ = write_pa_frame(&mut stream, &reply).await;
+                            // Let initial read finish or close right after subscribe.
+                            break;
+                        }
+                    }
+                    20 => {
+                        // GET_SERVER_INFO
+                        for s in ["pulseaudio", "15.0", "user", "host"] {
+                            put_str(&mut reply, Some(s));
+                        }
+                        reply.push(b'a');
+                        reply.extend_from_slice(&[3, 1]);
+                        reply.extend_from_slice(&48_000_u32.to_be_bytes());
+                        put_str(&mut reply, Some("speakers"));
+                        put_str(&mut reply, Some("mic"));
+                        put_u32(&mut reply, 0);
+                        reply.extend_from_slice(&[b'm', 1, 0]);
+                    }
+                    22 => {
+                        // GET_SINK_INFO_LIST
+                        reads.lock().unwrap().push("sinks".into());
+                        let vol = *volume.lock().unwrap();
+                        put_device(&mut reply, 1, "speakers", "Speakers", Some(vol));
+                    }
+                    24 => {
+                        // GET_SOURCE_INFO_LIST
+                        put_device(&mut reply, 2, "mic", "", None);
+                    }
+                    30 => {
+                        // GET_SINK_INPUT_INFO_LIST
+                        reads.lock().unwrap().push("players".into());
+                    }
+                    32 | 89 => {} // SOURCE_OUTPUT_INFO_LIST, CARD_INFO_LIST (empty)
+                    36 => {
+                        // SET_SINK_VOLUME
+                        writes.lock().unwrap().push("set-sink-volume".into());
+                    }
+                    39 => {
+                        // SET_SINK_MUTE
+                        let muted = body.last() == Some(&b'1');
+                        writes.lock().unwrap().push(format!("set-sink-mute {muted}"));
+                    }
+                    44 => {
+                        // SET_DEFAULT_SINK: 't' + name + '\0'
+                        let name = std::str::from_utf8(&body[1..body.len() - 1]).unwrap_or("");
+                        writes.lock().unwrap().push(format!("set-default-sink {name}"));
+                    }
+                    _ => {}
+                }
+                if write_pa_frame(&mut stream, &reply).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 #[test]
 fn audio_follows_events_and_writes_commands() {
     let Some(bus) = Bus::start() else { return };
-    let dir = bus.dir.path();
-    std::fs::write(dir.join("sinks"), sinks(40)).unwrap();
-    std::fs::write(dir.join("events"), "").unwrap();
+    let pulse = FakePulse::start(bus.dir.path(), 40, false);
     let mut config = bus.config();
-    config.pactl = fake_pactl(dir);
+    config.pulse_socket = Some(pulse.path.clone());
     let (services, mut seen) = common::start(config);
 
     seen.until("volume", |s| s.audio.volume == 40);
     assert_eq!(seen.state.audio.default_output().unwrap().label, "Speakers");
 
     // A stream starting reads the streams, not the outputs.
-    let reads = |what: &str| {
-        std::fs::read_to_string(dir.join("reads"))
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| *l == what)
-            .count()
-    };
-    let (outputs, streams) = (reads("sinks"), reads("players"));
-    std::fs::write(dir.join("events"), "Event 'new' on sink-input #3\n").unwrap();
-    eventually("the streams read", || reads("players") > streams);
+    let (outputs, streams) = (pulse.read_count("sinks"), pulse.read_count("players"));
+    pulse.emit(2, 3); // SinkInput #3
+    eventually("the streams read", || pulse.read_count("players") > streams);
 
-    std::fs::write(dir.join("sinks"), sinks(70)).unwrap();
-    std::fs::write(dir.join("events"), "Event 'change' on sink #1\n").unwrap();
+    pulse.set_percent(70);
+    pulse.emit(0, 1); // Sink #1
     seen.until("the event", |s| s.audio.volume == 70);
     assert_eq!(
-        reads("sinks"),
+        pulse.read_count("sinks"),
         outputs + 1,
         "outputs read only for their own event"
     );
@@ -206,36 +429,35 @@ fn audio_follows_events_and_writes_commands() {
     services.send(Command::SetVolume(55));
     services.send(Command::SetMuted(true));
     services.send(Command::SetOutput("headset".into()));
-    let writes = || std::fs::read_to_string(dir.join("writes")).unwrap_or_default();
-    eventually("writes", || writes().contains("set-default-sink headset"));
-    let writes = writes();
+    eventually("writes", || {
+        pulse
+            .writes()
+            .iter()
+            .any(|w| w == "set-default-sink headset")
+    });
+    let writes = pulse.writes();
+    assert!(writes.iter().any(|w| w == "set-sink-volume"), "{writes:?}");
     assert!(
-        writes.contains("set-sink-volume @DEFAULT_SINK@ 55%"),
-        "{writes}"
-    );
-    assert!(
-        writes.contains("set-sink-mute @DEFAULT_SINK@ 1"),
-        "{writes}"
+        writes.iter().any(|w| w == "set-sink-mute true"),
+        "{writes:?}"
     );
 }
 
 #[test]
 fn audio_comes_back_after_the_sound_server_restarts() {
     let Some(bus) = Bus::start() else { return };
-    let dir = bus.dir.path();
-    std::fs::write(dir.join("sinks"), sinks(40)).unwrap();
-    std::fs::write(dir.join("events"), "").unwrap();
-    // The first subscription ends at once.
-    std::fs::write(dir.join("server-restarts"), "").unwrap();
+    // The first connection drops right after subscribe, simulating a server restart.
+    let pulse = FakePulse::start(bus.dir.path(), 40, true);
     let mut config = bus.config();
-    config.pactl = fake_pactl(dir);
+    config.pulse_socket = Some(pulse.path.clone());
     let (_services, mut seen) = common::start(config);
-    seen.until("volume", |s| s.audio.volume == 40);
-    eventually("the first subscription", || {
-        !dir.join("server-restarts").exists()
-    });
 
-    std::fs::write(dir.join("sinks"), sinks(70)).unwrap();
-    std::fs::write(dir.join("events"), "Event 'change' on sink #1\n").unwrap();
+    eventually("first connection dropped", || {
+        !pulse.drop_first.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    seen.until("reconnected volume", |s| s.audio.volume == 40);
+
+    pulse.set_percent(70);
+    pulse.emit(0, 1); // Sink #1
     seen.until("the new subscription", |s| s.audio.volume == 70);
 }
