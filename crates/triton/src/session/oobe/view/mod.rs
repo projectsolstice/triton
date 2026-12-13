@@ -1,7 +1,4 @@
-//! View for `triton oobe` using Triton's two-pane Material 3 Futura window
-//! grammar (`nav_item` rail, `page_heading`, `section`, `list_group`,
-//! `list_row_text`, `search_field`, `segmented`, `wave_avatar`, `wavy_ring`,
-//! `tag`).
+//! Centered single-column Material 3 Futura view for `triton oobe`.
 
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::shape::SIZE;
@@ -20,10 +17,11 @@ use triton_services::LinkState;
 use super::{OobeApp, OobeMsg, OobeStep, WelcomePicker};
 use crate::keys::KeyPress;
 
+use crate::session::face;
 use crate::session::passwd;
 use crate::session::setup::{
-    self, BannerTone, PickerMatch, RAIL_WIDTH, SHEET_WIDTH, STAGE_PAD_X, SearchablePicker,
-    SetupShell, StepRailItem, info_banner, searchable_picker, strength_meter, summary_row,
+    self, BannerTone, CARD_WIDTH, PickerMatch, STAGE_PAD_X, SearchablePicker, SetupShell,
+    StepProgress, info_banner, searchable_picker, strength_meter, summary_row,
 };
 use crate::settings::FINGERS;
 
@@ -31,86 +29,45 @@ type Part = Element<OobeMsg>;
 
 pub(super) fn screen(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
     let os = &app.os_name;
-    let (step_index, _) = app.step_position();
-    let active_steps = app.active_steps();
-    let can_jump = !app.account.creating_account
-        && !app.finish.finishing
-        && !app.finish.handing_off
-        && app.finish.finish_result.is_none();
+    let (step_index, total_steps) = app.step_position();
 
-    let rail: Vec<StepRailItem<OobeMsg>> = active_steps
-        .iter()
-        .enumerate()
-        .map(|(idx, &step)| {
-            let (step_icon, label) = match step {
-                OobeStep::Welcome => (Icon::Language, "Language"),
-                OobeStep::Wifi => (Icon::Wifi, "Wi-Fi"),
-                OobeStep::Timezone => (Icon::Schedule, "Timezone"),
-                OobeStep::Account => (Icon::Person, "Account"),
-                OobeStep::Fingerprint => (Icon::Fingerprint, "Fingerprint"),
-                OobeStep::Security => (Icon::Lock, "Security"),
-                OobeStep::Finish => (Icon::CheckCircle, "Finish"),
-            };
-            let detail = match step {
-                OobeStep::Welcome => Some(app.welcome.selected_layout.code.to_uppercase()),
-                OobeStep::Account => app.account.created_username.clone(),
-                _ => None,
-            };
-            let done = idx < step_index || (step == OobeStep::Wifi && app.is_online());
-            let clickable = can_jump
-                && step != app.step
-                && (idx < step_index || (step == OobeStep::Wifi && app.is_online()));
-            StepRailItem {
-                key: NodeKey::named(&format!("oobe-rail-{idx}")),
-                icon: step_icon,
-                label,
-                selected: step == app.step,
-                done,
-                detail: (!done).then_some(detail).flatten(),
-                on_click: clickable.then(|| ClickHandler::new(move || OobeMsg::JumpTo(step))),
-            }
-        })
-        .collect();
-
-    let (title, subtitle) = match app.step {
+    let (hero_icon, centered_header, title, subtitle) = match app.step {
         OobeStep::Welcome => (
+            Some(Icon::RocketLaunch),
+            true,
             format!("Welcome to {os}"),
-            "Choose your language and keyboard layout.",
+            "Choose your language and keyboard.",
         ),
-        OobeStep::Wifi => (
-            "Connect to Wi-Fi".to_owned(),
-            "Connect to sync the clock and apps, or skip for now.",
-        ),
-        OobeStep::Timezone => (
-            "Date & time".to_owned(),
-            "Choose your time zone and clock sync preference.",
-        ),
-        OobeStep::Account => (
-            "Create your account".to_owned(),
-            "Set up your personal account for this device.",
-        ),
+        OobeStep::Wifi => (None, false, "Connect to Wi-Fi".to_owned(), ""),
+        OobeStep::Timezone => (None, false, "Time zone".to_owned(), ""),
+        OobeStep::Account => (None, false, "About you".to_owned(), ""),
         OobeStep::Fingerprint => (
+            None,
+            false,
             "Fingerprint".to_owned(),
-            "Enroll a finger to unlock without typing your password.",
+            "Touch the sensor to enroll.",
         ),
-        OobeStep::Security => (
-            "Device security".to_owned(),
-            "Optional hardware-backed protection for startup.",
-        ),
+        OobeStep::Security => (None, false, "Security".to_owned(), ""),
         OobeStep::Finish => (
+            Some(if app.finish.finish_result.is_some() {
+                Icon::CheckCircle
+            } else {
+                Icon::RocketLaunch
+            }),
+            true,
             if app.finish.handing_off {
                 "Signing in".to_owned()
             } else if app.finish.finishing {
                 "Finishing setup".to_owned()
             } else {
-                "All set".to_owned()
+                "You're all set".to_owned()
             },
             if app.finish.handing_off {
-                "Starting your desktop session…"
+                "Starting your desktop…"
             } else if app.finish.finishing {
-                "Applying final settings…"
+                "Applying settings…"
             } else {
-                "Setup is complete. Your desktop is ready."
+                ""
             },
         ),
     };
@@ -134,13 +91,30 @@ pub(super) fn screen(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
         SetupShell {
             root_key: "triton-oobe",
             os_name: os,
-            brand_tag: "Initial setup",
+            brand_tag: "Setup",
             mock: app.mock,
-            rail,
+            progress: Some(StepProgress {
+                current: step_index,
+                total: total_steps,
+            }),
+            hero_icon,
+            centered_header,
             title: &title,
             subtitle,
             error: app.error.as_deref(),
             on_key: Box::new(OobeMsg::Key),
+            on_backdrop_click: app
+                .power_open
+                .then(|| ClickHandler::new(|| OobeMsg::CloseMenus)),
+            power: Some(face::Power {
+                key: "oobe-power",
+                open: app.power_open,
+                toggle: OobeMsg::PowerMenu,
+                choices: vec![
+                    (Icon::RestartAlt, "Restart", OobeMsg::Restart),
+                    (Icon::PowerSettingsNew, "Shut down", OobeMsg::ShutDown),
+                ],
+            }),
             body,
             footer_left,
             footer_right,
@@ -191,6 +165,7 @@ fn footer_buttons(app: &OobeApp, ctx: &mut ViewContext<'_>) -> (Vec<Part>, Vec<P
         }
         OobeStep::Welcome | OobeStep::Timezone | OobeStep::Account | OobeStep::Security => {
             let label = match app.step {
+                OobeStep::Welcome => "Get started",
                 OobeStep::Account if app.account.creating_account => "Creating account…",
                 OobeStep::Security => "Finish setup",
                 _ => "Continue",
@@ -209,17 +184,37 @@ fn footer_buttons(app: &OobeApp, ctx: &mut ViewContext<'_>) -> (Vec<Part>, Vec<P
         OobeStep::Finish => {
             if !app.finish.finishing
                 && !app.finish.handing_off
-                && app.finish.finish_result.is_some()
+                && let Some(res) = &app.finish.finish_result
             {
-                right.push(button(
-                    &app.theme,
-                    ctx.widgets(),
-                    Button::new("oobe-done", format!("Start {}", app.os_name))
-                        .lead_icon(Icon::RocketLaunch)
-                        .tone(ButtonTone::Filled)
-                        .size(ButtonSize::L)
-                        .on_click(|| OobeMsg::FinishDone),
-                ));
+                if res.secure_boot_enrolled {
+                    left.push(button(
+                        &app.theme,
+                        ctx.widgets(),
+                        Button::new("oobe-done", format!("Start {}", app.os_name))
+                            .tone(ButtonTone::Text)
+                            .size(ButtonSize::M)
+                            .on_click(|| OobeMsg::FinishDone),
+                    ));
+                    right.push(button(
+                        &app.theme,
+                        ctx.widgets(),
+                        Button::new("oobe-restart-sb", "Restart for Secure Boot")
+                            .lead_icon(Icon::RestartAlt)
+                            .tone(ButtonTone::Filled)
+                            .size(ButtonSize::L)
+                            .on_click(|| OobeMsg::Restart),
+                    ));
+                } else {
+                    right.push(button(
+                        &app.theme,
+                        ctx.widgets(),
+                        Button::new("oobe-done", format!("Start {}", app.os_name))
+                            .lead_icon(Icon::RocketLaunch)
+                            .tone(ButtonTone::Filled)
+                            .size(ButtonSize::L)
+                            .on_click(|| OobeMsg::FinishDone),
+                    ));
+                }
             }
         }
     }

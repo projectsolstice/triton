@@ -1,11 +1,11 @@
-//! Shared fullscreen Material 3 Futura chrome for Mercury's standalone setup
-//! apps: the Live ISO Installer (`triton installer`) and First-Boot OOBE
-//! (`triton oobe`).
+//! Shared centered single-column Material 3 Futura chrome for Mercury's
+//! standalone setup flows: the Live ISO Installer (`triton installer`) and
+//! First-Boot OOBE (`triton oobe`).
 //!
-//! Built directly from `triton-kit`'s window grammar (`nav_item`,
-//! `page_heading`, `scroll_area`, `section_header`, `list_group`, `list_row`,
-//! `search_field`, `tag`) and `session::face` power controls so setup flows
-//! match Triton's Settings and Greeter screens.
+//! Inspired by GNOME Initial Setup, macOS Setup Assistant, and Dakota's
+//! guided wizard: one focused column, minimal top step pills, expressive
+//! `Jost` display headings, generous whitespace, and Triton's wallpaper
+//! backdrop + power menu.
 
 use std::path::Path;
 
@@ -18,9 +18,9 @@ use triton_engine::{
     Edges, Element, FontSpec, InputEvent, NodeKey, ViewContext, box_, col, icon, row, text,
 };
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, ListFill, NavItem, PillStatus, ScrollAreaOptions, ScrollExtent,
-    SearchField, SectionStyle, TagSize, TextInputState, Theme, button, list_group, list_row,
-    list_row_text, nav_item, page_heading, panel, scroll_area, search_field, section_header, tag,
+    Button, ButtonSize, ButtonTone, ListFill, PillStatus, ScrollAreaOptions, ScrollExtent,
+    SearchField, TagSize, TextInputState, Theme, button, list_group, list_row, list_row_text,
+    panel, scroll_area, search_field, tag,
 };
 
 use crate::keys::KeyPress;
@@ -28,16 +28,13 @@ use crate::metric::settings as sm;
 use crate::session::face;
 use crate::theme::backdrop::{self, Backdrop};
 
-/// Floating setup window dimensions (clamped to smaller outputs), scaled from
-/// Settings (`920x640`, `220px` sidebar) for comfortable multi-step setup flows.
-pub const SHEET_WIDTH: f32 = 1040.0;
-pub const SHEET_HEIGHT: f32 = 680.0;
-/// Width of the left step rail, aligned with Settings' sidebar proportions.
-pub const RAIL_WIDTH: f32 = 236.0;
+/// Focused single-column floating card dimensions (clamped to smaller outputs).
+pub const CARD_WIDTH: f32 = 620.0;
+pub const CARD_HEIGHT: f32 = 680.0;
 /// Content pane inner horizontal padding.
 pub const STAGE_PAD_X: f32 = 36.0;
 /// Content pane inner vertical padding.
-pub const STAGE_PAD_Y: f32 = 28.0;
+pub const STAGE_PAD_Y: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BannerTone {
@@ -101,36 +98,53 @@ pub(crate) fn load_theme_and_backdrop() -> (Theme, Backdrop) {
     (theme.unwrap_or_default(), backdrop)
 }
 
-/// One step entry in the left setup rail.
-pub struct StepRailItem<M> {
-    pub key: NodeKey,
-    pub icon: Icon,
-    pub label: &'static str,
-    pub selected: bool,
-    pub done: bool,
-    pub detail: Option<String>,
-    pub on_click: Option<ClickHandler<M>>,
+/// Optional step progress indicator shown in the card's top bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepProgress {
+    pub current: usize,
+    pub total: usize,
 }
 
-/// What a setup screen renders inside the shared two-pane Triton window chrome.
+/// What a setup screen renders inside the shared centered single-column chrome.
 pub struct SetupShell<'a, M> {
     pub root_key: &'static str,
     pub os_name: &'a str,
     pub brand_tag: &'a str,
     pub mock: bool,
-    pub rail: Vec<StepRailItem<M>>,
+    pub progress: Option<StepProgress>,
+    pub hero_icon: Option<Icon>,
+    pub centered_header: bool,
     pub title: &'a str,
     pub subtitle: &'a str,
     pub error: Option<&'a str>,
     pub on_key: Box<dyn Fn(KeyPress) -> M>,
+    pub on_backdrop_click: Option<ClickHandler<M>>,
+    pub power: Option<face::Power<'a, M>>,
     pub body: Element<M>,
     pub footer_left: Vec<Element<M>>,
     pub footer_right: Vec<Element<M>>,
 }
 
-/// Build the shared two-pane Material 3 setup content: `surface_container_low`
-/// step rail on the left, `surface` content stage with `page_heading`,
-/// `scroll_area`, and action bar on the right.
+/// Minimal pill/dot step indicator: active step elongated in `primary`,
+/// completed dots tinted in `primary`, upcoming dots muted.
+fn step_dots<M>(theme: &Theme, progress: StepProgress) -> Element<M> {
+    let s = &theme.scheme;
+    let dots = (0..progress.total).map(|idx| {
+        let (w, color) = if idx == progress.current {
+            (22.0, s.primary)
+        } else if idx < progress.current {
+            (6.0, s.primary.with_alpha(0.55))
+        } else {
+            (6.0, s.outline_variant.with_alpha(0.45))
+        };
+        box_().size(w, 6.0).rounded(RADII.full).bg(color)
+    });
+    row().items_center().gap(6.0).children(dots)
+}
+
+/// Build the shared single-column Material 3 Futura setup content: quiet top
+/// chrome with brand & step pills, expressive `Jost` heading, scrollable body,
+/// and bottom action bar.
 fn setup_pane<M: Clone + 'static>(
     theme: &Theme,
     ctx: &mut ViewContext<'_>,
@@ -141,96 +155,68 @@ fn setup_pane<M: Clone + 'static>(
     let s = &theme.scheme;
     let root_key = shell.root_key;
 
-    // Left rail: quiet typographic header matching Triton Settings' calm tone,
-    // followed by the Setup section header and `nav_item` step list.
-    let mut title_row = row().w_full().items_center().gap(8.0).child(text(
-        shell.os_name.to_owned(),
-        FontSpec::from_type_style(TypeStyle::TITLE_L).weight(Weight::Semibold),
-        s.on_surface,
-    ));
-    if shell.mock {
-        title_row = title_row.child(tag("Mock", None, PillStatus::Attention, TagSize::S, theme));
-    }
-
-    let brand_head = col()
-        .w_full()
-        .gap(2.0)
-        .p(Edges::new(4.0, 8.0, 8.0, 8.0))
-        .child(title_row)
+    let mut brand = row()
+        .items_center()
+        .gap(8.0)
+        .child(text(
+            shell.os_name.to_owned(),
+            FontSpec::from_type_style(TypeStyle::LABEL_L).weight(Weight::Semibold),
+            s.on_surface_variant,
+        ))
+        .child(text(
+            "·",
+            FontSpec::from_type_style(TypeStyle::LABEL_M),
+            s.outline,
+        ))
         .child(text(
             shell.brand_tag.to_owned(),
-            FontSpec::from_type_style(TypeStyle::BODY_S),
+            FontSpec::from_type_style(TypeStyle::LABEL_M),
             s.on_surface_variant,
         ));
+    if shell.mock {
+        brand = brand.child(tag("Mock", None, PillStatus::Attention, TagSize::S, theme));
+    }
 
-    let mut nav_items: Vec<Element<M>> = vec![
-        row()
-            .p(Edges::new(
-                4.0,
-                sm::ROW_PAD - triton_kit::metric::section::PAD,
-                4.0,
-                sm::ROW_PAD - triton_kit::metric::section::PAD,
-            ))
-            .child(section_header("Setup", SectionStyle::List, theme)),
-    ];
+    let mut top_bar = row().w_full().items_center().justify_between().child(brand);
+    if let Some(progress) = shell.progress
+        && progress.total > 1
+    {
+        top_bar = top_bar.child(step_dots(theme, progress));
+    }
 
-    nav_items.extend(shell.rail.into_iter().map(|item| {
-        let trailing = if item.done {
-            Some(icon(
-                Icon::CheckCircle,
-                IconStyle::Filled,
-                SIZE.icon_s,
-                s.primary,
-            ))
-        } else {
-            item.detail.map(|detail| {
-                text(
-                    detail,
-                    FontSpec::from_type_style(TypeStyle::LABEL_S),
-                    s.on_surface_variant,
-                )
-            })
-        };
-        nav_item(
-            theme,
-            NavItem {
-                key: item.key,
-                icon: item.icon,
-                label: item.label.to_owned(),
-                trailing,
-                selected: item.selected,
-                on_click: item.on_click,
-                ..NavItem::default()
-            },
-        )
-    }));
+    let mut header = col().w_full().gap(6.0);
+    if shell.centered_header {
+        header = header.items_center();
+    }
+    if let Some(hero) = shell.hero_icon {
+        let badge = box_()
+            .size(56.0, 56.0)
+            .rounded(RADII.xl)
+            .smoothing(CORNER_SMOOTHING)
+            .bg(s.primary_container)
+            .items_center()
+            .justify_center()
+            .child(icon(hero, IconStyle::Filled, 28.0, s.on_primary_container));
+        header = header.child(box_().p(Edges::new(4.0, 0.0, 6.0, 0.0)).child(badge));
+    }
+    let title_style = if shell.centered_header {
+        TypeStyle::DISPLAY
+    } else {
+        TypeStyle::HEADLINE_L
+    };
+    header = header.child(text(
+        shell.title.to_owned(),
+        FontSpec::from_type_style(title_style).weight(Weight::Semibold),
+        s.on_surface,
+    ));
+    if !shell.subtitle.is_empty() {
+        header = header.child(text(
+            shell.subtitle.to_owned(),
+            FontSpec::from_type_style(TypeStyle::BODY_M),
+            s.on_surface_variant,
+        ));
+    }
 
-    let nav_list = scroll_area(
-        triton_kit::ScrollArea {
-            key: NodeKey::named(root_key).child("rail-scroll"),
-            extent: ScrollExtent::Fill,
-            options: ScrollAreaOptions {
-                gap: 4.0,
-                bleed: 14.0,
-                ..ScrollAreaOptions::default()
-            },
-        },
-        theme,
-        ctx.widgets(),
-        nav_items,
-    );
-
-    let rail = col()
-        .w(RAIL_WIDTH)
-        .h_full()
-        .flex_shrink(0.0)
-        .p(Edges::all(16.0))
-        .gap(8.0)
-        .bg(s.surface_container_low)
-        .child(brand_head)
-        .child(nav_list);
-
-    // Right content stage: page_heading + scrollable body + bottom action bar.
     let mut stage_items = Vec::new();
     if let Some(err) = shell.error {
         stage_items.push(info_banner(
@@ -259,13 +245,12 @@ fn setup_pane<M: Clone + 'static>(
     );
 
     let mut stage = col()
-        .flex_1()
-        .min_w(0.0)
-        .h_full()
+        .size(width, height)
         .bg(s.surface)
         .p(Edges::new(STAGE_PAD_Y, STAGE_PAD_X, 22.0, STAGE_PAD_X))
-        .gap(20.0)
-        .child(page_heading(shell.title, Some(shell.subtitle), theme))
+        .gap(18.0)
+        .child(top_bar)
+        .child(header)
         .child(body_scroll);
 
     if !shell.footer_left.is_empty() || !shell.footer_right.is_empty() {
@@ -283,16 +268,16 @@ fn setup_pane<M: Clone + 'static>(
                 box_()
                     .w_full()
                     .h(1.0)
-                    .bg(s.outline_variant.with_alpha(0.30)),
+                    .bg(s.outline_variant.with_alpha(0.25)),
             )
             .child(footer);
     }
 
-    row().size(width, height).child(rail).child(stage)
+    stage
 }
 
-/// Render the two-pane Material 3 setup UI filling an xdg-shell window (used
-/// by `triton installer` inside the live desktop session).
+/// Render the centered single-column setup UI filling an xdg-shell window
+/// (used by `triton installer` inside the live desktop session).
 pub(crate) fn setup_window<M: Clone + 'static>(
     theme: &Theme,
     ctx: &mut ViewContext<'_>,
@@ -301,19 +286,22 @@ pub(crate) fn setup_window<M: Clone + 'static>(
     let s = &theme.scheme;
     let (width, height) = (ctx.logical_size.0 as f32, ctx.logical_size.1 as f32);
     let root_key = shell.root_key;
+    let pane_w = CARD_WIDTH.min(width);
     let on_key = std::mem::replace(&mut shell.on_key, Box::new(|_| unreachable!()));
-    let pane = setup_pane(theme, ctx, shell, width, height);
+    let pane = setup_pane(theme, ctx, shell, pane_w, height);
 
     box_()
         .id(NodeKey::named(root_key))
         .size(width, height)
         .bg(s.surface)
+        .items_center()
+        .justify_center()
         .on_surface_key(move |event| KeyPress::from_event(event).map(&on_key))
         .child(pane)
 }
 
-/// Render the fullscreen dimmed backdrop with Triton's two-pane Material 3
-/// setup sheet (used by standalone fullscreen `triton oobe`).
+/// Render the fullscreen dimmed wallpaper backdrop with Triton's centered
+/// single-column setup card and optional power menu (used by `triton oobe`).
 pub(crate) fn setup_screen<M: Clone + 'static>(
     theme: &Theme,
     backdrop: &Backdrop,
@@ -324,33 +312,43 @@ pub(crate) fn setup_screen<M: Clone + 'static>(
     let (width, height) = (ctx.logical_size.0 as f32, ctx.logical_size.1 as f32);
     let root_key = shell.root_key;
     let enter = face::ui_presence(ctx, root_key, true);
-    let sheet_w = SHEET_WIDTH.min((width - 64.0).max(680.0));
-    let sheet_h = SHEET_HEIGHT.min((height - 64.0).max(480.0));
+    let card_w = CARD_WIDTH.min((width - 64.0).max(460.0));
+    let card_h = CARD_HEIGHT.min((height - 64.0).max(460.0));
     let on_key = std::mem::replace(&mut shell.on_key, Box::new(|_| unreachable!()));
-    let pane = setup_pane(theme, ctx, shell, sheet_w, sheet_h);
+    let on_backdrop_click = shell.on_backdrop_click.take();
+    let power = shell.power.take();
+    let pane = setup_pane(theme, ctx, shell, card_w, card_h);
 
-    let root = box_()
+    let mut root = box_()
         .id(NodeKey::named(root_key))
         .size(width, height)
         .bg(s.surface)
         .on_surface_key(move |event| KeyPress::from_event(event).map(&on_key));
+    if let Some(click) = on_backdrop_click {
+        root = root.on_click(click);
+    }
 
     let root = backdrop.dimmed(root, 0.50, width, height);
 
     let sheet = panel(Material::Solid, RADII.xl, theme)
-        .size(sheet_w, sheet_h)
+        .size(card_w, card_h)
         .clip()
-        .shadow(ShadowToken::FLOATING)
-        .border(1.0, s.outline_variant.with_alpha(0.42))
+        .shadow(ShadowToken::FLOATING_LARGE)
+        .border(1.0, s.outline_variant.with_alpha(0.38))
         .child(pane);
 
     let centered = box_()
         .size(width, height)
         .items_center()
         .justify_center()
-        .child(face::arrive(sheet, enter, (0.04, 0.88), 14.0));
+        .child(face::arrive_depth(sheet, enter, (0.04, 0.88), 14.0, 0.97));
 
-    root.child(centered)
+    let root = root.child(centered);
+    if let Some(power_spec) = power {
+        face::power(root, theme, power_spec, height, enter)
+    } else {
+        root
+    }
 }
 
 /// One candidate row inside an expanded [`searchable_picker`].
@@ -364,8 +362,8 @@ pub struct PickerMatch<M> {
 
 pub type SearchKeyHandler<M> = Box<dyn Fn(&InputEvent) -> Option<M>>;
 
-/// Configuration for a Settings-style expandable searchable dropdown row
-/// inside a `list_group(ListFill::Container, ...)`.
+/// Configuration for an expandable searchable dropdown row inside a
+/// `list_group(ListFill::Container, ...)`.
 pub struct SearchablePicker<'a, M> {
     pub button_key: NodeKey,
     pub search_key: NodeKey,
@@ -539,6 +537,25 @@ pub fn info_banner<M>(
         .bg(bg)
         .child(icon(banner_icon, IconStyle::Filled, 20.0, fg))
         .child(copy)
+}
+
+/// Monospace highlight box for recovery keys or MokManager passphrases.
+pub fn mono_box<M>(theme: &Theme, value: &str) -> Element<M> {
+    let s = &theme.scheme;
+    box_()
+        .w_full()
+        .p(Edges::xy(18.0, 16.0))
+        .rounded(RADII.lg)
+        .smoothing(CORNER_SMOOTHING)
+        .bg(s.surface_container_high)
+        .border(1.0, s.outline_variant.with_alpha(0.45))
+        .items_center()
+        .justify_center()
+        .child(text(
+            value.to_owned(),
+            FontSpec::from_type_style(TypeStyle::MONO).weight(Weight::Semibold),
+            s.on_surface,
+        ))
 }
 
 /// One slice of a visual disk partition bar (Calamares / Anaconda style).

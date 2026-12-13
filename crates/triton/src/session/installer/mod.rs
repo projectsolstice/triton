@@ -1,13 +1,15 @@
 //! `triton installer`: Mercury's Live ISO installer window.
 //!
-//! Runs as a normal xdg-shell desktop window inside the live Mercury session
+//! Runs as a focused centered xdg-shell window inside the live Mercury session
 //! and drives `/usr/libexec/mercury/mercury-install --json` through
 //! `triton_services::mercury`. Supports `--mock` to exercise the complete
-//! 3-step flow locally without touching real disks.
+//! flow locally without touching real disks.
 
 mod view;
 
 use std::collections::VecDeque;
+use std::io::Write as _;
+use std::process::{Command as StdCommand, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +20,7 @@ use triton_engine::{
 };
 use triton_kit::{TextInputState, Theme};
 use triton_services::Secret;
-use triton_services::fake::mercury::{mock_disks, mock_install_stages};
+use triton_services::fake::mercury::{MOCK_RECOVERY_KEY, mock_disks, mock_install_stages};
 use triton_services::mercury::{self, DiskInfo, InstallEvent, InstallRequest};
 
 use crate::keys::KeyPress;
@@ -26,9 +28,10 @@ use crate::session::{PowerAction, setup};
 
 /// Desktop-file id of the installer window, for window rules and launcher matching.
 pub const APP_ID: &str = "org.triton.Installer";
-pub(crate) const WINDOW_SIZE: (u32, u32) = (1040, 680);
-const MIN_WINDOW_SIZE: (u32, u32) = (720, 520);
+pub(crate) const WINDOW_SIZE: (u32, u32) = (640, 700);
+const MIN_WINDOW_SIZE: (u32, u32) = (540, 560);
 const MIN_PASSPHRASE_LEN: usize = 4;
+const MAX_LOG_LINES: usize = 120;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
 pub struct InstallerOptions {
@@ -45,9 +48,16 @@ pub enum InstallerError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
+    Welcome,
     Disk,
     Encryption,
+    Confirm,
     Progress,
+    RecoveryKey {
+        disk: String,
+        wifi_profiles_copied: usize,
+        recovery_key: String,
+    },
     Complete {
         disk: String,
         encrypted: bool,
@@ -57,7 +67,6 @@ pub enum Step {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusField {
-    Hostname,
     Passphrase,
     Confirm,
 }
@@ -65,17 +74,18 @@ pub enum FocusField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallerMsg {
     Key(KeyPress),
-    HostnameKey(KeyPress),
     PassphraseKey(KeyPress),
     ConfirmKey(KeyPress),
     SelectDisk(usize),
     RefreshDisks,
     ToggleEncrypt,
-    ToggleConfirmErase,
     ToggleReveal,
+    ToggleLogs,
+    CopyRecoveryKey,
     Back,
     Next,
     StartInstall,
+    AcknowledgeRecoveryKey,
     Close,
     Restart,
 }
@@ -101,9 +111,7 @@ pub struct InstallerApp {
     pub(super) disks: Vec<DiskInfo>,
     pub(super) selected_disk: Option<usize>,
     pub(super) loading_disks: bool,
-    pub(super) hostname: TextInputState,
     pub(super) encrypt: bool,
-    pub(super) confirm_erase: bool,
     pub(super) passphrase: TextInputState,
     pub(super) confirm: TextInputState,
     pub(super) revealed: bool,
@@ -112,6 +120,9 @@ pub struct InstallerApp {
     pub(super) percent: u8,
     pub(super) status_message: String,
     pub(super) installing: bool,
+    pub(super) show_logs: bool,
+    pub(super) logs: VecDeque<String>,
+    pub(super) copied_key: bool,
     mock_queue: VecDeque<InstallEvent>,
     pub(super) error: Option<String>,
     pub(super) theme: Theme,
@@ -130,10 +141,6 @@ impl std::fmt::Debug for InstallerApp {
     }
 }
 
-pub(super) fn hostname_key() -> NodeKey {
-    NodeKey::named("installer-hostname")
-}
-
 pub(super) fn passphrase_key() -> NodeKey {
     NodeKey::named("installer-passphrase")
 }
@@ -148,21 +155,22 @@ impl InstallerApp {
         Self {
             mock,
             os_name: setup::os_name(mock),
-            step: Step::Disk,
+            step: Step::Welcome,
             disks: Vec::new(),
             selected_disk: None,
             loading_disks: true,
-            hostname: TextInputState::new("mercury"),
             encrypt: false,
-            confirm_erase: false,
             passphrase: TextInputState::new(""),
             confirm: TextInputState::new(""),
             revealed: false,
-            focus: FocusField::Hostname,
+            focus: FocusField::Passphrase,
             stage: String::new(),
             percent: 0,
             status_message: "Preparing installation…".to_owned(),
             installing: false,
+            show_logs: false,
+            logs: VecDeque::new(),
+            copied_key: false,
             mock_queue: VecDeque::new(),
             error: None,
             theme,
@@ -176,16 +184,26 @@ impl InstallerApp {
         Self::sample_at(None)
     }
 
-    /// Pre-populated sample at a specific step (`disk`, `encryption`, `progress`,
-    /// or `complete`) for multi-step visual verification.
+    /// Pre-populated sample at a specific step (`welcome`, `disk`, `encryption`,
+    /// `confirm`, `progress`, `recovery`, or `complete`) for multi-step visual
+    /// verification.
     pub fn sample_at(step: Option<&str>) -> Self {
         let mut app = Self::new(true, Box::new(|| {}), Box::new(|_| {}));
         app.disks = mock_disks();
         app.selected_disk = Some(0);
         app.loading_disks = false;
         match step {
+            Some("disk") => {
+                app.step = Step::Disk;
+            }
             Some("encryption") => {
                 app.step = Step::Encryption;
+                app.encrypt = true;
+                app.passphrase = TextInputState::new("correct-horse-9");
+                app.confirm = TextInputState::new("correct-horse-9");
+            }
+            Some("confirm") => {
+                app.step = Step::Confirm;
                 app.encrypt = true;
                 app.passphrase = TextInputState::new("correct-horse-9");
                 app.confirm = TextInputState::new("correct-horse-9");
@@ -195,8 +213,21 @@ impl InstallerApp {
                 app.encrypt = true;
                 app.installing = true;
                 app.stage = "install".to_owned();
-                app.percent = 50;
-                app.status_message = "Installing the Mercury image".to_owned();
+                app.percent = 68;
+                app.status_message = "Writing the system · 1,280 MiB on disk".to_owned();
+                app.logs
+                    .push_back("bootc: deploying oci:/run/initramfs/live/mercury-oci".into());
+                app.logs
+                    .push_back("bootc: writing composefs objects (1,280 MiB)".into());
+            }
+            Some("recovery") => {
+                app.encrypt = true;
+                app.percent = 100;
+                app.step = Step::RecoveryKey {
+                    disk: "/dev/nvme0n1".to_owned(),
+                    wifi_profiles_copied: 1,
+                    recovery_key: MOCK_RECOVERY_KEY.to_owned(),
+                };
             }
             Some("complete") => {
                 app.encrypt = true;
@@ -207,24 +238,15 @@ impl InstallerApp {
                     wifi_profiles_copied: 1,
                 };
             }
-            _ => {}
+            _ => {
+                app.step = Step::Welcome;
+            }
         }
         app
     }
 
     pub fn selected(&self) -> Option<&DiskInfo> {
         self.selected_disk.and_then(|idx| self.disks.get(idx))
-    }
-
-    pub fn hostname_valid(&self) -> bool {
-        let h = self.hostname.value.trim();
-        if h.is_empty() {
-            return true;
-        }
-        h.len() <= 63
-            && !h.starts_with('-')
-            && !h.ends_with('-')
-            && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }
 
     pub fn passphrase_issue(&self) -> Option<&'static str> {
@@ -244,26 +266,33 @@ impl InstallerApp {
     }
 
     pub fn can_continue_disk(&self) -> bool {
-        !self.loading_disks && self.selected().is_some() && self.hostname_valid()
+        !self.loading_disks && self.selected().is_some()
+    }
+
+    pub fn can_continue_encryption(&self) -> bool {
+        self.passphrase_issue().is_none()
     }
 
     pub fn can_start_install(&self) -> bool {
-        self.selected().is_some()
-            && self.hostname_valid()
-            && self.passphrase_issue().is_none()
-            && self.confirm_erase
+        self.selected().is_some() && self.passphrase_issue().is_none()
     }
 
     fn focus_cmd(&self) -> Commands {
         let target = match self.step {
-            Step::Disk => Some(hostname_key()),
             Step::Encryption if self.encrypt => Some(match self.focus {
                 FocusField::Confirm => confirm_key(),
-                _ => passphrase_key(),
+                FocusField::Passphrase => passphrase_key(),
             }),
             _ => None,
         };
         target.map_or_else(Vec::new, |key| vec![AppCommand::Focus(0, key)])
+    }
+
+    fn push_log(&mut self, line: String) {
+        if self.logs.len() >= MAX_LOG_LINES {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(line);
     }
 
     fn begin_install(&mut self) -> Commands {
@@ -274,12 +303,6 @@ impl InstallerApp {
             self.error = Some(issue.to_owned());
             return Vec::new();
         }
-        let trimmed = self.hostname.value.trim();
-        let hostname = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
-        };
         let passphrase = if self.encrypt {
             Some(Secret::new(self.passphrase.value.clone()))
         } else {
@@ -288,7 +311,9 @@ impl InstallerApp {
         self.error = None;
         self.step = Step::Progress;
         self.installing = true;
-        self.stage = "prepare".to_owned();
+        self.show_logs = false;
+        self.logs.clear();
+        self.stage = "validate".to_owned();
         self.percent = 0;
         self.status_message = format!("Starting installation on {}…", disk.path);
         if self.mock {
@@ -303,31 +328,37 @@ impl InstallerApp {
                         stage,
                         percent,
                         message: _,
+                        written_bytes,
                     } if stage == "partition" => InstallEvent::Stage {
                         stage,
                         percent,
                         message: format!("Partitioning {}", disk.path),
+                        written_bytes,
                     },
                     InstallEvent::Complete {
                         wifi_profiles_copied,
+                        recovery_key,
                         ..
                     } => InstallEvent::Complete {
                         disk: disk.path.clone(),
                         encrypted: self.encrypt,
                         wifi_profiles_copied,
+                        recovery_key: if self.encrypt { recovery_key } else { None },
                     },
                     other => other,
                 })
                 .collect();
             return vec![AppCommand::ScheduleTimer {
                 tag: MockTick,
-                delay: Duration::from_millis(320),
+                delay: Duration::from_millis(280),
             }];
         }
         (self.run_install)(InstallRequest {
             disk: disk.path,
-            hostname,
+            expect_diskseq: disk.diskseq,
+            hostname: None,
             encrypt: self.encrypt,
+            recovery_key: self.encrypt,
             passphrase,
         });
         Vec::new()
@@ -354,26 +385,42 @@ impl InstallerApp {
                     stage,
                     percent,
                     message,
+                    ..
                 } => {
                     self.stage = stage;
                     self.percent = percent.min(100);
+                    self.push_log(format!("[{:3}%] {message}", self.percent));
                     self.status_message = message;
+                }
+                InstallEvent::Log { line } => {
+                    self.push_log(line);
                 }
                 InstallEvent::Complete {
                     disk,
                     encrypted,
                     wifi_profiles_copied,
+                    recovery_key,
                 } => {
                     self.installing = false;
                     self.percent = 100;
-                    self.step = Step::Complete {
-                        disk,
-                        encrypted,
-                        wifi_profiles_copied,
-                    };
+                    self.copied_key = false;
+                    if let Some(key) = recovery_key.filter(|k| !k.is_empty()) {
+                        self.step = Step::RecoveryKey {
+                            disk,
+                            wifi_profiles_copied,
+                            recovery_key: key,
+                        };
+                    } else {
+                        self.step = Step::Complete {
+                            disk,
+                            encrypted,
+                            wifi_profiles_copied,
+                        };
+                    }
                 }
                 InstallEvent::Error { stage, message } => {
                     self.installing = false;
+                    self.show_logs = true;
                     self.error = Some(format!("{stage}: {message}"));
                 }
             },
@@ -383,11 +430,24 @@ impl InstallerApp {
             InstallerEvent::InstallFinished(Err(err)) => {
                 self.installing = false;
                 if self.error.is_none() {
+                    self.show_logs = true;
                     self.error = Some(err);
                 }
             }
         }
         vec![AppCommand::RedrawAll]
+    }
+}
+
+fn copy_to_clipboard(text: &str) {
+    if let Ok(mut child) = StdCommand::new("wl-copy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = stdin.write_all(text.as_bytes());
     }
 }
 
@@ -420,17 +480,36 @@ impl ShellApp for InstallerApp {
         match msg {
             InstallerMsg::Key(press) => {
                 if press.key == Key::Escape {
-                    if matches!(self.step, Step::Encryption) {
-                        self.step = Step::Disk;
-                        self.error = None;
-                        refocus = true;
+                    match self.step {
+                        Step::Disk => {
+                            self.step = Step::Welcome;
+                            self.error = None;
+                        }
+                        Step::Encryption => {
+                            self.step = Step::Disk;
+                            self.error = None;
+                        }
+                        Step::Confirm => {
+                            self.step = Step::Encryption;
+                            self.error = None;
+                            refocus = true;
+                        }
+                        _ => {}
                     }
                 } else if press.key == Key::Enter {
                     match self.step {
+                        Step::Welcome => {
+                            self.step = Step::Disk;
+                            self.error = None;
+                        }
                         Step::Disk if self.can_continue_disk() => {
                             self.step = Step::Encryption;
                             self.error = None;
                             refocus = true;
+                        }
+                        Step::Encryption if !self.encrypt && self.can_continue_encryption() => {
+                            self.step = Step::Confirm;
+                            self.error = None;
                         }
                         Step::Complete { .. } => {
                             PowerAction::Restart.run(self.mock);
@@ -440,17 +519,6 @@ impl ShellApp for InstallerApp {
                         }
                         _ => {}
                     }
-                }
-            }
-            InstallerMsg::HostnameKey(press) => {
-                if press.key == Key::Enter {
-                    if self.can_continue_disk() {
-                        self.step = Step::Encryption;
-                        self.error = None;
-                        refocus = true;
-                    }
-                } else {
-                    self.hostname.apply_key(&press.to_event());
                 }
             }
             InstallerMsg::PassphraseKey(press) => {
@@ -466,8 +534,9 @@ impl ShellApp for InstallerApp {
                 if press.key == Key::Tab {
                     self.focus = FocusField::Passphrase;
                     refocus = true;
-                } else if press.key == Key::Enter && self.can_start_install() {
-                    extra = self.begin_install();
+                } else if press.key == Key::Enter && self.can_continue_encryption() {
+                    self.step = Step::Confirm;
+                    self.error = None;
                 } else {
                     self.confirm.apply_key(&press.to_event());
                     self.error = None;
@@ -475,9 +544,6 @@ impl ShellApp for InstallerApp {
             }
             InstallerMsg::SelectDisk(idx) => {
                 if idx < self.disks.len() {
-                    if self.selected_disk != Some(idx) {
-                        self.confirm_erase = false;
-                    }
                     self.selected_disk = Some(idx);
                     self.error = None;
                 }
@@ -495,35 +561,73 @@ impl ShellApp for InstallerApp {
                     refocus = true;
                 }
             }
-            InstallerMsg::ToggleConfirmErase => {
-                self.confirm_erase = !self.confirm_erase;
-                self.error = None;
-            }
             InstallerMsg::ToggleReveal => {
                 self.revealed = !self.revealed;
             }
-            InstallerMsg::Back => {
-                if matches!(self.step, Step::Encryption)
-                    || (matches!(self.step, Step::Progress) && !self.installing)
-                {
-                    if matches!(self.step, Step::Progress) {
-                        self.confirm_erase = false;
+            InstallerMsg::ToggleLogs => {
+                self.show_logs = !self.show_logs;
+            }
+            InstallerMsg::CopyRecoveryKey => {
+                if let Step::RecoveryKey { recovery_key, .. } = &self.step {
+                    if !self.mock {
+                        copy_to_clipboard(recovery_key);
                     }
-                    self.step = Step::Disk;
-                    self.error = None;
-                    refocus = true;
+                    self.copied_key = true;
                 }
             }
-            InstallerMsg::Next => {
-                if matches!(self.step, Step::Disk) && self.can_continue_disk() {
+            InstallerMsg::Back => match self.step {
+                Step::Disk => {
+                    self.step = Step::Welcome;
+                    self.error = None;
+                }
+                Step::Encryption => {
+                    self.step = Step::Disk;
+                    self.error = None;
+                }
+                Step::Confirm => {
                     self.step = Step::Encryption;
                     self.error = None;
                     refocus = true;
                 }
-            }
+                Step::Progress if !self.installing => {
+                    self.step = Step::Confirm;
+                    self.error = None;
+                }
+                _ => {}
+            },
+            InstallerMsg::Next => match self.step {
+                Step::Welcome => {
+                    self.step = Step::Disk;
+                    self.error = None;
+                }
+                Step::Disk if self.can_continue_disk() => {
+                    self.step = Step::Encryption;
+                    self.error = None;
+                    refocus = true;
+                }
+                Step::Encryption if self.can_continue_encryption() => {
+                    self.step = Step::Confirm;
+                    self.error = None;
+                }
+                _ => {}
+            },
             InstallerMsg::StartInstall => {
-                if matches!(self.step, Step::Encryption) && self.can_start_install() {
+                if matches!(self.step, Step::Confirm) && self.can_start_install() {
                     extra = self.begin_install();
+                }
+            }
+            InstallerMsg::AcknowledgeRecoveryKey => {
+                if let Step::RecoveryKey {
+                    disk,
+                    wifi_profiles_copied,
+                    ..
+                } = &self.step
+                {
+                    self.step = Step::Complete {
+                        disk: disk.clone(),
+                        encrypted: true,
+                        wifi_profiles_copied: *wifi_profiles_copied,
+                    };
                 }
             }
             InstallerMsg::Close => {
@@ -554,7 +658,7 @@ impl ShellApp for InstallerApp {
 
     fn on_start(&mut self, _now: Instant) -> Commands {
         (self.load_disks)();
-        self.focus_cmd()
+        Vec::new()
     }
 
     fn on_close_requested(&mut self, _id: u32, _now: Instant) -> Commands {
@@ -573,7 +677,7 @@ impl ShellApp for InstallerApp {
         if !self.mock_queue.is_empty() {
             cmds.push(AppCommand::ScheduleTimer {
                 tag: MockTick,
-                delay: Duration::from_millis(320),
+                delay: Duration::from_millis(280),
             });
         }
         cmds
@@ -626,21 +730,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_hostname_and_encryption_passphrase() {
+    fn validates_encryption_passphrase_and_steps() {
         let mut app = InstallerApp::sample();
+        let now = Instant::now();
+        assert_eq!(app.step, Step::Welcome);
+
+        app.update(0, InstallerMsg::Next, now);
+        assert_eq!(app.step, Step::Disk);
         assert!(app.can_continue_disk());
 
-        app.hostname = TextInputState::new("-bad");
-        assert!(!app.hostname_valid());
-        assert!(!app.can_continue_disk());
-
-        app.hostname = TextInputState::new("mercury-laptop");
-        assert!(app.hostname_valid());
-        assert!(app.can_continue_disk());
+        app.update(0, InstallerMsg::Next, now);
+        assert_eq!(app.step, Step::Encryption);
 
         app.encrypt = true;
         assert!(app.passphrase_issue().is_some());
-        assert!(!app.can_start_install());
+        assert!(!app.can_continue_encryption());
 
         app.passphrase = TextInputState::new("correct-horse");
         app.confirm = TextInputState::new("wrong-horse");
@@ -648,34 +752,48 @@ mod tests {
 
         app.confirm = TextInputState::new("correct-horse");
         assert_eq!(app.passphrase_issue(), None);
-        assert!(!app.can_start_install());
-        app.confirm_erase = true;
+        assert!(app.can_continue_encryption());
+
+        app.update(0, InstallerMsg::Next, now);
+        assert_eq!(app.step, Step::Confirm);
         assert!(app.can_start_install());
     }
 
     #[test]
-    fn advances_through_progress_to_complete() {
-        let mut app = InstallerApp::sample();
+    fn advances_through_progress_and_recovery_key_to_complete() {
+        let mut app = InstallerApp::sample_at(Some("progress"));
         let now = Instant::now();
         app.handle_event(
             InstallerEvent::InstallProgress(InstallEvent::Stage {
-                stage: "copy".into(),
-                percent: 60,
-                message: "Copying system image".into(),
+                stage: "install".into(),
+                percent: 72,
+                message: "Writing the system · 1,280 MiB on disk".into(),
+                written_bytes: Some(1280 * 1024 * 1024),
             }),
             now,
         );
-        assert_eq!(app.percent, 60);
-        assert_eq!(app.stage, "copy");
+        assert_eq!(app.percent, 72);
+        assert_eq!(app.stage, "install");
 
         app.handle_event(
             InstallerEvent::InstallProgress(InstallEvent::Complete {
                 disk: "/dev/nvme0n1".into(),
                 encrypted: true,
                 wifi_profiles_copied: 1,
+                recovery_key: Some(MOCK_RECOVERY_KEY.into()),
             }),
             now,
         );
+        assert_eq!(
+            app.step,
+            Step::RecoveryKey {
+                disk: "/dev/nvme0n1".into(),
+                wifi_profiles_copied: 1,
+                recovery_key: MOCK_RECOVERY_KEY.into(),
+            }
+        );
+
+        app.update(0, InstallerMsg::AcknowledgeRecoveryKey, now);
         assert_eq!(
             app.step,
             Step::Complete {
