@@ -279,6 +279,10 @@ pub struct TritonShell {
     /// External desktop theme sync target (GTK3/4 `gtk.css`, `colors.kdl`,
     /// `gsettings`). Only honored when `state.backend == BackendMode::RealServices`.
     theme_sync: Option<ThemeSyncConfig>,
+    /// Debounce flag: an external theme sync is owed when `TimerTag::ThemeSync` fires.
+    theme_sync_dirty: bool,
+    /// Last synced `(scheme, variant, bar_mode)` to skip redundant external writes.
+    last_synced_theme: Option<(Scheme, triton_design::color::Variant, crate::state::BarMode)>,
     /// Single-worker latest-wins wallpaper decoder.
     wallpaper_decoder: crate::theme::wallpaper::WallpaperDecoder,
 }
@@ -319,9 +323,9 @@ impl TritonShell {
             power: system::PowerWatch::default(),
             predicted: system::Predicted::default(),
             files: Files::default(),
-            // The bar shows readings from the start; `on_start` asks for them.
+            // `on_start` asks for whatever the visible bar/panels need.
             watching: panels::Watching {
-                stats: true,
+                stats: triton_services::StatsInterest::NONE,
                 processes: false,
             },
             preview_hover: preview::Hover::default(),
@@ -338,6 +342,8 @@ impl TritonShell {
             before_preview: None,
             fade_armed: false,
             theme_sync: None,
+            theme_sync_dirty: false,
+            last_synced_theme: None,
             wallpaper_decoder: crate::theme::wallpaper::WallpaperDecoder::default(),
         };
         let initial_outputs = shell.state.outputs.clone();
@@ -805,7 +811,15 @@ impl TritonShell {
             TimerTag::KeepAwake => self.follow_keep_awake(now),
             TimerTag::DndEnds => self.follow_dnd(now),
             TimerTag::Watchdog => self.feed_watchdog(),
-            TimerTag::Bar(timer, output) => self.bar.on_timer(timer, output, &self.state, now),
+            TimerTag::ThemeSync => {
+                self.flush_external_theme();
+                Vec::new()
+            }
+            TimerTag::Bar(timer, output) => {
+                let mut cmds = self.bar.on_timer(timer, output, &self.state, now);
+                cmds.extend(self.follow_monitor(now));
+                cmds
+            }
         }
     }
 }
@@ -1006,7 +1020,9 @@ impl ShellApp for TritonShell {
 
     fn is_animating(&self, id: Self::SurfaceId, now: Instant) -> bool {
         match id.role {
-            SurfaceRole::Bar => self.bar.is_animating(id.output, now),
+            SurfaceRole::Bar => self
+                .bar
+                .is_animating(id.output, self.state.prefs.bar_mode, now),
             // Enter and exit, and the wallpaper's crossfade, run on the
             // engine's animator.
             SurfaceRole::Background
@@ -1041,9 +1057,6 @@ impl ShellApp for TritonShell {
         let mut cmds = std::mem::take(&mut self.at_start);
         cmds.push(self.next_minute(now));
         cmds.extend(self.feed_watchdog());
-        if self.watching.stats {
-            cmds.extend(self.send(Command::WatchStats(true), now));
-        }
         cmds.extend(self.follow_monitor(now));
         cmds.extend(self.follow_schedule(now));
         // Set for a while before a restart: end now, or keep watching.

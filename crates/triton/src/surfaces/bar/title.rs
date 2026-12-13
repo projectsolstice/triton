@@ -8,7 +8,7 @@ pub(super) struct TitleTransition {
     anim: PresenceTrack,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct TitleSnapshot {
     window_id: u64,
     app_id: Option<String>,

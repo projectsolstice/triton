@@ -29,6 +29,64 @@ pub use procs::users;
 /// How often the machine is read while watched.
 pub const EVERY: Duration = Duration::from_secs(2);
 
+/// Which parts of the machine's readings are currently shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StatsInterest {
+    pub cpu: bool,
+    pub cpu_temp: bool,
+    pub memory: bool,
+    pub gpu: bool,
+    pub disk: bool,
+    pub network: bool,
+    /// Full monitor readings (per-core clocks/governor, all sensors, loadavg, uptime).
+    pub full: bool,
+}
+
+impl StatsInterest {
+    pub const NONE: Self = Self {
+        cpu: false,
+        cpu_temp: false,
+        memory: false,
+        gpu: false,
+        disk: false,
+        network: false,
+        full: false,
+    };
+
+    pub const ALL: Self = Self {
+        cpu: true,
+        cpu_temp: true,
+        memory: true,
+        gpu: true,
+        disk: true,
+        network: true,
+        full: true,
+    };
+
+    pub const fn any(self) -> bool {
+        self.cpu
+            || self.cpu_temp
+            || self.memory
+            || self.gpu
+            || self.disk
+            || self.network
+            || self.full
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            cpu: self.cpu || other.cpu,
+            cpu_temp: self.cpu_temp || other.cpu_temp,
+            memory: self.memory || other.memory,
+            gpu: self.gpu || other.gpu,
+            disk: self.disk || other.disk,
+            network: self.network || other.network,
+            full: self.full || other.full,
+        }
+    }
+}
+
 /// A share, in tenths of a percent (0 to 1000).
 pub type Tenths = u16;
 
@@ -311,7 +369,7 @@ pub(crate) async fn run(
     mut commands: mpsc::Receiver<Command>,
     sink: Sink,
 ) {
-    let mut stats = false;
+    let mut stats = StatsInterest::NONE;
     let mut processes = false;
     let mut inspect: Option<u32> = None;
     let mut sampler = Sampler {
@@ -325,7 +383,7 @@ pub(crate) async fn run(
     health.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            _ = tick.tick(), if stats || processes => {}
+            _ = tick.tick(), if stats.any() || processes => {}
             _ = health.tick(), if processes && conn.is_some() => {
                 if let Some(conn) = &conn {
                     sink.update(Update::DriveHealth(Some(health::read(conn).await)));
@@ -334,11 +392,11 @@ pub(crate) async fn run(
             }
             command = commands.recv() => {
                 let Some(command) = command else { return };
-                let was = stats || processes;
+                let was = stats.any() || processes;
                 match command {
-                    Command::WatchStats(on) => {
-                        stats = on;
-                        if !on {
+                    Command::WatchStats(interest) => {
+                        stats = interest;
+                        if !stats.any() && !processes {
                             sink.update(Update::Stats(None));
                         }
                     }
@@ -352,6 +410,9 @@ pub(crate) async fn run(
                             sampler.procs = procs::Before::default();
                             sink.update(Update::Processes(None));
                             sink.update(Update::ProcessDetail(None));
+                            if !stats.any() {
+                                sink.update(Update::Stats(None));
+                            }
                         }
                     }
                     Command::InspectProcess(pid) => {
@@ -381,7 +442,7 @@ pub(crate) async fn run(
                         continue;
                     }
                 }
-                if !(stats || processes) {
+                if !(stats.any() || processes) {
                     continue;
                 }
                 // Read below at once: the next tick is a full period away.
@@ -390,14 +451,15 @@ pub(crate) async fn run(
                 }
             }
         }
-        if !(stats || processes) {
+        if !(stats.any() || processes) {
             continue;
         }
+        let interest = if processes { StatsInterest::ALL } else { stats };
         let tools2 = tools.clone();
         let mut owned = std::mem::take(&mut sampler);
         let read = tokio::task::spawn_blocking(move || {
             let now = Instant::now();
-            let reading = system::read(&tools2, &mut owned.system, processes, now);
+            let reading = system::read(&tools2, &mut owned.system, interest, now);
             let total = owned.system.total_ticks();
             let list = processes
                 .then(|| procs::read(&tools2, &mut owned.procs, &owned.users, me, total, now));
@@ -411,7 +473,7 @@ pub(crate) async fn run(
             continue;
         };
         sampler = back;
-        if stats || processes {
+        if stats.any() || processes {
             sink.update(Update::Stats(Some(Box::new(reading))));
         }
         if let Some(list) = list {

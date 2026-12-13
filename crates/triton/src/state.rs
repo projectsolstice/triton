@@ -382,6 +382,26 @@ pub struct SettingsCatalog {
     pub(crate) alerts: Vec<(String, PathBuf)>,
 }
 
+/// Off-thread payload loaded for a Settings page.
+#[derive(Debug)]
+pub enum SettingsData {
+    Themes {
+        themes: Installed,
+        icon_theme: Option<String>,
+    },
+    DefaultApps {
+        default_apps: Vec<(Kind, Option<String>)>,
+        autostart: Vec<Autostart>,
+    },
+    ColorProfiles(Vec<(PathBuf, String, bool)>),
+    Faces(Vec<PathBuf>),
+    Zones(Vec<String>),
+    Alerts {
+        alerts: Vec<(String, PathBuf)>,
+        chosen: Option<PathBuf>,
+    },
+}
+
 /// Complete domain state owned by [`crate::TritonShell`].
 #[derive(Debug, Clone)]
 pub struct ShellState {
@@ -820,6 +840,8 @@ pub enum ShellEvent {
     },
     /// The installed languages were listed for the Region page.
     LocalesRead(Box<crate::locale::Locales>),
+    /// A Settings page's filesystem catalog finished loading off the UI thread.
+    SettingsLoaded(Box<SettingsData>),
     /// Change the top bar presentation mode.
     SetBarMode(BarMode),
     /// Toggle bar visibility (`Hidden` <-> last visible mode).

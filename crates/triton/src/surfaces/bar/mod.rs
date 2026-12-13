@@ -146,6 +146,7 @@ pub enum BarTimer {
 pub struct BarController {
     config: BarConfig,
     outputs: HashMap<OutputKey, OutputBarState>,
+    fit_cache: std::cell::RefCell<HashMap<OutputKey, FitCache>>,
 }
 
 impl Default for BarController {
@@ -154,6 +155,7 @@ impl Default for BarController {
         Self {
             config: BarConfig::default(),
             outputs: HashMap::new(),
+            fit_cache: std::cell::RefCell::new(HashMap::new()),
         }
     }
 }
@@ -185,6 +187,7 @@ impl BarController {
             .collect();
         for key in removed {
             self.outputs.remove(&key);
+            self.fit_cache.borrow_mut().remove(&key);
             cmds.push(AppCommand::CancelTimer(TimerTag::Bar(
                 BarTimer::Reveal,
                 key,
@@ -252,6 +255,11 @@ impl BarController {
     /// Whether the Autohide bar on `output` is showing.
     pub fn is_revealed(&self, output: OutputKey) -> bool {
         self.outputs.get(&output).is_some_and(|out| out.revealed)
+    }
+
+    /// Whether any output's Autohide bar is currently revealed.
+    pub fn any_revealed(&self) -> bool {
+        self.outputs.values().any(|out| out.revealed)
     }
 
     /// Keep the Autohide bar on `output` revealed while a panel hangs from it,
@@ -438,10 +446,18 @@ impl BarController {
     }
 
     /// Whether the bar reveal or title is animating on this output.
-    pub fn is_animating(&self, output: OutputKey, now: Instant) -> bool {
-        self.outputs
-            .get(&output)
-            .is_some_and(|out| !out.reveal_anim.is_settled(now) || !out.title.is_settled(now))
+    /// A settled-hidden Autohide bar skips title crossfades so window switches
+    /// never request vsync frames for an invisible bar.
+    pub fn is_animating(&self, output: OutputKey, mode: BarMode, now: Instant) -> bool {
+        self.outputs.get(&output).is_some_and(|out| {
+            if !out.reveal_anim.is_settled(now) {
+                return true;
+            }
+            if mode == BarMode::Autohide && !out.revealed {
+                return false;
+            }
+            !out.title.is_settled(now)
+        })
     }
 
     /// Returns the declarative [`SurfaceSpec`] for `output` in `mode`, or `None`
@@ -549,17 +565,48 @@ impl BarController {
         frame: impl Fn(Element<ShellMessage>) -> Element<ShellMessage>,
     ) -> Parts {
         let screen = ctx.logical_size.0 as f32;
-        let mut fit = Fit::FULL;
-        let chosen = loop {
-            let raw = self.build_raw(output_key, output_name, state, &fit, ctx);
-            let over = raw.over(screen, frame_extra_w);
-            if over == Side::Neither {
-                break raw;
-            }
-            let Some(smaller) = fit.smaller(over, &state.prefs.bar_layout) else {
-                break raw;
+        let title_settled = self
+            .outputs
+            .get(&output_key)
+            .is_none_or(|out| out.title.is_settled(ctx.now));
+        let can_cache = title_settled && !ctx.anim.is_animating();
+        let fp = can_cache.then(|| fit::fingerprint(output_name, state, ctx, frame_extra_w));
+        let cached = fp.and_then(|fp| {
+            self.fit_cache
+                .borrow()
+                .get(&output_key)
+                .filter(|c| c.fingerprint == fp)
+                .cloned()
+        });
+
+        let chosen = if let Some(hit) = cached {
+            self.build_raw(output_key, output_name, state, &hit.fit, Some(&hit), ctx)
+        } else {
+            let mut fit = Fit::FULL;
+            let raw = loop {
+                let raw = self.build_raw(output_key, output_name, state, &fit, None, ctx);
+                let over = raw.over(screen, frame_extra_w);
+                if over == Side::Neither {
+                    break raw;
+                }
+                let Some(smaller) = fit.smaller(over, &state.prefs.bar_layout) else {
+                    break raw;
+                };
+                fit = smaller;
             };
-            fit = smaller;
+            if let Some(fp) = fp {
+                self.fit_cache.borrow_mut().insert(
+                    output_key,
+                    FitCache {
+                        fingerprint: fp,
+                        fit,
+                        left: raw.left.as_ref().map(|(_, _, w)| *w),
+                        centre: raw.centre.iter().map(|(_, _, w)| *w).collect(),
+                        right: raw.right.as_ref().map(|(_, _, w)| *w),
+                    },
+                );
+            }
+            raw
         };
         // Measured at the sizes they are going to, then drawn on the way.
         // Islands there when the bar is first drawn come with it.
@@ -586,18 +633,23 @@ impl BarController {
         }
     }
 
-    /// Every section at the detail `fit` allows, measured once per island so
-    /// the winning fit is reused directly for drawing.
+    /// Every section at the detail `fit` allows, measured once per island (or
+    /// reusing `cached` widths on identical frames) so the winning fit is
+    /// reused directly for drawing.
     fn build_raw(
         &self,
         output_key: OutputKey,
         output_name: &str,
         state: &ShellState,
         fit: &Fit,
+        cached: Option<&FitCache>,
         ctx: &mut ViewContext<'_>,
     ) -> RawParts {
         let layout = &state.prefs.bar_layout;
-        let corner = |section: Section, ctx: &mut ViewContext<'_>| -> Option<RawIsland> {
+        let corner = |section: Section,
+                      cached_w: Option<f32>,
+                      ctx: &mut ViewContext<'_>|
+         -> Option<RawIsland> {
             let items: Vec<Element<ShellMessage>> = layout
                 .section(section)
                 .into_iter()
@@ -610,12 +662,12 @@ impl BarController {
             (!items.is_empty()).then(|| {
                 let key = NodeKey::named(&format!("bar-island-{name}-{output_name}"));
                 let cluster = row().gap(metric::bar::GAP).items_center().children(items);
-                let width = width_of(&cluster, ctx);
+                let width = cached_w.unwrap_or_else(|| width_of(&cluster, ctx));
                 (cluster, key, width)
             })
         };
-        let left = corner(Section::Left, ctx);
-        let right = corner(Section::Right, ctx);
+        let left = corner(Section::Left, cached.and_then(|c| c.left), ctx);
+        let right = corner(Section::Right, cached.and_then(|c| c.right), ctx);
         let mut centre = Vec::new();
         let mut pivot = None;
         for item in layout.section(Section::Centre) {
@@ -628,7 +680,9 @@ impl BarController {
             }
             let key = NodeKey::named(&format!("bar-island-{}-{output_name}", item.name()));
             let cluster = row().gap(metric::bar::GAP).items_center().children(parts);
-            let width = width_of(&cluster, ctx);
+            let width = cached
+                .and_then(|c| c.centre.get(centre.len()).copied())
+                .unwrap_or_else(|| width_of(&cluster, ctx));
             centre.push((cluster, key, width));
         }
         RawParts {

@@ -92,7 +92,7 @@ pub use model::{
 pub use night_light::wayland_socket_from_env;
 pub use polkit::Helper as PolkitHelper;
 pub use runtime::{Config, Mode, ServiceHandle, spawn};
-pub use sysmon::{DriveHealth, Process, ProcessDetail, Signal, Stats};
+pub use sysmon::{DriveHealth, Process, ProcessDetail, Signal, Stats, StatsInterest};
 pub use watch::watch_files;
 pub use weather::WeatherSource;
 pub use web::link_host;

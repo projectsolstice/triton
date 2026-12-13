@@ -698,10 +698,19 @@ fn a_reading_tile_turns_the_popout_into_its_graph() {
     };
     rig.command(PanelCommand::Show);
     rig.command(PanelCommand::Hide);
-    assert!(rig.sent().contains(&Command::WatchStats(false)));
+    assert!(
+        rig.sent()
+            .contains(&Command::WatchStats(triton_services::StatsInterest::NONE))
+    );
     rig.command(PanelCommand::Show);
     rig.render();
-    assert_eq!(rig.sent().last(), Some(&Command::WatchStats(true)));
+    let expected = triton_services::StatsInterest {
+        cpu: true,
+        cpu_temp: true,
+        memory: true,
+        ..triton_services::StatsInterest::NONE
+    };
+    assert_eq!(rig.sent().last(), Some(&Command::WatchStats(expected)));
     assert!(rig.session.hit_rect("qs-wifi").is_none());
     rig.tap("qs-reading-cpu");
     let panel = rig.shell.state().panel.as_ref().expect("open");

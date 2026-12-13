@@ -31,6 +31,13 @@ impl TritonShell {
         cmds.extend(self.say_failures(now));
         cmds.extend(self.sync_bar_clearance(now));
         self.sync_bar_titles(now);
+        if self.theme_sync_dirty {
+            self.theme_sync_dirty = false;
+            cmds.push(AppCommand::ScheduleTimer {
+                tag: TimerTag::ThemeSync,
+                delay: super::wallpaper::THEME_SYNC_DEBOUNCE,
+            });
+        }
         cmds
     }
 
@@ -64,10 +71,14 @@ impl TritonShell {
                 Some((key, !taken && !state.overview_open))
             })
             .collect();
-        clear
+        let mut cmds: Commands = clear
             .into_iter()
             .flat_map(|(key, clear)| self.bar.set_clear(key, clear, now))
-            .collect()
+            .collect();
+        if !cmds.is_empty() {
+            cmds.extend(self.follow_monitor(now));
+        }
+        cmds
     }
 
     pub(super) fn dispatch_event(&mut self, event: ShellEvent, now: Instant) -> Commands {
@@ -76,6 +87,14 @@ impl TritonShell {
             ShellEvent::LocalesRead(locales) => {
                 self.state.catalog.locales = *locales;
                 redraw()
+            }
+            ShellEvent::SettingsLoaded(data) => {
+                self.apply_settings_data(*data);
+                if self.state.settings.is_some() {
+                    vec![AppCommand::Redraw(super::settings::WINDOW)]
+                } else {
+                    Vec::new()
+                }
             }
             ShellEvent::PrefsEdited => self.prefs_edited(now),
             ShellEvent::Written(written) => self.written(written, now),
@@ -242,6 +261,7 @@ impl TritonShell {
         }
         let mut cmds = self.close_preview(now);
         cmds.extend(self.bar.on_mode_changed(self.state.prefs.bar_mode, now));
+        cmds.extend(self.follow_monitor(now));
         cmds.push(AppCommand::RedrawAll);
         self.remember_prefs();
         cmds
@@ -424,10 +444,12 @@ impl TritonShell {
         if self.state.prefs.bar_mode == BarMode::Hidden {
             return Vec::new();
         }
+        let autohide = self.state.prefs.bar_mode == BarMode::Autohide;
         self.state
             .outputs
             .iter()
             .filter_map(|o| self.registry.name_to_key.get(&o.name).copied())
+            .filter(|&output| !autohide || self.bar.is_revealed(output))
             .map(|output| {
                 AppCommand::Redraw(SurfaceId {
                     role: SurfaceRole::Bar,

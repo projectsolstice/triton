@@ -45,6 +45,8 @@ pub enum TimerTag {
     DndEnds,
     /// Tell systemd the main loop still runs.
     Watchdog,
+    /// Debounce external desktop theme sync (GTK CSS, niri theme, gsettings).
+    ThemeSync,
     /// One of the Bar's own timers, for `output`.
     Bar(crate::surfaces::bar::BarTimer, OutputKey),
 }

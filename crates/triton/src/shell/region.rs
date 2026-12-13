@@ -54,13 +54,18 @@ impl TritonShell {
     /// What the Users, Date & Time, Region and Sound pages read as they open.
     pub(super) fn read_system_page(&mut self, page: Page) {
         match page {
-            Page::Users => self.state.catalog.faces = faces(),
-            Page::DateTime => self.state.catalog.zones = schedule::zones(),
-            Page::Region => self.read_locales(),
-            Page::Sound => {
-                self.state.catalog.alerts = alert::installed();
-                self.state.alert = xdg::data_home().and_then(|dir| alert::chosen(&dir));
+            Page::Users => {
+                self.read_settings_async("faces", || crate::state::SettingsData::Faces(faces()))
             }
+            Page::DateTime => self.read_settings_async("zones", || {
+                crate::state::SettingsData::Zones(schedule::zones())
+            }),
+            Page::Region => self.read_locales(),
+            Page::Sound => self.read_settings_async("alerts", || {
+                let alerts = alert::installed();
+                let chosen = xdg::data_home().and_then(|dir| alert::chosen(&dir));
+                crate::state::SettingsData::Alerts { alerts, chosen }
+            }),
             _ => {}
         }
     }

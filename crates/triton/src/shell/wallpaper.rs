@@ -24,6 +24,10 @@ use crate::theme::{backdrop, pipeline};
 
 type Commands = Vec<AppCommand<SurfaceId, TimerTag>>;
 
+/// Coalesce rapid multi-output wallpaper/variant/accent updates into one
+/// external desktop theme write + `gsettings` pass.
+pub(super) const THEME_SYNC_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+
 impl TritonShell {
     /// Update the wallpaper target globally or per output and kick off any
     /// needed off-thread decode.
@@ -401,9 +405,25 @@ impl TritonShell {
         }
     }
 
-    /// Write GTK3/4 `gtk.css`, `triton/colors.kdl`, and (if enabled) invoke
-    /// `gsettings`. Strictly gated behind [`BackendMode::RealServices`].
+    /// Schedule an external desktop theme sync (GTK3/4 `gtk.css`,
+    /// `triton/theme.kdl`, and `gsettings`), debounced when running under an
+    /// event loop so rapid wallpaper/accent/output changes coalesce into one
+    /// write. Runs immediately when no event loop is attached (tests).
     pub(super) fn sync_external_theme(&mut self) {
+        // A wallpaper only being tried on does not reach other programs.
+        if self.previewing_wallpaper() {
+            return;
+        }
+        if self.runtime.event_sender.is_some() {
+            self.theme_sync_dirty = true;
+            return;
+        }
+        self.flush_external_theme();
+    }
+
+    /// Write GTK3/4 `gtk.css`, `triton/theme.kdl`, and (if enabled) invoke
+    /// `gsettings`. Strictly gated behind [`BackendMode::RealServices`].
+    pub(super) fn flush_external_theme(&mut self) {
         // A wallpaper only being tried on does not reach other programs.
         if self.previewing_wallpaper() {
             return;
@@ -415,10 +435,15 @@ impl TritonShell {
         let Some(cfg) = self.theme_sync.clone() else {
             return;
         };
-        let root = cfg.config_root.clone();
         let scheme = self.state.theme.scheme;
         let variant = self.state.theme.variant;
         let bar_mode = self.state.prefs.bar_mode;
+        let snapshot = (scheme, variant, bar_mode);
+        if self.last_synced_theme == Some(snapshot) {
+            return;
+        }
+        self.last_synced_theme = Some(snapshot);
+        let root = cfg.config_root.clone();
         let work = move || {
             pipeline::sync_config_files_for_bar(&root, &scheme, variant, bar_mode)
                 .map(drop)

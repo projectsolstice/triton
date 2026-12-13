@@ -922,7 +922,7 @@ pub fn apply(current: &SystemState, command: &Command, now: SystemTime) -> Vec<U
                 },
             ];
         }
-        Command::WatchStats(on) => next.stats = on.then(|| Box::new(stats())),
+        Command::WatchStats(interest) => next.stats = interest.any().then(|| Box::new(stats())),
         Command::WatchProcesses(on) => {
             next.processes = on.then(processes);
             next.drive_health = on.then(drive_health);

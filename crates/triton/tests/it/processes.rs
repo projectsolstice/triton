@@ -55,7 +55,7 @@ fn the_list_is_read_while_the_window_is_up_and_the_busiest_can_be_ended() {
     let sent: Vec<Command> = shell
         .sent_commands()
         .iter()
-        .filter(|c| !matches!(c, Command::InspectProcess(_)))
+        .filter(|c| !matches!(c, Command::InspectProcess(_) | Command::WatchStats(_)))
         .cloned()
         .collect();
     assert_eq!(

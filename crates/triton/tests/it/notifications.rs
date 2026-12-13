@@ -190,8 +190,14 @@ fn the_center_takes_over_from_the_toasts_and_dismisses_by_key() {
         rig.deliver(id, messages);
         rig.render(CENTER);
     }
+    let sent: Vec<_> = rig
+        .sent()
+        .iter()
+        .filter(|c| !matches!(c, Command::WatchStats(_)))
+        .cloned()
+        .collect();
     assert_eq!(
-        rig.sent(),
+        sent,
         [Command::CloseNotification(1, CloseReason::Dismissed)]
     );
     assert_eq!(rig.shell.state().inbox.history().count(), 1);
