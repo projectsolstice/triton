@@ -1198,7 +1198,7 @@ pub enum Command {
     CancelPrintJob(u32),
     PrintTestPage(String),
     /// Read how busy the machine is again and again while it is shown.
-    WatchStats(bool),
+    WatchStats(crate::sysmon::StatsInterest),
     /// Read the running programs again and again while their list is up.
     WatchProcesses(bool),
     /// Read more about this process while it is selected.

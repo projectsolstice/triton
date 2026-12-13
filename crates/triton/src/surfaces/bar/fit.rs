@@ -1,5 +1,124 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use super::*;
 pub(super) type RawIsland = (Element<ShellMessage>, NodeKey, f32);
+
+/// Cached winning fit and per-island natural widths for one output, reused
+/// across identical frames (e.g. reveal slide, hover highlights, paint-only
+/// media meter) without running Taffy `measure_tree` again.
+#[derive(Debug, Clone)]
+pub(super) struct FitCache {
+    pub(super) fingerprint: u64,
+    pub(super) fit: Fit,
+    pub(super) left: Option<f32>,
+    pub(super) centre: Vec<f32>,
+    pub(super) right: Option<f32>,
+}
+
+/// Hash every input that can change any bar island's natural width or fit
+/// decision on `output_name`.
+pub(super) fn fingerprint(
+    output_name: &str,
+    state: &ShellState,
+    ctx: &ViewContext<'_>,
+    frame_extra_w: f32,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    ctx.logical_size.0.hash(&mut h);
+    frame_extra_w.to_bits().hash(&mut h);
+    ctx.scale.to_bits().hash(&mut h);
+    for section in [Section::Left, Section::Centre, Section::Right] {
+        state.prefs.bar_layout.section(section).hash(&mut h);
+    }
+    std::mem::discriminant(&state.prefs.bar_mode).hash(&mut h);
+    state.prefs.twelve_hour.hash(&mut h);
+    state.imperial.hash(&mut h);
+    let b = state.prefs.bar_stats;
+    (b.cpu, b.cpu_temp, b.memory, b.gpu, b.disk, b.network).hash(&mut h);
+
+    // Workspaces on this output.
+    for ws in &state.workspaces {
+        if ws.output == output_name {
+            ws.idx.hash(&mut h);
+            ws.name.hash(&mut h);
+            ws.is_active.hash(&mut h);
+            ws.is_urgent.hash(&mut h);
+        }
+    }
+
+    // Focused title snapshot.
+    title_snapshot(state, output_name).hash(&mut h);
+
+    // Media pill.
+    if let Some(player) = state.media.on_bar(&state.system.media) {
+        true.hash(&mut h);
+        player.id.hash(&mut h);
+        player.title.hash(&mut h);
+        player.artist.hash(&mut h);
+        player.playing.hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+
+    // Clock (minute precision).
+    let at = state.clock.timestamp(ctx.now);
+    (at.as_second() / 60).hash(&mut h);
+    state.clock.twelve_hour.hash(&mut h);
+
+    // Weather.
+    state.weather.place.is_some().hash(&mut h);
+    if let Some(held) = &state.system.weather {
+        true.hash(&mut h);
+        held.now.code.hash(&mut h);
+        held.now.day.hash(&mut h);
+        held.now.temperature.hash(&mut h);
+        std::mem::discriminant(&state.weather.units).hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+
+    // Privacy chips.
+    state.casts.len().hash(&mut h);
+    state.casts.iter().any(|c| c.stoppable).hash(&mut h);
+    state.system.camera_in_use.hash(&mut h);
+    state.system.location_in_use.hash(&mut h);
+
+    // Readings pills (formatted widths).
+    let readings =
+        crate::monitor::bar_readings(state.prefs.bar_stats, state.system.stats.as_deref());
+    readings.len().hash(&mut h);
+    for (device, figures) in &readings {
+        device.hash(&mut h);
+        figures.len().hash(&mut h);
+        for f in figures {
+            f.widest.hash(&mut h);
+            f.text.hash(&mut h);
+        }
+    }
+
+    // Tray & keyboard layout.
+    state.system.tray.is_empty().hash(&mut h);
+    (state.layouts.len() >= 2).hash(&mut h);
+    state.layouts.get(state.layout).hash(&mut h);
+
+    // Status pill & notifications.
+    let status = state.status();
+    status
+        .network
+        .as_ref()
+        .map(std::mem::discriminant)
+        .hash(&mut h);
+    status.volume.hash(&mut h);
+    status.battery_percent.hash(&mut h);
+    status.charging.hash(&mut h);
+    status.mic.hash(&mut h);
+    status.do_not_disturb.hash(&mut h);
+    (status.unread_notifications > 0).hash(&mut h);
+    state.system.brightness.is_some().hash(&mut h);
+
+    h.finish()
+}
 
 pub(super) struct RawParts {
     pub(super) left: Option<RawIsland>,

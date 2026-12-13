@@ -50,12 +50,20 @@ impl TritonShell {
 
     /// What the Appearance page offers and holds.
     pub(super) fn read_themes(&mut self) {
-        self.state.catalog.themes = Installed::read();
         self.read_niri();
-        if self.state.backend == BackendMode::RealServices {
-            let names = triton_services::icons::Theme::current().names;
-            self.state.icon_theme = names.into_iter().next();
-        }
+        let real = self.state.backend == BackendMode::RealServices;
+        self.read_settings_async("themes", move || {
+            let themes = Installed::read();
+            let icon_theme = real
+                .then(|| {
+                    triton_services::icons::Theme::current()
+                        .names
+                        .into_iter()
+                        .next()
+                })
+                .flatten();
+            crate::state::SettingsData::Themes { themes, icon_theme }
+        });
     }
 
     pub(super) fn set_cursor(&mut self, theme: String, size: u8) -> Commands {

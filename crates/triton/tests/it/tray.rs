@@ -71,10 +71,14 @@ fn enter_activates_the_marked_app_and_closes() {
     rig.press(Key::Right, false);
     rig.press(Key::Right, false);
     rig.press(Key::Enter, false);
-    assert_eq!(
-        rig.shell.sent_commands(),
-        [Command::TrayActivate("vpn".into())]
-    );
+    let sent: Vec<_> = rig
+        .shell
+        .sent_commands()
+        .iter()
+        .filter(|c| !matches!(c, Command::WatchStats(_)))
+        .cloned()
+        .collect();
+    assert_eq!(sent, [Command::TrayActivate("vpn".into())]);
     assert!(!rig.is_open());
 }
 
@@ -136,10 +140,14 @@ fn a_right_click_opens_the_menu_and_a_middle_click_is_the_second_action() {
 
     let mut rig = Rig::open();
     click(&mut rig, "tray-tile-vpn", PointerButton::Middle);
-    assert_eq!(
-        rig.shell.sent_commands(),
-        [Command::TraySecondary("vpn".into())]
-    );
+    let sent: Vec<_> = rig
+        .shell
+        .sent_commands()
+        .iter()
+        .filter(|c| !matches!(c, Command::WatchStats(_)))
+        .cloned()
+        .collect();
+    assert_eq!(sent, [Command::TraySecondary("vpn".into())]);
     assert!(!rig.is_open());
 }
 

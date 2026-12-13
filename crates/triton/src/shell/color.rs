@@ -56,8 +56,8 @@ impl TritonShell {
 
     /// The profiles on offer, as the Displays page opens.
     pub(super) fn read_color_profiles(&mut self) {
-        self.state.catalog.icc_profiles =
-            triton_services::icc::display_profiles(&triton_services::icc::folders())
+        self.read_settings_async("color-profiles", || {
+            let profiles = triton_services::icc::display_profiles(&triton_services::icc::folders())
                 .into_iter()
                 .map(|(path, profile)| {
                     let name = if profile.description.is_empty() {
@@ -69,6 +69,8 @@ impl TritonShell {
                     (path, name, profile.curves.is_some())
                 })
                 .collect();
+            crate::state::SettingsData::ColorProfiles(profiles)
+        });
     }
 
     pub(super) fn set_color_profile(

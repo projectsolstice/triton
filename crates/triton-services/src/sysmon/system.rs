@@ -10,7 +10,8 @@ use procfs::{DiskStat, KernelStats, LoadAverage, Meminfo};
 
 use super::sensors::Chips;
 use super::{
-    Cpu, Disk, Filesystem, Memory, MonitorTools, Network, Sensor, Stats, Tenths, gpu, sensors,
+    Cpu, Disk, Filesystem, Memory, MonitorTools, Network, Sensor, Stats, StatsInterest, Tenths,
+    gpu, sensors,
 };
 
 /// The last reading's counters, for rates and shares.
@@ -361,32 +362,74 @@ impl Before {
     }
 }
 
-/// The machine now: the monitor's whole reading with `full`, else only what
-/// the bar and its tiles show, which stays out of `/sys` as far as it can.
-pub(super) fn read(tools: &MonitorTools, before: &mut Before, full: bool, now: Instant) -> Stats {
+/// The machine now: only the subsystems requested in `interest`, staying out
+/// of `/sys` (especially DRM/GPU and hwmon) when nothing displays them.
+pub(super) fn read(
+    tools: &MonitorTools,
+    before: &mut Before,
+    interest: StatsInterest,
+    now: Instant,
+) -> Stats {
+    let full = interest.full;
     let secs = before
         .at
         .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f64());
-    let kernel =
-        KernelStats::from_file(tools.proc.join("stat"), procfs::current_system_info()).ok();
-    before.total = kernel.as_ref().map(|k| ticks(&k.total).1);
-    let mut cpu = cpu(tools, before, kernel.as_ref(), full);
-    let sensors = sensors(tools, before, full, now);
-    cpu.temp = sensors::cpu_temp(&sensors);
-    let load = LoadAverage::from_file(tools.proc.join("loadavg")).ok();
-    let uptime = std::fs::read_to_string(tools.proc.join("uptime"))
-        .ok()
-        .and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok())
-        .unwrap_or(0.0);
+    let mut cpu = if interest.cpu || full {
+        let kernel =
+            KernelStats::from_file(tools.proc.join("stat"), procfs::current_system_info()).ok();
+        before.total = kernel.as_ref().map(|k| ticks(&k.total).1);
+        cpu(tools, before, kernel.as_ref(), full)
+    } else {
+        before.total = None;
+        Cpu::default()
+    };
+    let sensors = if interest.cpu_temp || full {
+        sensors(tools, before, full, now)
+    } else {
+        Vec::new()
+    };
+    if interest.cpu_temp || full {
+        cpu.temp = sensors::cpu_temp(&sensors);
+    }
+    let (load, uptime) = if full {
+        let load = LoadAverage::from_file(tools.proc.join("loadavg")).ok();
+        let uptime = std::fs::read_to_string(tools.proc.join("uptime"))
+            .ok()
+            .and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        (load, uptime as u64)
+    } else {
+        (None, 0)
+    };
     let stats = Stats {
         cpu,
-        memory: memory(tools),
-        gpus: gpu::devices(&tools.sys),
-        disks: disks(tools, before, secs),
-        filesystems: filesystems(tools, before, full, now),
-        networks: networks(tools, before, secs),
+        memory: if interest.memory || full {
+            memory(tools)
+        } else {
+            Memory::default()
+        },
+        gpus: if interest.gpu || full {
+            gpu::devices(&tools.sys)
+        } else {
+            Vec::new()
+        },
+        disks: if interest.disk || full {
+            disks(tools, before, secs)
+        } else {
+            Vec::new()
+        },
+        filesystems: if interest.disk || full {
+            filesystems(tools, before, full, now)
+        } else {
+            Vec::new()
+        },
+        networks: if interest.network || full {
+            networks(tools, before, secs)
+        } else {
+            Vec::new()
+        },
         sensors,
-        uptime: uptime as u64,
+        uptime,
         load: load.as_ref().map_or([0; 3], |l| {
             [l.one, l.five, l.fifteen].map(|v| (v * 100.0) as u32)
         }),
@@ -430,16 +473,27 @@ mod tests {
         let tools = MonitorTools::default();
         let mut before = Before::default();
         let start = Instant::now();
-        let first = read(&tools, &mut before, true, start);
+        let first = read(&tools, &mut before, StatsInterest::ALL, start);
         assert!(first.memory.total > 0);
         assert!(!first.cpu.threads.is_empty());
+        let cpu_only = StatsInterest {
+            cpu: true,
+            ..StatsInterest::NONE
+        };
         let second = read(
             &tools,
             &mut before,
-            false,
+            cpu_only,
             start + std::time::Duration::from_secs(1),
         );
         assert!(second.cpu.usage <= 1000);
+        assert_eq!(second.memory.total, 0, "memory skipped when not requested");
+        assert!(second.gpus.is_empty(), "gpu skipped when not requested");
+        assert!(second.disks.is_empty(), "disks skipped when not requested");
+        assert!(
+            second.networks.is_empty(),
+            "networks skipped when not requested"
+        );
         let total = before.total_ticks().expect("read /proc/stat");
         assert!(
             total.abs_diff(super::super::procs::total_ticks(&tools.proc)) < 10_000,

@@ -37,11 +37,7 @@ impl TritonShell {
         let Some(config) = self.app_config() else {
             return;
         };
-        let lists = defaults::lists(&config, &xdg::data_dirs());
-        self.state.catalog.default_apps = Kind::ALL
-            .map(|kind| (kind, defaults::chosen(kind, &lists)))
-            .to_vec();
-        self.state.catalog.autostart = defaults::autostart(&config);
+        self.read_settings_async("default-apps", move || read_apps_catalog(&config));
     }
 
     pub(super) fn choose_app(&mut self, choice: AppChoice, now: Instant) -> Commands {
@@ -49,24 +45,55 @@ impl TritonShell {
             return Vec::new();
         };
         let apps = self.state.apps.clone();
-        let find = |id: &str| apps.iter().find(|app| app.id == id);
-        let done = match &choice {
-            AppChoice::Default(kind, id) => {
-                find(id).map(|app| defaults::choose(&config, *kind, app))
+        let events = self.runtime.event_sender.clone();
+        let key = config.join("mimeapps.list");
+        let work = move || {
+            let find = |id: &str| apps.iter().find(|app| app.id == id);
+            let done = match &choice {
+                AppChoice::Default(kind, id) => {
+                    find(id).map(|app| defaults::choose(&config, *kind, app))
+                }
+                AppChoice::Autostart(id, on) => Some(defaults::set_autostart(&config, id, *on)),
+                AppChoice::AddAutostart(id) => {
+                    find(id).map(|app| defaults::add_autostart(&config, &xdg::data_dirs(), app))
+                }
+                AppChoice::RemoveAutostart(id) => Some(defaults::remove_autostart(&config, id)),
+            };
+            let catalog = read_apps_catalog(&config);
+            if let Some(events) = events {
+                let _ = events.send(crate::state::ShellEvent::SettingsLoaded(Box::new(catalog)));
             }
-            AppChoice::Autostart(id, on) => Some(defaults::set_autostart(&config, id, *on)),
-            AppChoice::AddAutostart(id) => {
-                find(id).map(|app| defaults::add_autostart(&config, &xdg::data_dirs(), app))
+            match done {
+                Some(Err(err)) => {
+                    warn!(%err, ?choice, "could not change the applications");
+                    Err(err.to_string())
+                }
+                _ => Ok(()),
             }
-            AppChoice::RemoveAutostart(id) => Some(defaults::remove_autostart(&config, id)),
         };
-        self.read_default_apps();
-        match done {
-            Some(Err(err)) => {
-                warn!(%err, ?choice, "could not change the applications");
-                self.system_note("Could not save the app setting", now)
-            }
-            _ => Vec::new(),
+        let had_events = self.runtime.event_sender.is_some();
+        self.write(
+            super::writes::Target::Other,
+            key,
+            "Could not save the app setting",
+            work,
+        );
+        if !had_events {
+            self.read_default_apps();
         }
+        let _ = now;
+        Vec::new()
+    }
+}
+
+fn read_apps_catalog(config: &std::path::Path) -> crate::state::SettingsData {
+    let lists = defaults::lists(config, &xdg::data_dirs());
+    let default_apps = Kind::ALL
+        .map(|kind| (kind, defaults::chosen(kind, &lists)))
+        .to_vec();
+    let autostart = defaults::autostart(config);
+    crate::state::SettingsData::DefaultApps {
+        default_apps,
+        autostart,
     }
 }

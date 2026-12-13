@@ -233,6 +233,67 @@ impl TritonShell {
         }
     }
 
+    /// Run a Settings page filesystem read on the writer thread (latest-wins
+    /// per `key`), or in place when no writer thread exists (tests).
+    pub(super) fn read_settings_async(
+        &mut self,
+        key: &'static str,
+        work: impl FnOnce() -> crate::state::SettingsData + Send + 'static,
+    ) {
+        let (Some(writer), Some(events)) =
+            (&self.runtime.writes.writer, &self.runtime.event_sender)
+        else {
+            let data = work();
+            self.apply_settings_data(data);
+            return;
+        };
+        let events = events.clone();
+        let job = Job {
+            key: PathBuf::from(format!("settings-read:{key}")),
+            work: Box::new(move |_| {
+                let data = Box::new(work());
+                let _ = events.send(ShellEvent::SettingsLoaded(data));
+                Ok(())
+            }),
+            failed: "Could not read settings data",
+        };
+        if writer.push(job).is_err() {
+            warn!(key, "the writer is not keeping up; settings read skipped");
+        }
+    }
+
+    pub(super) fn apply_settings_data(&mut self, data: crate::state::SettingsData) {
+        use crate::state::SettingsData;
+        match data {
+            SettingsData::Themes { themes, icon_theme } => {
+                self.state.catalog.themes = themes;
+                if let Some(name) = icon_theme {
+                    self.state.icon_theme = Some(name);
+                }
+            }
+            SettingsData::DefaultApps {
+                default_apps,
+                autostart,
+            } => {
+                self.state.catalog.default_apps = default_apps;
+                self.state.catalog.autostart = autostart;
+            }
+            SettingsData::ColorProfiles(profiles) => {
+                self.state.catalog.icc_profiles = profiles;
+            }
+            SettingsData::Faces(faces) => {
+                self.state.catalog.faces = faces;
+            }
+            SettingsData::Zones(zones) => {
+                self.state.catalog.zones = zones;
+            }
+            SettingsData::Alerts { alerts, chosen } => {
+                self.state.catalog.alerts = alerts;
+                self.state.alert = chosen;
+            }
+        }
+    }
+
     /// niri's files as read by job `job`.
     pub(super) fn niri_read(&mut self, job: u64, files: NiriFiles) {
         if self.runtime.writes.niri > job {

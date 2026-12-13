@@ -44,8 +44,8 @@ type Commands = Vec<AppCommand<SurfaceId, TimerTag>>;
 /// What the services are asked to keep reading.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Watching {
-    /// The machine's readings.
-    pub(super) stats: bool,
+    /// Which of the machine's readings are currently shown.
+    pub(super) stats: triton_services::StatsInterest,
     /// Its programs.
     pub(super) processes: bool,
 }
@@ -342,9 +342,9 @@ impl TritonShell {
         cmds
     }
 
-    /// Read the machine only while something shows it: the bar's readings,
-    /// Quick Settings tiles for them, their graphs, or the system monitor. The programs only while one of
-    /// the last two is open.
+    /// Read the machine only while something shows it: the visible bar's
+    /// readings, Quick Settings tiles for them, their graphs, or the system
+    /// monitor. The programs only while one of the last two is open.
     pub(super) fn follow_monitor(&mut self, now: Instant) -> Commands {
         let open = self
             .state
@@ -353,15 +353,39 @@ impl TritonShell {
             .filter(|p| p.is_open())
             .map(Panel::kind);
         let monitor = matches!(open, Some(PanelKind::Stats)) || self.state.system_monitor.is_some();
-        let tiles =
-            open == Some(PanelKind::QuickSettings) && self.state.prefs.qs_tiles.any_reading();
-        let bar = self.state.prefs.bar_stats.any()
-            && self.state.prefs.bar_mode != BarMode::Hidden
-            && (self.state.prefs.bar_layout)
+        let mut stats = if monitor {
+            triton_services::StatsInterest::ALL
+        } else {
+            triton_services::StatsInterest::NONE
+        };
+        if open == Some(PanelKind::QuickSettings) {
+            stats = stats.union(self.state.prefs.qs_tiles.stats_interest());
+        }
+        let bar_visible = match self.state.prefs.bar_mode {
+            BarMode::Hidden => false,
+            BarMode::Pinned => true,
+            BarMode::Autohide => self.bar.any_revealed(),
+        };
+        if bar_visible
+            && self
+                .state
+                .prefs
+                .bar_layout
                 .section_of(crate::surfaces::bar_layout::BarItem::Readings)
-                .is_some();
+                .is_some()
+        {
+            let b = self.state.prefs.bar_stats;
+            stats = stats.union(triton_services::StatsInterest {
+                cpu: b.cpu,
+                cpu_temp: b.cpu_temp,
+                memory: b.memory,
+                gpu: b.gpu,
+                disk: b.disk,
+                network: b.network,
+                full: false,
+            });
+        }
         let mut cmds = Vec::new();
-        let stats = bar || tiles || monitor;
         if stats != self.watching.stats {
             self.watching.stats = stats;
             cmds.extend(self.send(Command::WatchStats(stats), now));

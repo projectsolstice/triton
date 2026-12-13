@@ -131,6 +131,25 @@ impl Tiles {
             .any(|t| matches!(t, TileId::Reading(_)))
     }
 
+    /// Which machine readings the shown Quick Settings tiles need.
+    pub fn stats_interest(&self) -> triton_services::StatsInterest {
+        let mut interest = triton_services::StatsInterest::NONE;
+        for tile in self.shown() {
+            match tile {
+                TileId::Reading(Device::Cpu) => {
+                    interest.cpu = true;
+                    interest.cpu_temp = true;
+                }
+                TileId::Reading(Device::Memory) => interest.memory = true,
+                TileId::Reading(Device::Gpu) => interest.gpu = true,
+                TileId::Reading(Device::Network) => interest.network = true,
+                TileId::Reading(Device::Disk) => interest.disk = true,
+                _ => {}
+            }
+        }
+        interest
+    }
+
     /// Show `tile` last, or hide it.
     pub fn show(&mut self, tile: TileId, on: bool) {
         if self.is_shown(tile) == on {

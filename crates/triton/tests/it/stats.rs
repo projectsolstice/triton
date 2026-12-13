@@ -101,7 +101,63 @@ fn the_machine_is_read_only_while_the_bar_shows_some_of_it() {
     assert!(!shell.state().prefs.bar_stats.any());
     assert_eq!(
         shell.sent_commands().last(),
-        Some(&Command::WatchStats(false))
+        Some(&Command::WatchStats(triton_services::StatsInterest::NONE))
+    );
+}
+
+#[test]
+fn autohide_bar_gates_stats_on_reveal_and_requested_metrics() {
+    let now = Instant::now();
+    let mut shell = TritonShell::new(BackendMode::Fake);
+    let _ = shell.on_start(now);
+    shell.state_mut().prefs.bar_stats = triton::state::BarStats {
+        cpu: true,
+        cpu_temp: false,
+        memory: true,
+        gpu: false,
+        network: false,
+        disk: false,
+    };
+    let id = bar(&shell);
+    let _ = shell.update(
+        id,
+        ShellMessage::Settings(triton::settings::SettingsMsg::BarMode(
+            triton::state::BarMode::Autohide,
+        )),
+        now,
+    );
+    // Autohide starts hidden: no stats polling was ever started.
+    assert!(
+        !shell
+            .sent_commands()
+            .iter()
+            .any(|c| matches!(c, Command::WatchStats(_))),
+        "hidden autohide bar must not start stats polling"
+    );
+    // Revealing the bar requests only CPU + memory (not GPU, disk, network, or temp).
+    let _ = shell.on_pointer_enter(id, (100.0, 1.0), now);
+    let _ = shell.on_timer(
+        triton::TimerTag::Bar(triton::surfaces::bar::BarTimer::Reveal, id.output),
+        now + std::time::Duration::from_secs(1),
+    );
+    let expected = triton_services::StatsInterest {
+        cpu: true,
+        memory: true,
+        ..triton_services::StatsInterest::NONE
+    };
+    assert_eq!(
+        shell.sent_commands().last(),
+        Some(&Command::WatchStats(expected))
+    );
+    // Hiding the bar stops stats polling again.
+    let _ = shell.on_pointer_leave(id, now + std::time::Duration::from_secs(2));
+    let _ = shell.on_timer(
+        triton::TimerTag::Bar(triton::surfaces::bar::BarTimer::Hide, id.output),
+        now + std::time::Duration::from_secs(3),
+    );
+    assert_eq!(
+        shell.sent_commands().last(),
+        Some(&Command::WatchStats(triton_services::StatsInterest::NONE))
     );
 }
 

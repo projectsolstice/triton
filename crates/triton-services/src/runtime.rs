@@ -77,6 +77,11 @@ const CONNECT_PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) struct Sink(Arc<dyn Fn(Event) + Send + Sync>);
 
 impl Sink {
+    #[cfg(test)]
+    pub(crate) fn new(f: Arc<dyn Fn(Event) + Send + Sync>) -> Self {
+        Self(f)
+    }
+
     pub(crate) fn event(&self, event: Event) {
         (self.0)(event);
     }
@@ -456,10 +461,11 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
             sink.clone(),
         ));
     }
+    let (activity_tx, activity_rx) = tokio::sync::watch::channel(true);
     if all {
         tokio::spawn(desktop::run(route(Domain::Desktop), sink.clone()));
         tokio::spawn(privacy::watch_camera(config.pw_dump.clone(), sink.clone()));
-        tokio::spawn(crate::locks::watch(sink.clone()));
+        tokio::spawn(crate::locks::watch(sink.clone(), activity_rx));
         tokio::spawn(ddc::run(
             config.ddcutil,
             route(Domain::Monitors),
@@ -487,7 +493,7 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
     }
     if let Some(socket) = config.wayland_socket.filter(|_| all) {
         if let Some(times) = config.idle {
-            tokio::spawn(idle::run(socket.clone(), times, sink.clone()));
+            tokio::spawn(idle::run(socket.clone(), times, sink.clone(), activity_tx));
         }
         tokio::spawn(clipboard::run(
             socket.clone(),
