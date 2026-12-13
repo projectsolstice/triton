@@ -76,9 +76,23 @@ impl TritonShell {
                     .map(PictureKey::File),
             );
         }
+        if let Some(switcher) = &self.state.switcher {
+            for &id in &switcher.windows {
+                wanted.insert(PictureKey::WindowPreview(id));
+            }
+        }
         // The fake backend never reads the host's icon theme.
         if !real {
             return wanted;
+        }
+        if let Some(switcher) = &self.state.switcher {
+            for &id in &switcher.windows {
+                if let Some(window) = self.state.windows.iter().find(|w| w.id == id)
+                    && let Some(key) = crate::surfaces::preview::icon_key(window, &self.state)
+                {
+                    wanted.insert(key);
+                }
+            }
         }
         if let Some(preview) = &self.state.preview {
             let windows = crate::surfaces::preview::windows_on(&self.state, preview.workspace);

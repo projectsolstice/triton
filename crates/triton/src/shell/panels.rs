@@ -232,7 +232,7 @@ impl TritonShell {
         let mut cmds = Vec::new();
         // Without weather to show, its island leads to where it is set up.
         let unset = msg == CentreMsg::Island(CentreView::Weather) && !has_weather;
-        if unset || msg == CentreMsg::AddCalendar {
+        if unset || msg == CentreMsg::OpenCalendarSettings {
             return self.open_settings(Some(Page::Calendar), now);
         }
         if let CentreMsg::Island(view) = msg {
@@ -265,7 +265,7 @@ impl TritonShell {
             CentreMsg::Month(months) => view.by_months(months),
             CentreMsg::Today => view.set_today(view.today),
             // Taken above: it leaves the panel.
-            CentreMsg::AddCalendar => {}
+            CentreMsg::OpenCalendarSettings => {}
             CentreMsg::Key(press) if press.ctrl && press.key == Key::Tab => {
                 view.step(press.shift, has_player, has_weather);
             }

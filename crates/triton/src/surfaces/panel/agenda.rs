@@ -238,7 +238,7 @@ pub(super) fn view(
                 tone: ButtonTone::Veil,
                 size: ButtonSize::S,
                 on_click: Some(ClickHandler::new(|| {
-                    ShellMessage::Centre(CentreMsg::AddCalendar)
+                    ShellMessage::Centre(CentreMsg::OpenCalendarSettings)
                 })),
                 ..Button::default()
             },

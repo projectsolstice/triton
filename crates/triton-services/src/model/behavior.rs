@@ -151,7 +151,7 @@ impl SystemState {
                 }
             }
             Command::SetBrightness(percent) => {
-                let next = self.brightness.map(|_| (*percent).min(100));
+                let next = self.brightness.map(|_| clamp_brightness(*percent));
                 if next == self.brightness {
                     Vec::new()
                 } else {
@@ -208,6 +208,7 @@ impl Command {
                 | (Self::WatchMicLevel(_), Self::WatchMicLevel(_))
                 | (Self::SetBrightness(_), Self::SetBrightness(_))
                 | (Self::SetKeyboardLight(_), Self::SetKeyboardLight(_))
+                | (Self::CaptureWindows(_), Self::CaptureWindows(_))
         )
     }
 }

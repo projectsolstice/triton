@@ -1,13 +1,15 @@
 //! The window switcher: Alt+Tab through the windows, most recently used first.
-//! niri hands out no pictures of windows, so each card is its icon and title.
+//! Shows live window thumbnails when the compositor offers
+//! `ext-image-copy-capture-v1`, falling back to app icons otherwise.
 
 use crate::metric;
 use crate::metric::switcher as m;
+use crate::pictures::PictureKey;
 use serde::{Deserialize, Serialize};
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::material::Material;
 use triton_design::motion::Motion;
-use triton_design::shape::SPACE;
+use triton_design::shape::{SIZE, SPACE, nested};
 use triton_design::typography::TypeStyle;
 use triton_engine::{
     Edges, Element, ImageStyle, InputEvent, Key, NodeKey, Rgba, SubtreeTransform, SurfaceSpec,
@@ -21,6 +23,47 @@ use crate::presence;
 use crate::shell::ShellMessage;
 use crate::state::{ShellState, WindowInfo};
 use crate::surfaces::preview::icon_key;
+
+/// Which windows appear in the Alt+Tab switcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SwitcherScope {
+    /// Every window across all monitors and workspaces.
+    #[default]
+    All,
+    /// Only windows on the focused monitor.
+    Output,
+    /// Only windows on the active workspace.
+    Workspace,
+}
+
+impl SwitcherScope {
+    pub const ALL: [Self; 3] = [Self::All, Self::Output, Self::Workspace];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Output => "output",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "all" => Some(Self::All),
+            "output" => Some(Self::Output),
+            "workspace" => Some(Self::Workspace),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Output => "Monitor",
+            Self::Workspace => "Workspace",
+        }
+    }
+}
 
 /// Which way Alt+Tab goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -213,15 +256,8 @@ fn tile(window: &WindowInfo, selected: bool, state: &ShellState) -> Element<Shel
         (theme.veil(), s.on_surface)
     };
     let picture = icon_key(window, state).and_then(|key| state.pictures.get(&key));
-    let glyph = match picture {
-        Some(id) => image(id, ImageStyle::default()).size(m::ICON, m::ICON),
-        None => icon(
-            Icon::WebAsset,
-            IconStyle::Filled,
-            m::ICON,
-            s.on_surface_variant,
-        ),
-    };
+    let preview = state.pictures.get(&PictureKey::WindowPreview(window.id));
+    let badge_radius = nested(m::THUMB_RADIUS, SPACE[1]);
     let id = window.id;
     let mut thumb = box_()
         .w_full()
@@ -229,14 +265,51 @@ fn tile(window: &WindowInfo, selected: bool, state: &ShellState) -> Element<Shel
         .items_center()
         .justify_center()
         .rounded(m::THUMB_RADIUS)
-        .bg(s.surface_container_lowest)
-        .child(glyph);
+        .bg(s.surface_container_lowest);
+    if let Some(preview_id) = preview {
+        thumb = thumb.child(
+            image(preview_id, ImageStyle::default())
+                .w_full()
+                .h_full()
+                .rounded(m::THUMB_RADIUS),
+        );
+        if let Some(icon_id) = picture {
+            thumb = thumb.child(
+                row()
+                    .absolute()
+                    .inset_all(SPACE[1])
+                    .items_end()
+                    .justify_end()
+                    .child(
+                        box_()
+                            .p(Edges::all(SPACE[1] * 0.5))
+                            .rounded(badge_radius)
+                            .bg(s.surface_container_highest)
+                            .child(
+                                image(icon_id, ImageStyle::default())
+                                    .size(SIZE.icon_m, SIZE.icon_m),
+                            ),
+                    ),
+            );
+        }
+    } else {
+        let glyph = match picture {
+            Some(id) => image(id, ImageStyle::default()).size(m::ICON, m::ICON),
+            None => icon(
+                Icon::WebAsset,
+                IconStyle::Filled,
+                m::ICON,
+                s.on_surface_variant,
+            ),
+        };
+        thumb = thumb.child(glyph);
+    }
     if window.is_floating {
         thumb = thumb.child(
             corner().justify_end().child(
                 row()
                     .px(SPACE[1])
-                    .rounded(m::THUMB_RADIUS)
+                    .rounded(badge_radius)
                     .bg(s.surface_container_highest)
                     .child(text("Floating", TypeStyle::LABEL_S, s.on_surface)),
             ),
@@ -246,6 +319,11 @@ fn tile(window: &WindowInfo, selected: bool, state: &ShellState) -> Element<Shel
         thumb = thumb.child(corner().child(badge(Badge::Dot(fill), theme)));
     }
     let caption = workspace_label(state, window).unwrap_or_default();
+    let sub_ink = if selected {
+        ink.with_alpha(0.75)
+    } else {
+        s.on_surface_variant
+    };
     let line = |content: String, style: TypeStyle, color: Rgba| {
         row()
             .w_full()
@@ -277,7 +355,7 @@ fn tile(window: &WindowInfo, selected: bool, state: &ShellState) -> Element<Shel
         .child(
             col()
                 .child(line(card_title(state, window), TypeStyle::LABEL_L, ink))
-                .child(line(caption, TypeStyle::BODY_S, ink.with_alpha(0.75))),
+                .child(line(caption, TypeStyle::BODY_S, sub_ink)),
         )
 }
 

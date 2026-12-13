@@ -16,7 +16,7 @@ use triton_engine::{
     Easing, Edges, Element, FontSpec, Key, NodeKey, Rgba, Transition, ViewContext, box_, col, row,
     text,
 };
-use triton_kit::{Button, ButtonSize, ButtonTone, IconButton, button, icon_button};
+use triton_kit::{Button, ButtonSize, ButtonTone, IconButton, StateLayerExt, button, icon_button};
 
 use super::{Card, Placement, agenda, media, weather};
 use crate::keys::KeyPress;
@@ -45,8 +45,8 @@ pub enum CentreMsg {
     /// Back or forward by months.
     Month(i32),
     Today,
-    /// Go to where calendar links are added.
-    AddCalendar,
+    /// Go to the calendar and weather settings page.
+    OpenCalendarSettings,
     Key(KeyPress),
 }
 
@@ -153,11 +153,6 @@ pub(crate) fn card(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) 
     let (width, height, left_width) = shape(view.view, state);
     let width = width.min(ctx.logical_size.0 as f32 - 2.0 * m::PAD);
     let right = width - 2.0 * m::PAD - left_width - m::GAP;
-    let (left, right_column) = match view.view {
-        CentreView::Music => media::view(left_width, right, state, ctx),
-        CentreView::Calendar => calendar(view, state, ctx),
-        CentreView::Weather => weather::view(right, view.at, state),
-    };
     let fade = if view.swaps == 0 {
         1.0
     } else {
@@ -170,15 +165,28 @@ pub(crate) fn card(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) 
     };
     // The host's glass morphs from one view's shape to the next, while the
     // view is laid out at its own size.
-    let element = row()
+    let panel = row()
         .id(NodeKey::named("centre-panel"))
         .size(width, height)
         .flex_shrink(0.0)
         .p(Edges::all(m::PAD))
-        .gap(m::GAP)
-        .opacity(fade)
-        .child(left.w(left_width).flex_shrink(0.0))
-        .child(right_column.flex_1().min_w(0.0));
+        .opacity(fade);
+    let element = if view.view == CentreView::Weather && state.system.weather.is_none() {
+        panel
+            .items_center()
+            .justify_center()
+            .child(weather::empty(state, ctx))
+    } else {
+        let (left, right_column) = match view.view {
+            CentreView::Music => media::view(left_width, right, state, ctx),
+            CentreView::Calendar => calendar(view, state, ctx),
+            CentreView::Weather => weather::view(right, view.at, state),
+        };
+        panel
+            .gap(m::GAP)
+            .child(left.w(left_width).flex_shrink(0.0))
+            .child(right_column.flex_1().min_w(0.0))
+    };
     Card {
         element,
         hints: Vec::new(),
@@ -198,6 +206,7 @@ fn calendar(
     let on = theme.scheme.on_surface;
     let quiet = theme.scheme.on_surface_variant;
     let heading = col()
+        .px(m::WEEK_PAD)
         .child(text(
             view.today.strftime("%A").to_string(),
             TypeStyle::HEADLINE_M,
@@ -376,6 +385,8 @@ fn day_cell(
         .size(width, m::CELL)
         .items_center()
         .justify_center()
+        .rounded(m::PICKED_RADIUS)
+        .state_layers(Rgba::TRANSPARENT, on)
         .press_scale(triton_design::motion::PRESS_SCALE)
         .on_click(move || send(CentreMsg::Pick(day)))
         .child(number)

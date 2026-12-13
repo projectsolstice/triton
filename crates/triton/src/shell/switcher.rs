@@ -4,12 +4,16 @@
 use std::time::Instant;
 
 use triton_engine::AppCommand;
+use triton_services::Command;
 
 use super::{SurfaceId, TritonShell};
 use crate::TimerTag;
 use crate::niri::ipc::NiriAction;
 use crate::session::locker::LockState;
-use crate::surfaces::switcher::{KeyAction, Switcher, SwitcherMsg, SwitcherStep, key_action};
+use crate::state::BackendMode;
+use crate::surfaces::switcher::{
+    KeyAction, Switcher, SwitcherMsg, SwitcherScope, SwitcherStep, key_action,
+};
 
 type Commands = Vec<AppCommand<SurfaceId, TimerTag>>;
 
@@ -48,12 +52,48 @@ impl TritonShell {
         };
         if let Some(switcher) = self.state.switcher.as_mut().filter(|s| s.open) {
             switcher.walk(by);
+            self.capture_missing_previews();
             return vec![AppCommand::RedrawAll];
         }
         if self.locking.lock.state() != LockState::Unlocked {
             return Vec::new();
         }
+        let Some(output) = self.resolve_output(None) else {
+            return Vec::new();
+        };
         let mut recent: Vec<_> = self.state.windows.iter().collect();
+        match self.state.prefs.switcher_scope {
+            SwitcherScope::All => {}
+            SwitcherScope::Output => {
+                recent.retain(|w| {
+                    w.workspace_id.is_some_and(|ws_id| {
+                        self.state
+                            .workspaces
+                            .iter()
+                            .any(|ws| ws.id == ws_id && ws.output == output)
+                    })
+                });
+            }
+            SwitcherScope::Workspace => {
+                let active_ws = self
+                    .state
+                    .workspaces
+                    .iter()
+                    .find(|ws| ws.output == output && ws.is_active)
+                    .map(|ws| ws.id)
+                    .or_else(|| {
+                        self.state
+                            .windows
+                            .iter()
+                            .find(|w| w.is_focused)
+                            .and_then(|w| w.workspace_id)
+                    });
+                match active_ws {
+                    Some(ws_id) => recent.retain(|w| w.workspace_id == Some(ws_id)),
+                    None => recent.clear(),
+                }
+            }
+        }
         recent.sort_by(|a, b| {
             b.is_focused
                 .cmp(&a.is_focused)
@@ -65,9 +105,6 @@ impl TritonShell {
             recent.retain(|w| w.app_id == app);
         }
         let windows: Vec<u64> = recent.iter().map(|w| w.id).collect();
-        let Some(output) = self.resolve_output(None) else {
-            return Vec::new();
-        };
         if windows.is_empty() {
             return Vec::new();
         }
@@ -84,6 +121,7 @@ impl TritonShell {
             open: true,
         });
         self.refresh_pictures();
+        self.capture_missing_previews();
         cmds.push(AppCommand::RedrawAll);
         cmds
     }
@@ -111,11 +149,46 @@ impl TritonShell {
         self.close_switcher(now)
     }
 
+    /// Request one-shot previews for the visible cards around the selection that
+    /// do not already have a thumbnail uploaded.
+    fn capture_missing_previews(&mut self) {
+        if self.state.backend != BackendMode::RealServices {
+            return;
+        }
+        let Some(switcher) = self.state.switcher.as_ref().filter(|s| s.open) else {
+            return;
+        };
+        let len = switcher.windows.len();
+        if len == 0 {
+            return;
+        }
+        // Prioritize the selected card and its immediate neighbors first.
+        let mut order: Vec<usize> = (0..len).collect();
+        order.sort_by_key(|&i| i.abs_diff(switcher.index));
+        let missing: Vec<u64> = order
+            .into_iter()
+            .map(|i| switcher.windows[i])
+            .filter(|&id| {
+                self.state
+                    .pictures
+                    .get(&crate::pictures::PictureKey::WindowPreview(id))
+                    .is_none()
+            })
+            .take(12)
+            .collect();
+        if !missing.is_empty() {
+            self.tell(Command::CaptureWindows(missing));
+        }
+    }
+
     pub(super) fn close_switcher(&mut self, _now: Instant) -> Commands {
         let Some(switcher) = self.state.switcher.as_mut().filter(|s| s.open) else {
             return Vec::new();
         };
         switcher.open = false;
+        if self.state.backend == BackendMode::RealServices {
+            self.tell(Command::CaptureWindows(Vec::new()));
+        }
         vec![AppCommand::RedrawAll]
     }
 
@@ -185,5 +258,85 @@ impl TritonShell {
             return self.close_switcher(now);
         }
         vec![AppCommand::RedrawAll]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{WindowInfo, WorkspaceInfo};
+
+    #[test]
+    fn switcher_scope_filters_all_output_and_workspace() {
+        let now = Instant::now();
+        let mut shell = TritonShell::new(BackendMode::Fake);
+        shell.state.focused_output = Some("eDP-1".to_owned());
+        shell.state.workspaces = vec![
+            WorkspaceInfo {
+                id: 1,
+                idx: 1,
+                name: None,
+                output: "eDP-1".to_owned(),
+                is_active: true,
+                is_focused: true,
+                is_urgent: false,
+                active_window_id: Some(10),
+            },
+            WorkspaceInfo {
+                id: 2,
+                idx: 2,
+                name: None,
+                output: "eDP-1".to_owned(),
+                is_active: false,
+                is_focused: false,
+                is_urgent: false,
+                active_window_id: None,
+            },
+            WorkspaceInfo {
+                id: 3,
+                idx: 1,
+                name: None,
+                output: "DP-1".to_owned(),
+                is_active: true,
+                is_focused: false,
+                is_urgent: false,
+                active_window_id: None,
+            },
+        ];
+        let win = |id, ws, focused| WindowInfo {
+            id,
+            title: format!("W{id}"),
+            app_id: Some("app".to_owned()),
+            workspace_id: Some(ws),
+            is_focused: focused,
+            is_floating: false,
+            is_urgent: false,
+            focused_at: u128::from(id),
+            covers_bar: false,
+        };
+        shell.state.windows = vec![win(10, 1, true), win(20, 2, false), win(30, 3, false)];
+
+        shell.state.prefs.switcher_scope = SwitcherScope::All;
+        shell.switcher_step(SwitcherStep::Next, now);
+        assert_eq!(
+            shell.state.switcher.as_ref().map(|s| s.windows.clone()),
+            Some(vec![10, 30, 20])
+        );
+        shell.state.switcher = None;
+
+        shell.state.prefs.switcher_scope = SwitcherScope::Output;
+        shell.switcher_step(SwitcherStep::Next, now);
+        assert_eq!(
+            shell.state.switcher.as_ref().map(|s| s.windows.clone()),
+            Some(vec![10, 20])
+        );
+        shell.state.switcher = None;
+
+        shell.state.prefs.switcher_scope = SwitcherScope::Workspace;
+        shell.switcher_step(SwitcherStep::Next, now);
+        assert_eq!(
+            shell.state.switcher.as_ref().map(|s| s.windows.clone()),
+            Some(vec![10])
+        );
     }
 }

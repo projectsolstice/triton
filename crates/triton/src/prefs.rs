@@ -99,6 +99,8 @@ pub struct Prefs {
     pub reveal_delay: Duration,
     /// The strip that says what a keyboard surface's keys do.
     pub key_hints: bool,
+    /// Which windows appear in the Alt+Tab switcher.
+    pub switcher_scope: crate::surfaces::switcher::SwitcherScope,
     pub bar_stats: BarStats,
     /// What the bar holds, and where.
     pub bar_layout: crate::surfaces::bar_layout::BarLayout,
@@ -182,6 +184,7 @@ impl Default for Prefs {
             bar_mode: BarMode::default(),
             reveal_delay: Duration::from_millis(REVEAL_DELAYS[1]),
             key_hints: true,
+            switcher_scope: crate::surfaces::switcher::SwitcherScope::default(),
             bar_stats: BarStats::default(),
             bar_layout: crate::surfaces::bar_layout::BarLayout::default(),
             qs_tiles: crate::surfaces::panel::quick_settings::Tiles::default(),
@@ -328,6 +331,7 @@ mod tests {
             accent: Accent::Seed(0xC0552A),
             reduce_motion: true,
             key_hints: false,
+            switcher_scope: crate::surfaces::switcher::SwitcherScope::Workspace,
             bar_stats: BarStats {
                 cpu: false,
                 cpu_temp: true,

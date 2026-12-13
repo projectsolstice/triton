@@ -101,6 +101,9 @@ sections! {
         until: i64,
         with_lid_closed: bool,
     }
+    switcher: Switcher {
+        scope: String,
+    }
 }
 
 impl From<&Prefs> for Document {
@@ -216,6 +219,10 @@ impl From<&Prefs> for Document {
                 caffeinate: Some((caffeinate).to_owned()),
                 until: Some(until),
                 with_lid_closed: Some(prefs.keep_awake_lid),
+                ..Default::default()
+            },
+            switcher: Switcher {
+                scope: Some(prefs.switcher_scope.as_str().to_owned()),
                 ..Default::default()
             },
             ..Self::default()
@@ -407,6 +414,14 @@ impl Document {
             (Some("until"), Some(end)) => Timed::Until(end),
             _ => Timed::Off,
         };
+        if let Some(scope) = self
+            .switcher
+            .scope
+            .as_deref()
+            .and_then(crate::surfaces::switcher::SwitcherScope::parse)
+        {
+            prefs.switcher_scope = scope;
+        }
         prefs
     }
     pub(super) fn merge(self, root: &mut Map<String, Value>, held: Option<&Prefs>) {

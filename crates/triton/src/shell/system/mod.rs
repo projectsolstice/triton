@@ -318,6 +318,33 @@ impl TritonShell {
                 self.apply_updates(vec![update], now)
             }
             Event::MicLevel(level) => self.mic_level(level),
+            Event::WindowPreview(preview) => {
+                let wanted = self
+                    .state
+                    .switcher
+                    .as_ref()
+                    .is_some_and(|s| s.windows.contains(&preview.window));
+                if !wanted {
+                    return Vec::new();
+                }
+                let Some(data) = triton_engine::ImageData::from_rgba(
+                    preview.width,
+                    preview.height,
+                    preview.rgba,
+                ) else {
+                    return Vec::new();
+                };
+                self.state
+                    .pictures
+                    .put(PictureKey::WindowPreview(preview.window), data);
+                if let Some(output) = self.state.switcher.as_ref().map(|s| s.output.clone())
+                    && let Some(id) = self.surface_id(crate::state::SurfaceRole::Switcher, &output)
+                {
+                    vec![AppCommand::Redraw(id)]
+                } else {
+                    Vec::new()
+                }
+            }
             Event::Imperial(imperial) => {
                 self.state.imperial = imperial;
                 redraw()

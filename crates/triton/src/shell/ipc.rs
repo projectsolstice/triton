@@ -220,17 +220,52 @@ impl TritonShell {
     }
 
     pub(super) fn ipc_brightness(&mut self, key: LevelKey, now: Instant) -> Reply {
+        /// Key-repeat window: niri's default initial repeat delay is 600 ms, so
+        /// holding `Brightness Down` stops cleanly at 1%; a deliberate fresh
+        /// press after releasing powers off the monitors.
+        const REPEAT_GUARD: std::time::Duration = std::time::Duration::from_millis(800);
+        const OFF_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(800);
+
         if key == LevelKey::Mute {
             return (IpcResponse::error("brightness has no mute"), Vec::new());
         }
         let Some(level) = self.state.system.brightness else {
             return (IpcResponse::error("no backlight"), Vec::new());
         };
-        // One more step down from the dimmest turns the screens off; niri
-        // wakes them at the next input.
+        if key == LevelKey::Up {
+            self.power.brightness_down_at = None;
+            self.power.monitors_off_at = None;
+        }
+        // One deliberate press down from 1% turns the screens off; held key
+        // repeat holds steady at 1% instead of flickering monitors off/on.
         if key == LevelKey::Down && level <= 1 {
+            let repeating = self
+                .power
+                .brightness_down_at
+                .is_some_and(|t| now.saturating_duration_since(t) < REPEAT_GUARD);
+            let cooling = self
+                .power
+                .monitors_off_at
+                .is_some_and(|t| now.saturating_duration_since(t) < OFF_COOLDOWN);
+            if repeating || cooling {
+                self.power.brightness_down_at = Some(now);
+                let osd = OsdPayload::Brightness {
+                    level: f32::from(level.max(1)) / 100.0,
+                };
+                let cmds = self.show_osd(osd, None);
+                return (
+                    IpcResponse::ok(format!("brightness {}%", level.max(1))),
+                    cmds,
+                );
+            }
+            self.power.brightness_down_at = None;
+            self.power.monitors_off_at = Some(now);
+            let cmds = self.hide_osd();
             self.niri_action(NiriAction::PowerOffMonitors);
-            return (IpcResponse::ok("screens off"), Vec::new());
+            return (IpcResponse::ok("screens off"), cmds);
+        }
+        if key == LevelKey::Down {
+            self.power.brightness_down_at = Some(now);
         }
         let next = stepped(level, key, 100).max(1);
         let mut cmds = Vec::new();

@@ -55,6 +55,8 @@ pub enum PictureKey {
     Thumbnail(PathBuf),
     /// A stand-in wallpaper of the fake backend, drawn rather than read.
     Sample(usize),
+    /// A live window thumbnail captured for the Alt+Tab switcher.
+    WindowPreview(u64),
 }
 
 /// The picture of a background app's icon, if it has one.
@@ -88,6 +90,7 @@ pub struct Decoded {
 enum Slot {
     Loading,
     Pending(ImageData),
+    Replace(ImageId, ImageData),
     Ready(ImageId),
     Failed,
 }
@@ -104,9 +107,20 @@ impl Pictures {
     /// The engine handle, once uploaded.
     pub fn get(&self, key: &PictureKey) -> Option<ImageId> {
         match self.slots.get(key) {
-            Some(Slot::Ready(id)) => Some(*id),
+            Some(Slot::Ready(id) | Slot::Replace(id, _)) => Some(*id),
             _ => None,
         }
+    }
+
+    /// Store already-decoded RGBA pixels directly (e.g. a window preview frame),
+    /// reusing the existing GPU texture handle when one is already uploaded.
+    pub fn put(&mut self, key: PictureKey, data: ImageData) {
+        let next = match self.slots.remove(&key) {
+            Some(Slot::Ready(id) | Slot::Replace(id, _)) => Slot::Replace(id, data),
+            _ => Slot::Pending(data),
+        };
+        self.slots.insert(key, next);
+        self.has_pending = true;
     }
 
     /// Keep `wanted`, plus every icon already loaded: they are small and wanted
@@ -115,7 +129,7 @@ impl Pictures {
         let releases = &mut self.releases;
         self.slots.retain(|key, slot| {
             let keep = matches!(key, PictureKey::Icon(_)) || wanted.contains(key);
-            if !keep && let Slot::Ready(id) = slot {
+            if !keep && let Slot::Ready(id) | Slot::Replace(id, _) = slot {
                 releases.push(*id);
             }
             keep
@@ -123,6 +137,10 @@ impl Pictures {
         wanted
             .into_iter()
             .filter(|key| {
+                // Window previews arrive asynchronously from the capture service, not disk.
+                if matches!(key, PictureKey::WindowPreview(_)) {
+                    return false;
+                }
                 let new = !self.slots.contains_key(key);
                 if new {
                     self.slots.insert(key.clone(), Slot::Loading);
@@ -173,19 +191,33 @@ impl Pictures {
         }
         self.has_pending = false;
         for slot in self.slots.values_mut() {
-            if let Slot::Pending(data) = slot {
-                let data = std::mem::replace(
-                    data,
-                    ImageData {
-                        width: 0,
-                        height: 0,
-                        rgba: Vec::new(),
-                    },
-                );
-                *slot = Slot::Ready(store.insert(data));
+            match slot {
+                Slot::Pending(data) => {
+                    *slot = Slot::Ready(store.insert(take_image(data)));
+                }
+                Slot::Replace(id, data) => {
+                    let id = *id;
+                    *slot = if store.update(id, take_image(data)) {
+                        Slot::Ready(id)
+                    } else {
+                        Slot::Failed
+                    };
+                }
+                Slot::Loading | Slot::Ready(_) | Slot::Failed => {}
             }
         }
     }
+}
+
+fn take_image(data: &mut ImageData) -> ImageData {
+    std::mem::replace(
+        data,
+        ImageData {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        },
+    )
 }
 
 /// A picture file, read and scaled. A decoder that panics on a bad file
@@ -340,6 +372,7 @@ pub(crate) fn decode(key: PictureKey) -> Decoded {
         PictureKey::Thumbnail(path) => load(path, THUMB_SIDE),
         PictureKey::Shot(path) => load(path, SHOT_SIDE),
         PictureKey::Sample(index) => sample(*index),
+        PictureKey::WindowPreview(_) => None,
         // The app's own directory first: flat, then laid out as a theme.
         PictureKey::AppIcon { name, theme_path } => {
             let mut theme = icons::Theme::current();

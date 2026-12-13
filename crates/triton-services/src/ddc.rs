@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
@@ -14,6 +15,8 @@ use crate::runtime::{Sink, drain_latest};
 
 /// VCP feature 0x10 is brightness.
 const BRIGHTNESS: &str = "10";
+const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
+const VCP_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Found {
     monitor: Monitor,
@@ -21,14 +24,16 @@ struct Found {
     max: u32,
 }
 
-async fn ddcutil(program: &Path, args: &[&str]) -> std::io::Result<String> {
-    let out = tokio::process::Command::new(program)
-        .args(args)
+async fn ddcutil(program: &Path, args: &[&str], limit: Duration) -> std::io::Result<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
-        .await?;
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(limit, cmd.output())
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "ddcutil timed out"))??;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -79,7 +84,7 @@ fn parse_level(text: &str) -> Option<(u32, u32)> {
 }
 
 async fn detect(program: &Path) -> Vec<Found> {
-    let listed = match ddcutil(program, &["detect", "--brief"]).await {
+    let listed = match ddcutil(program, &["detect", "--brief"], DETECT_TIMEOUT).await {
         Ok(text) => parse_detect(&text),
         Err(err) => {
             debug!(%err, "no monitors over DDC");
@@ -92,6 +97,7 @@ async fn detect(program: &Path) -> Vec<Found> {
         let level = ddcutil(
             program,
             &["--bus", &number, "getvcp", BRIGHTNESS, "--brief"],
+            VCP_TIMEOUT,
         )
         .await;
         let Some((current, max)) = level.ok().as_deref().and_then(parse_level) else {
@@ -125,7 +131,7 @@ pub(crate) async fn run(program: PathBuf, mut commands: mpsc::Receiver<Command>,
                     let raw = (u32::from(percent) * held.max + 50) / 100;
                     let (bus, raw) = (bus.to_string(), raw.to_string());
                     let args = ["--bus", &bus, "setvcp", BRIGHTNESS, &raw];
-                    match ddcutil(&program, &args).await {
+                    match ddcutil(&program, &args, VCP_TIMEOUT).await {
                         Ok(_) => held.monitor.percent = percent,
                         Err(err) => {
                             warn!(%err, "cannot set the monitor's brightness");

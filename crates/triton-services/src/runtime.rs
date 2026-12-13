@@ -20,9 +20,9 @@ use crate::printers::CupsTools;
 use crate::sysmon::MonitorTools;
 use crate::weather::WeatherSource;
 use crate::{
-    accounts, airplane, audio, bluetooth, calendar, clipboard, ddc, desktop, drives, host, media,
-    network, network_agent, night_light, notifications, polkit, power, printers, privacy, session,
-    sysmon, timedate, tray, weather,
+    accounts, airplane, audio, bluetooth, calendar, capture, clipboard, ddc, desktop, drives, host,
+    media, network, network_agent, night_light, notifications, polkit, power, printers, privacy,
+    session, sysmon, timedate, tray, weather,
 };
 
 /// Shared by synchronous setup probes and long-running enrollment tasks.
@@ -259,6 +259,7 @@ enum Domain {
     Calendar,
     Weather,
     Desktop,
+    Capture,
 }
 
 fn domain(command: &Command) -> Domain {
@@ -355,6 +356,7 @@ fn domain(command: &Command) -> Domain {
         | Command::SetColorProfiles(_) => Domain::NightLight,
         Command::SetAirplane(_) => Domain::Airplane,
         Command::DetectMonitors | Command::SetMonitorBrightness(..) => Domain::Monitors,
+        Command::CaptureWindows(_) => Domain::Capture,
         Command::CopyClip(_)
         | Command::CopyText(_)
         | Command::PinClip(..)
@@ -501,10 +503,11 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
             sink.clone(),
         ));
         tokio::spawn(night_light::run(
-            socket,
+            socket.clone(),
             route(Domain::NightLight),
             sink.clone(),
         ));
+        tokio::spawn(capture::run(socket, route(Domain::Capture), sink.clone()));
     }
     // Everything above needs no bus and is already running: each bus connects
     // independently so a slow or absent session bus never holds back system

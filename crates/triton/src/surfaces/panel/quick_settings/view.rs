@@ -42,7 +42,7 @@ fn main_page(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMess
         sliders = sliders.child(level_row(
             "qs-brightness",
             lead,
-            (percent, 100),
+            LevelSpec::range(percent, 1, 100),
             QsMessage::SetBrightness,
             theme,
             ctx,
@@ -51,10 +51,11 @@ fn main_page(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMess
     for monitor in &system.monitors {
         let bus = monitor.bus;
         let lead = level_icon(Icon::Monitor, theme);
-        sliders = sliders.child(level_row(
+        sliders = sliders.child(labeled_level_row(
             &format!("qs-monitor-{bus}"),
+            &monitor.name,
             lead,
-            (monitor.percent, 100),
+            LevelSpec::percent(monitor.percent, 100),
             move |percent| QsMessage::SetMonitorBrightness(bus, percent),
             theme,
             ctx,
@@ -63,10 +64,16 @@ fn main_page(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMess
     if let Some(light) = system.power.keyboard_light {
         let lead = level_icon(Icon::Keyboard, theme);
         let percent = u32::from(light.level) * 100 / u32::from(light.max);
+        let steps = (light.max > 0 && light.max <= 10).then(|| u32::from(light.max));
         sliders = sliders.child(level_row(
             "qs-keyboard-light",
             lead,
-            (u8::try_from(percent).unwrap_or(100), 100),
+            LevelSpec {
+                percent: u8::try_from(percent).unwrap_or(100),
+                min: 0,
+                max: 100,
+                steps,
+            },
             QsMessage::SetKeyboardLight,
             theme,
             ctx,
@@ -78,7 +85,7 @@ fn main_page(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMess
         sliders = sliders.child(level_row(
             "qs-volume",
             lead,
-            (
+            LevelSpec::percent(
                 if muted { 0 } else { system.audio.volume },
                 state.max_volume(),
             ),
@@ -462,33 +469,85 @@ fn mute_button(muted: bool, theme: &Theme, ctx: &mut ViewContext<'_>) -> Element
     )
 }
 
+#[derive(Clone, Copy)]
+struct LevelSpec {
+    percent: u8,
+    min: u8,
+    max: u8,
+    steps: Option<u32>,
+}
+
+impl LevelSpec {
+    const fn percent(percent: u8, max: u8) -> Self {
+        Self {
+            percent,
+            min: 0,
+            max,
+            steps: None,
+        }
+    }
+
+    const fn range(percent: u8, min: u8, max: u8) -> Self {
+        Self {
+            percent,
+            min,
+            max,
+            steps: None,
+        }
+    }
+}
+
 /// A leading control plus an on-glass slider filling the rest of the panel.
 fn level_row(
     key: &str,
     lead: Element<ShellMessage>,
-    (percent, max): (u8, u8),
+    level: LevelSpec,
     msg: impl Fn(u8) -> QsMessage + 'static,
     theme: &Theme,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     let width = m::WIDTH - 2.0 * m::PAD - SIZE.control_m - m::TILE_GAP;
-    let max = f32::from(max.max(1));
+    let min = f32::from(level.min);
+    let span = f32::from(level.max.saturating_sub(level.min).max(1));
+    let ratio = (f32::from(level.percent.clamp(level.min, level.max)) - min) / span;
+    let mut spec =
+        triton_kit::Slider::new(NodeKey::named(key), ratio, width).surface(SliderSurface::OnGlass);
+    if let Some(steps) = level.steps {
+        spec = spec.stepped(steps);
+    }
     row()
         .gap(m::TILE_GAP)
         .items_center()
         .child(lead)
-        .child(slider(
-            triton_kit::Slider::new(
-                NodeKey::named(key),
-                f32::from(percent).min(max) / max,
-                width,
-            )
-            .surface(SliderSurface::OnGlass),
-            theme,
-            ctx.widgets(),
-            move |v| {
-                let percent = (v.clamp(0.0, 1.0) * max).round() as u8;
-                ShellMessage::QuickSettings(msg(percent))
-            },
-        ))
+        .child(slider(spec, theme, ctx.widgets(), move |v| {
+            let percent = (min + v.clamp(0.0, 1.0) * span).round() as u8;
+            ShellMessage::QuickSettings(msg(percent))
+        }))
+}
+
+/// An external monitor slider with its model name and tabular percentage readout.
+fn labeled_level_row(
+    key: &str,
+    label: &str,
+    lead: Element<ShellMessage>,
+    level: LevelSpec,
+    msg: impl Fn(u8) -> QsMessage + 'static,
+    theme: &Theme,
+    ctx: &mut ViewContext<'_>,
+) -> Element<ShellMessage> {
+    let quiet = theme.scheme.on_surface_variant;
+    let caption = row()
+        .w_full()
+        .p(Edges::new(0.0, 0.0, 0.0, SIZE.control_m + m::TILE_GAP))
+        .justify_between()
+        .items_center()
+        .child(text(label.to_owned(), TypeStyle::BODY_S, quiet).truncate())
+        .child(text(
+            format!("{}%", level.percent),
+            triton_engine::FontSpec::from(TypeStyle::BODY_S).tabular(),
+            quiet,
+        ));
+    col()
+        .child(caption)
+        .child(level_row(key, lead, level, msg, theme, ctx))
 }

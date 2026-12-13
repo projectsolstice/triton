@@ -225,6 +225,11 @@ impl TritonShell {
                 self.remember_prefs();
                 vec![AppCommand::RedrawAll]
             }
+            SettingsMsg::SwitcherScope(scope) => {
+                self.state.prefs.switcher_scope = scope;
+                self.remember_prefs();
+                vec![AppCommand::RedrawAll]
+            }
             SettingsMsg::BarPlace(item, section) => {
                 self.state.prefs.bar_layout.place(item, section);
                 self.remember_prefs();

@@ -646,9 +646,14 @@ impl TritonShell {
                     .take_if(|p| !p.open && p.output == output);
             }
             SurfaceRole::Switcher => {
-                self.state
+                if self
+                    .state
                     .switcher
-                    .take_if(|s| !s.open && s.output == output);
+                    .take_if(|s| !s.open && s.output == output)
+                    .is_some()
+                {
+                    self.refresh_pictures();
+                }
             }
             SurfaceRole::Background
             | SurfaceRole::Bar

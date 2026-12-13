@@ -507,6 +507,13 @@ impl TritonShell {
             PictureKey::Thumbnail(_) | PictureKey::Sample(_) => {
                 cmds.extend(self.redraw_panel(PanelKind::Wallpapers));
             }
+            PictureKey::WindowPreview(_) => {
+                if let Some(switcher) = self.state.switcher.as_ref()
+                    && let Some(id) = self.surface_id(SurfaceRole::Switcher, &switcher.output)
+                {
+                    cmds.push(AppCommand::Redraw(id));
+                }
+            }
             PictureKey::Hero(_) => {
                 if self.state.settings.is_some() {
                     cmds.push(AppCommand::Redraw(super::settings::WINDOW));
