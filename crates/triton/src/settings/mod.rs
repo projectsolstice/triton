@@ -17,7 +17,7 @@ use crate::pointer::{Change, Device};
 use crate::prefs::{Accent, SuspendAfter};
 use crate::schedule::Schedule;
 pub use crate::shell::{AppChoice, Privacy};
-use crate::state::BarMode;
+use crate::state::{BarMode, DockMode};
 use crate::surfaces::panel::quick_settings;
 pub use catalog::{Page, search};
 pub(crate) use page::appearance::hero_key;
@@ -92,6 +92,8 @@ pub enum SettingsMsg {
     /// niri's `focus-follows-mouse`.
     HoverFocus(bool),
     BarMode(BarMode),
+    DockMode(DockMode),
+    DockMagnification(bool),
     RevealDelay(Duration),
     KeyHints(bool),
     SwitcherScope(crate::surfaces::switcher::SwitcherScope),

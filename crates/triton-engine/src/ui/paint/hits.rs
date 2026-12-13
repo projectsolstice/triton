@@ -139,6 +139,7 @@ pub(super) fn record_hit<M>(
         || elem.scrollable_x
         || elem.focusable
         || elem.hoverable
+        || elem.track_pointer
         || elem.input_opaque;
     let wants_keys = elem.handlers.on_key.is_some() || elem.handlers.on_surface_key.is_some();
     if (pointer && wants_pointer) || wants_keys {
@@ -158,6 +159,7 @@ pub(super) fn record_hit<M>(
             content_width,
             focusable: elem.focusable,
             hoverable: elem.hoverable,
+            track_pointer: elem.track_pointer,
             on_click: h.on_click,
             on_secondary_click: h.on_secondary_click,
             on_middle_click: h.on_middle_click,

@@ -281,6 +281,10 @@ pub struct Element<M> {
     /// Opt this container into hover hit-testing (`InteractionState::is_hovered_within`)
     /// without giving it click/drag handlers (e.g. hover-pausing toast cards).
     pub hoverable: bool,
+    /// Request a redraw on every `PointerMove` inside this element's rect, so
+    /// continuous pointer-driven effects (such as dock magnification) can read
+    /// `InteractionState::pointer_pos` while resting at 0 fps when still.
+    pub track_pointer: bool,
     /// Hit-testing treats this element as opaque: interactive elements painted
     /// beneath it cannot be reached through it (modal card over a scrim).
     /// Pair with [`Element::id`] so a press started here cannot release onto a
@@ -323,6 +327,7 @@ impl<M> Element<M> {
             scrollbar: ScrollbarStyle::default(),
             focusable: false,
             hoverable: false,
+            track_pointer: false,
             input_opaque: false,
             input_transparent: false,
             role: None,
@@ -888,6 +893,14 @@ impl<M> Element<M> {
     pub fn input_opaque(mut self) -> Self {
         self.input_opaque = true;
         self.captures_input = true;
+        self
+    }
+
+    /// Request a redraw whenever the pointer moves inside this element's rect
+    /// (for continuous pointer-tracking effects like dock magnification).
+    pub fn track_pointer(mut self) -> Self {
+        self.track_pointer = true;
+        self.hoverable = true;
         self
     }
 

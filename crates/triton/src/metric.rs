@@ -404,3 +404,63 @@ pub mod hints {
     pub const BOTTOM: f32 = 48.0;
     pub const OFFSET: f32 = 12.0;
 }
+
+pub mod dock {
+    /// Bottom gap between the floating Glass dock pill and the screen edge.
+    pub const BOTTOM: f32 = 10.0;
+    /// Base icon size at rest (1.0× scale).
+    pub const ICON: f32 = 44.0;
+    /// Base interactive slot size at rest (matches `ICON` for exact concentricity).
+    pub const SLOT: f32 = 44.0;
+    /// Horizontal gap between adjacent app slots.
+    pub const GAP: f32 = 8.0;
+    /// Uniform inner padding of the dock Glass pill (icons sit dead-center vertically).
+    pub const PAD_X: f32 = 10.0;
+    pub const PAD_Y: f32 = 10.0;
+    /// Corner radius of individual app icon slots and fallback tiles.
+    pub const ICON_RADIUS: f32 = 12.0;
+    /// Circular corner radius of the floating Glass dock pill, derived
+    /// concentrically from `ICON_RADIUS` and `PAD_Y`.
+    pub const RADIUS: f32 = triton_design::shape::concentric(ICON_RADIUS, PAD_Y);
+    /// Minimum horizontal margin between the dock pill and screen edges when
+    /// fitting long docks onto narrow displays.
+    pub const SIDE_MARGIN: f32 = 16.0;
+    /// Maximum bell-curve hover magnification scale (macOS-style fisheye).
+    pub const MAX_SCALE: f32 = 1.55;
+    /// Influence radius of the cosine bell curve, in multiples of slot pitch
+    /// (wide enough that immediate and secondary neighbors rise visibly).
+    pub const MAG_RADIUS_SLOTS: f32 = 3.0;
+    /// Subtle upward lift at peak magnification so hovered and neighboring
+    /// icons form a sweeping arch above the Glass pill.
+    pub const MAX_LIFT: f32 = 6.0;
+    /// Height of the running indicator dot/pill, centered inside the bottom padding lane.
+    pub const DOT_H: f32 = 3.5;
+    /// Width of the running indicator dot (running, not focused).
+    pub const DOT_IDLE_W: f32 = 4.0;
+    /// Width of the focused app indicator pill.
+    pub const DOT_ACTIVE_W: f32 = 14.0;
+    /// Distance from the dock pill's bottom edge to the bottom of the indicator dot.
+    pub const DOT_INSET: f32 = 3.0;
+    /// Height of the separator between pinned and unpinned running apps.
+    pub const DIVIDER_H: f32 = 26.0;
+    /// Horizontal padding around the pinned/running separator.
+    pub const DIVIDER_PAD: f32 = 4.0;
+    /// Tooltip pill height, horizontal padding, gap above icon, and radius.
+    pub const TOOLTIP_H: f32 = 26.0;
+    pub const TOOLTIP_PAD_X: f32 = 10.0;
+    pub const TOOLTIP_GAP: f32 = 10.0;
+    pub const TOOLTIP_RADIUS: f32 = 13.0;
+    /// Context menu gap above the dock pill.
+    pub const MENU_GAP: f32 = 10.0;
+    /// Context menu width.
+    pub const MENU_WIDTH: f32 = 220.0;
+    /// Reveal edge height at the very bottom of the screen (instant reveal delay).
+    pub const REVEAL_EDGE: f32 = 2.0;
+    /// Dwell zone height at the bottom of the screen.
+    pub const REVEAL_ZONE: f32 = 8.0;
+    /// Stable logical height of the dock layer surface (room for magnified
+    /// icons, tooltip pill, context menu, and drop shadow gutter).
+    pub const EXTENT_H: u32 = 340;
+    /// Exclusive zone reserved in `DockMode::Pinned` (pill height + bottom gap).
+    pub const PINNED_EXCLUSIVE: i32 = 76;
+}

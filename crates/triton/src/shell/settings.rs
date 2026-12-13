@@ -219,6 +219,8 @@ impl TritonShell {
             SettingsMsg::ChooseWallpaper => self.open_panel(PanelKind::Wallpapers, None, now),
             SettingsMsg::ReduceMotion(on) => self.set_reduce_motion(on, now),
             SettingsMsg::BarMode(mode) => self.set_bar_mode(mode, now),
+            SettingsMsg::DockMode(mode) => self.set_dock_mode(mode, now),
+            SettingsMsg::DockMagnification(on) => self.set_dock_magnification(on),
             SettingsMsg::RevealDelay(delay) => self.set_reveal(delay),
             SettingsMsg::KeyHints(on) => {
                 self.state.prefs.key_hints = on;

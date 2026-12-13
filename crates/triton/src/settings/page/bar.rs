@@ -5,7 +5,7 @@ use crate::prefs::REVEAL_DELAYS;
 use crate::settings::SettingsMsg;
 use crate::settings::blocks::{Elements, Setting, choice, group, send, toggle};
 use crate::shell::ShellMessage;
-use crate::state::{BarMode, ShellState};
+use crate::state::{BarMode, DockMode, ShellState};
 use std::time::Duration;
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::shape::SIZE;
@@ -37,6 +37,7 @@ pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
     if state.prefs.bar_mode == BarMode::Autohide {
         page.push(group("", [reveal_delay(state)], state));
     }
+    page.push(dock_section(state, ctx));
     page.push(bar_items(state, ctx));
     page.push(readings(state, ctx));
     page.push(qs_tiles(state, ctx));
@@ -282,4 +283,41 @@ fn reveal_delay(state: &ShellState) -> Element<ShellMessage> {
         .subtitle("Delay before the bar appears")
         .below(choice("settings-delay", options, state))
         .build(state)
+}
+
+fn dock_section(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage> {
+    let modes = [
+        (DockMode::Autohide, "Auto-hide"),
+        (DockMode::Pinned, "Pinned"),
+        (DockMode::Hidden, "Hidden"),
+    ];
+    let mode_options = modes.map(|(mode, label)| {
+        (
+            label.to_owned(),
+            state.prefs.dock_mode == mode,
+            SettingsMsg::DockMode(mode),
+        )
+    });
+    let mode_row = Setting::new("Dock mode")
+        .subtitle("Auto-hide shows on empty workspaces or when hovering the bottom edge")
+        .below(choice("settings-dock-mode", mode_options, state))
+        .build(state);
+
+    let mut rows = vec![mode_row];
+    if state.prefs.dock_mode != DockMode::Hidden {
+        let on = state.prefs.dock_magnification;
+        rows.push(
+            Setting::new("Hover magnification")
+                .subtitle("Enlarge icons under the pointer in a smooth bell curve")
+                .control(toggle(
+                    "settings-dock-magnification",
+                    on,
+                    send(SettingsMsg::DockMagnification(!on)),
+                    state,
+                    ctx,
+                ))
+                .build(state),
+        );
+    }
+    group("Dock", rows, state)
 }

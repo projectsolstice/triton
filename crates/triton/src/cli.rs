@@ -154,6 +154,7 @@ where
 pub(crate) fn surface_role(raw: &str) -> Result<SurfaceRole, String> {
     Ok(match raw {
         "bar" => SurfaceRole::Bar,
+        "dock" => SurfaceRole::Dock,
         "osd" => SurfaceRole::Osd,
         "toasts" => SurfaceRole::Toasts,
         "screenshot" => SurfaceRole::Screenshot,

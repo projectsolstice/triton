@@ -20,6 +20,7 @@ use triton_services::apps::{self, App};
 use triton_services::defaults::{Autostart, Kind};
 
 use crate::displays::{self, Display};
+use crate::dock_pins::DockPins;
 use crate::ipc::{IpcCommand, IpcResponse, PanelCommand};
 use crate::keyboard;
 use crate::media::Media;
@@ -73,6 +74,16 @@ pub enum BarMode {
     Hidden,
 }
 
+/// Dock presentation mode (matching [`BarMode`]: Autohide, Pinned, Hidden).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum DockMode {
+    #[default]
+    Autohide,
+    Pinned,
+    Hidden,
+}
+
 /// Declarative surface roles reconciled per connected output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SurfaceRole {
@@ -80,6 +91,8 @@ pub enum SurfaceRole {
     Background,
     /// Per-output top bar surface (`Layer::Top`).
     Bar,
+    /// Per-output bottom dock surface (`Layer::Top`).
+    Dock,
     /// Single focused-output OSD overlay (`Layer::Overlay`).
     Osd,
     /// Notification toasts (`Layer::Overlay`).
@@ -122,6 +135,7 @@ impl SurfaceRole {
         match self {
             Self::Background => "triton-wallpaper",
             Self::Bar => "triton-bar",
+            Self::Dock => "triton-dock",
             Self::Osd => "triton-osd",
             Self::Toasts => "triton-toasts",
             Self::Screenshot => "triton-screenshot",
@@ -144,6 +158,7 @@ impl SurfaceRole {
         match self {
             Self::Background => "background",
             Self::Bar => "bar",
+            Self::Dock => "dock",
             Self::Osd => "osd",
             Self::Toasts => "toasts",
             Self::Screenshot => "screenshot",
@@ -474,6 +489,8 @@ pub struct ShellState {
     pub a11y: crate::accessibility::A11y,
     /// Who has notified, and what they may do.
     pub notice_apps: NoticeApps,
+    /// Applications pinned to the Dock, in order.
+    pub dock_pins: DockPins,
     /// niri's layout and global corner radius.
     pub window_layout: layout::Layout,
     /// Triton's window rules and any external window rules.
@@ -583,6 +600,7 @@ impl ShellState {
             middle_paste: true,
             a11y: crate::accessibility::A11y::default(),
             notice_apps: NoticeApps::default(),
+            dock_pins: DockPins::default(),
             window_layout: layout::Layout::default(),
             window_rules: window_rules::WindowRulesConfig::default(),
             settings: None,
@@ -659,6 +677,12 @@ impl ShellState {
             ],
             focused_window,
             apps: Arc::new(apps::fake()),
+            dock_pins: DockPins::from_list([
+                "firefox",
+                "com.mitchellh.ghostty",
+                "org.gnome.Nautilus",
+                "org.gnome.Geary",
+            ]),
             terminal: Some(vec!["ghostty".to_owned(), "-e".to_owned()]),
             system: triton_services::fake::state(),
             ..Self::empty(BackendMode::Fake)

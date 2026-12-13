@@ -14,7 +14,7 @@ use triton_design::color::{Color, Variant};
 
 use crate::schedule::Schedule;
 use crate::settings::Page;
-use crate::state::{BarMode, BarStats};
+use crate::state::{BarMode, BarStats, DockMode};
 use crate::util::fs_util;
 
 /// Where the theme's colours come from.
@@ -96,6 +96,9 @@ pub struct Prefs {
     pub accent: Accent,
     pub reduce_motion: bool,
     pub bar_mode: BarMode,
+    pub dock_mode: DockMode,
+    /// Bell-curve hover magnification on the Dock.
+    pub dock_magnification: bool,
     pub reveal_delay: Duration,
     /// The strip that says what a keyboard surface's keys do.
     pub key_hints: bool,
@@ -182,6 +185,8 @@ impl Default for Prefs {
             accent: Accent::Wallpaper,
             reduce_motion: false,
             bar_mode: BarMode::default(),
+            dock_mode: DockMode::default(),
+            dock_magnification: true,
             reveal_delay: Duration::from_millis(REVEAL_DELAYS[1]),
             key_hints: true,
             switcher_scope: crate::surfaces::switcher::SwitcherScope::default(),
@@ -330,6 +335,8 @@ mod tests {
             variant: Variant::Light,
             accent: Accent::Seed(0xC0552A),
             reduce_motion: true,
+            dock_mode: DockMode::Pinned,
+            dock_magnification: false,
             key_hints: false,
             switcher_scope: crate::surfaces::switcher::SwitcherScope::Workspace,
             bar_stats: BarStats {

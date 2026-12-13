@@ -38,6 +38,7 @@ pub struct HitEntry<M> {
     pub content_width: f32,
     pub focusable: bool,
     pub hoverable: bool,
+    pub track_pointer: bool,
     pub on_click: Option<ClickHandler<M>>,
     pub on_secondary_click: Option<ClickHandler<M>>,
     pub on_middle_click: Option<ClickHandler<M>>,
@@ -404,6 +405,14 @@ impl<M> BuiltFrame<M> {
                 let new_scroll_hover = self.top_scrollable_at(x, y).and_then(|e| e.key);
                 if new_scroll_hover != interaction.scroll_hovered {
                     interaction.scroll_hovered = new_scroll_hover;
+                    dirty = true;
+                }
+                if !dirty
+                    && self
+                        .hits
+                        .iter()
+                        .any(|e| e.track_pointer && e.contains(x, y))
+                {
                     dirty = true;
                 }
             }

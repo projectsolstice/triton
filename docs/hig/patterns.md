@@ -66,6 +66,8 @@ Track real missing building blocks here so agents recognize them instead of inve
 - **`triton-kit`: `dropdown` / `select`** — trigger button + anchored `menu` popover for 6+ categorical choices.
 - **`triton-kit`: `checkbox`** — multi-select / deferred-save boolean control.
 - **`triton-kit`: `tooltip`** — delayed first hover, instant subsequent hovers (`0ms` swap across adjacent controls).
+- **`triton-kit`: `app_icon_button`** — image-backed app launcher button with middle-click, secondary-click, drag-to-reorder, and magnification support (currently composed in `surfaces/dock`).
 - **`triton-kit`: `disclosure_row`** — standardized expandable list row with animated chevron and aligned detail rail.
-- **`triton-engine`: anchored overlay placement** — automatic viewport-clamped positioning relative to a trigger key so popovers/menus don’t hand-roll coordinates.
+- **`triton-engine`: anchored overlay placement** — automatic viewport-clamped positioning relative to a trigger key so popovers/menus don’t hand-roll coordinates (use `Rect::popover` + `measure_tree` until keyed anchoring lands).
+- **`triton-engine`: `Element::track_pointer()`** — opt-in continuous pointer tracking for smooth pointer-driven effects (such as Dock bell-curve magnification) that still rest at 0fps when the pointer is stationary or absent.
 - **`triton-engine`: scroll-edge fade** — soft top/bottom gradient mask when scrollable content passes beneath floating chrome.

@@ -30,6 +30,8 @@ impl TritonShell {
     pub(super) fn after(&mut self, mut cmds: Commands, now: Instant) -> Commands {
         cmds.extend(self.say_failures(now));
         cmds.extend(self.sync_bar_clearance(now));
+        cmds.extend(self.reconcile_dock_menu(now));
+        cmds.extend(self.sync_dock_clearance(now));
         self.sync_bar_titles(now);
         if self.theme_sync_dirty {
             self.theme_sync_dirty = false;
@@ -276,6 +278,7 @@ impl TritonShell {
             (!enabled).to_string(),
         );
         self.bar.set_reduce_motion(enabled, now);
+        self.dock.set_reduce_motion(enabled, now);
         self.state.inbox.set_reduce_motion(enabled, now);
         vec![AppCommand::SetReduceMotion(enabled), AppCommand::RedrawAll]
     }
@@ -437,8 +440,14 @@ impl TritonShell {
 
         let active_keys: HashSet<OutputKey> = self.registry.key_to_name.keys().copied().collect();
         self.wallpapers.retain_outputs(|k| active_keys.contains(k));
-        self.bar
-            .sync_outputs(&active_keys, self.state.prefs.reduce_motion, now)
+        let mut cmds = self
+            .bar
+            .sync_outputs(&active_keys, self.state.prefs.reduce_motion, now);
+        cmds.extend(
+            self.dock
+                .sync_outputs(&active_keys, self.state.prefs.reduce_motion, now),
+        );
+        cmds
     }
     pub(super) fn redraw_bars(&self) -> Commands {
         if self.state.prefs.bar_mode == BarMode::Hidden {
@@ -553,6 +562,7 @@ impl TritonShell {
             }
             PictureKey::Icon(_) => {
                 cmds.extend(self.redraw_bars());
+                cmds.extend(self.redraw_docks());
                 cmds.extend(self.redraw_panel(PanelKind::Launcher));
                 cmds.extend(self.redraw_panel(PanelKind::Tray));
                 cmds.extend(self.redraw_panel(PanelKind::Notifications));

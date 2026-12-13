@@ -373,6 +373,11 @@ const ENTRIES: &[Entry] = &[
         Page::Accessibility,
     ),
     entry("Bar", "autohide pinned hidden top panel", Page::Bar),
+    entry(
+        "Dock",
+        "dock apps pin pinned autohide bottom magnification hover zoom",
+        Page::Bar,
+    ),
     entry("Reveal delay", "bar edge hover", Page::Bar),
     entry(
         "System readings",

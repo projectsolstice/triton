@@ -49,6 +49,8 @@ pub enum TimerTag {
     ThemeSync,
     /// One of the Bar's own timers, for `output`.
     Bar(crate::surfaces::bar::BarTimer, OutputKey),
+    /// One of the Dock's own timers, for `output`.
+    Dock(crate::surfaces::dock::DockTimer, OutputKey),
 }
 
 /// The one timer of the lock screen and the greeter: the clock's next minute.

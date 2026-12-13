@@ -164,9 +164,10 @@ impl Default for HeadlessArgs {
 }
 
 /// Everything `--all` renders.
-const EVERY_SURFACE: [SurfaceRole; 24] = [
+const EVERY_SURFACE: [SurfaceRole; 25] = [
     SurfaceRole::Background,
     SurfaceRole::Bar,
+    SurfaceRole::Dock,
     SurfaceRole::Osd,
     SurfaceRole::Panel(PanelKind::QuickSettings),
     SurfaceRole::Panel(PanelKind::Launcher),
@@ -279,6 +280,12 @@ pub fn run(args: &HeadlessArgs) -> Result<HeadlessReport, HeadlessError> {
             && let Some((id, _)) = find_surface(&app, SurfaceRole::Bar)
         {
             cmds.extend(session.pointer_enter(&mut app, id, (10.0, 1.0)));
+        }
+        if surfaces.contains(&SurfaceRole::Dock)
+            && let Some((id, _)) = find_surface(&app, SurfaceRole::Dock)
+        {
+            let h = crate::metric::dock::EXTENT_H as f32;
+            cmds.extend(session.pointer_enter(&mut app, id, (960.0, h - 1.0)));
         }
         pump_commands(&mut app, &mut session, cmds, settle_until);
         if args.data != Dataset::Demo && app.state().system.processes.is_some() {

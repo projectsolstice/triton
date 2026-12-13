@@ -7,6 +7,7 @@ mod cli;
 mod clipboard;
 mod design_audit;
 mod displays;
+mod dock;
 mod greeter;
 mod headless;
 mod hotplug;

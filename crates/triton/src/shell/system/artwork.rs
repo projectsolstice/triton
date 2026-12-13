@@ -117,6 +117,10 @@ impl TritonShell {
         {
             wanted.extend(view.pictures(&self.state));
         }
+        if self.state.prefs.dock_mode != crate::state::DockMode::Hidden {
+            let (entries, _) = crate::surfaces::dock::model::build_entries(&self.state);
+            wanted.extend(entries.into_iter().filter_map(|e| e.icon));
+        }
         wanted
     }
 
