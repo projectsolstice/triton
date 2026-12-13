@@ -143,10 +143,31 @@ pub(super) fn account_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
         ));
     }
 
-    col().w_full().gap(16.0).child(profile_head).child(section(
-        "Details",
-        SectionStyle::Group,
-        form,
+    let host_field = text_input(
         &app.theme,
-    ))
+        ctx.interaction,
+        &app.account.hostname,
+        TextInput {
+            key: NodeKey::named("oobe-hostname"),
+            placeholder: "mercury".to_owned(),
+            lead_icon: Some(Icon::LaptopMac),
+            on_event: Some(Box::new(|ev| {
+                KeyPress::from_event(ev)
+                    .map(|press| OobeMsg::Account(AccountMsg::HostnameKey(press)))
+            })),
+            ..TextInput::default()
+        },
+    );
+
+    col()
+        .w_full()
+        .gap(16.0)
+        .child(profile_head)
+        .child(section("Account", SectionStyle::Group, form, &app.theme))
+        .child(section(
+            "Device name",
+            SectionStyle::Group,
+            host_field,
+            &app.theme,
+        ))
 }

@@ -1,21 +1,28 @@
 //! Deterministic setup data for standalone previews.
 use crate::mercury::{DiskInfo, InstallEvent, PartitionInfo, SystemCapabilities};
 pub fn mock_disks() -> Vec<DiskInfo> {
-    let disk =
-        |name: &str, model: &str, serial: &str, size_bytes, transport: &str, partitions| DiskInfo {
-            path: format!("/dev/{name}"),
-            name: name.into(),
-            model: model.into(),
-            serial: serial.into(),
-            size_bytes,
-            removable: false,
-            transport: transport.into(),
-            rotational: false,
-            partitions,
-        };
+    let disk = |name: &str,
+                diskseq: u64,
+                model: &str,
+                serial: &str,
+                size_bytes,
+                transport: &str,
+                partitions| DiskInfo {
+        path: format!("/dev/{name}"),
+        name: name.into(),
+        diskseq: Some(diskseq),
+        model: model.into(),
+        serial: serial.into(),
+        size_bytes,
+        removable: false,
+        transport: transport.into(),
+        rotational: false,
+        partitions,
+    };
     vec![
         disk(
             "nvme0n1",
+            1,
             "Samsung SSD 990 PRO 1TB",
             "S7K0NX0W1",
             1_000_204_886_016,
@@ -37,6 +44,7 @@ pub fn mock_disks() -> Vec<DiskInfo> {
         ),
         disk(
             "nvme1n1",
+            2,
             "WD PC SN740 512GB",
             "WD512SN740",
             512_110_190_592,
@@ -45,6 +53,7 @@ pub fn mock_disks() -> Vec<DiskInfo> {
         ),
         disk(
             "sda",
+            3,
             "Crucial MX500 2TB",
             "CT2MX500",
             2_000_398_934_016,
@@ -63,36 +72,72 @@ pub fn mock_capabilities() -> SystemCapabilities {
     }
 }
 
+pub const MOCK_RECOVERY_KEY: &str = "A7K4-9M2P-Q3X8-V5N6-R9B2-C4W7-H6T3-F8D5";
+
 pub fn mock_install_stages() -> Vec<InstallEvent> {
     [
         (
             "validate",
             5,
             "Checking the target disk and installation tools",
+            None,
         ),
-        ("partition", 15, "Partitioning /dev/nvme1n1"),
-        ("encrypt", 25, "Setting up LUKS2 encryption"),
-        ("format", 35, "Formatting the EFI and root filesystems"),
-        ("mount", 45, "Mounting the target filesystems"),
-        ("install", 50, "Installing the Mercury image"),
-        ("configure", 88, "Applying settings to the installed system"),
+        ("partition", 15, "Partitioning /dev/nvme1n1", None),
+        ("encrypt", 25, "Setting up LUKS2 encryption", None),
+        (
+            "format",
+            35,
+            "Formatting the EFI and root filesystems",
+            None,
+        ),
+        ("mount", 45, "Mounting the target filesystems", None),
+        ("install", 50, "Installing the Mercury image", None),
+        (
+            "install",
+            62,
+            "Writing the system · 640 MiB on disk",
+            Some(640 * 1024 * 1024),
+        ),
+        (
+            "install",
+            74,
+            "Writing the system · 1,280 MiB on disk",
+            Some(1280 * 1024 * 1024),
+        ),
+        (
+            "install",
+            83,
+            "Writing the system · 1,920 MiB on disk",
+            Some(1920 * 1024 * 1024),
+        ),
+        (
+            "configure",
+            88,
+            "Applying settings to the installed system",
+            None,
+        ),
         (
             "finalize",
             95,
             "Syncing and unmounting the installed system",
+            None,
         ),
-        ("finalize", 100, "Installation complete"),
+        ("finalize", 100, "Installation complete", None),
     ]
     .into_iter()
-    .map(|(stage, percent, message)| InstallEvent::Stage {
-        stage: stage.into(),
-        percent,
-        message: message.into(),
-    })
+    .map(
+        |(stage, percent, message, written_bytes)| InstallEvent::Stage {
+            stage: stage.into(),
+            percent,
+            message: message.into(),
+            written_bytes,
+        },
+    )
     .chain([InstallEvent::Complete {
         disk: "/dev/nvme1n1".into(),
         encrypted: true,
         wifi_profiles_copied: 1,
+        recovery_key: Some(MOCK_RECOVERY_KEY.into()),
     }])
     .collect()
 }
@@ -157,6 +202,7 @@ mod tests {
                 disk: mock_disks()[1].path.clone(),
                 encrypted: true,
                 wifi_profiles_copied: 1,
+                recovery_key: Some(MOCK_RECOVERY_KEY.into()),
             }
         );
     }

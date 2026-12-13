@@ -32,7 +32,7 @@ use crate::keyboard::{Layout, Rules};
 use crate::keys::KeyPress;
 use crate::locale::Locales;
 use crate::schedule;
-use crate::session::setup;
+use crate::session::{PowerAction, setup};
 use crate::settings::FINGERS;
 use crate::theme::backdrop::Backdrop;
 
@@ -102,12 +102,12 @@ pub enum AccountField {
     Username,
     Password,
     Confirm,
+    Hostname,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OobeMsg {
     Key(KeyPress),
-    JumpTo(OobeStep),
     Welcome(WelcomeMsg),
     Wifi(WifiMsg),
     Timezone(TimezoneMsg),
@@ -115,6 +115,10 @@ pub enum OobeMsg {
     Fingerprint(FingerprintMsg),
     Security(SecurityMsg),
 
+    PowerMenu,
+    CloseMenus,
+    Restart,
+    ShutDown,
     Back,
     Skip,
     Next,
@@ -153,6 +157,7 @@ pub enum OobeTask {
     },
     SetNtp(bool),
     SetTimezone(String),
+    SetHostname(String),
     CreateHome(CreateHomeRequest),
     StartFingerprint {
         username: String,
@@ -190,6 +195,7 @@ pub struct OobeApp {
     security: SecurityState,
     finish: FinishState,
     // Shared UI
+    pub(super) power_open: bool,
     pub(super) error: Option<String>,
     outputs: super::OutputList,
     pub(super) theme: Theme,
@@ -242,11 +248,21 @@ impl OobeApp {
                 .cloned()
                 .unwrap_or_else(|| "America/New_York".to_owned())
         };
-        let (caps, has_fingerprint, network) = if mock {
-            (mock_capabilities(), true, mock_network())
+        let (caps, has_fingerprint, network, handoff) = if mock {
+            (mock_capabilities(), true, mock_network(), None)
         } else {
-            (SystemCapabilities::default(), false, Network::default())
+            (
+                SystemCapabilities::default(),
+                false,
+                Network::default(),
+                mercury::read_handoff(),
+            )
         };
+        let initial_hostname = handoff
+            .as_ref()
+            .and_then(|h| h.hostname.clone())
+            .filter(|h| !h.trim().is_empty())
+            .unwrap_or_else(|| "mercury".to_owned());
         Self {
             mock,
             os_name: setup::os_name(mock),
@@ -280,6 +296,7 @@ impl OobeApp {
                 username_edited: false,
                 password: TextInputState::new(""),
                 confirm: TextInputState::new(""),
+                hostname: TextInputState::new(initial_hostname),
                 revealed: false,
                 account_focus: AccountField::RealName,
                 creating_account: false,
@@ -308,6 +325,7 @@ impl OobeApp {
                 handing_off: false,
                 finish_result: None,
             },
+            power_open: false,
             error: None,
             outputs: super::OutputList::default(),
             theme,
@@ -484,15 +502,15 @@ impl OobeApp {
             || (self.caps.is_uefi && !self.caps.secure_boot_enabled)
     }
 
-    /// Ordered active steps for the left rail (Wi-Fi stays visible so it shows
-    /// checked when already online).
+    /// Ordered active steps for the top progress indicator (auto-omits Wi-Fi
+    /// when already online, plus conditional Fingerprint and Security steps).
     pub fn active_steps(&self) -> Vec<OobeStep> {
-        let mut steps = vec![
-            OobeStep::Welcome,
-            OobeStep::Wifi,
-            OobeStep::Timezone,
-            OobeStep::Account,
-        ];
+        let mut steps = vec![OobeStep::Welcome];
+        if !self.is_online() || self.step == OobeStep::Wifi {
+            steps.push(OobeStep::Wifi);
+        }
+        steps.push(OobeStep::Timezone);
+        steps.push(OobeStep::Account);
         if self.has_fingerprint {
             steps.push(OobeStep::Fingerprint);
         }
@@ -527,6 +545,9 @@ impl OobeApp {
         }
         if self.account.password.value != self.account.confirm.value {
             return Some("Passwords do not match.");
+        }
+        if !is_valid_hostname(self.account.hostname.value.trim()) {
+            return Some("Device name must use letters, numbers, and hyphens only.");
         }
         None
     }
@@ -565,6 +586,7 @@ impl OobeApp {
                 AccountField::Username => NodeKey::named("oobe-username"),
                 AccountField::Password => NodeKey::named("oobe-password"),
                 AccountField::Confirm => NodeKey::named("oobe-confirm"),
+                AccountField::Hostname => NodeKey::named("oobe-hostname"),
             }),
             OobeStep::Security if self.security.enroll_tpm2 => {
                 Some(NodeKey::named("oobe-luks-pass"))
@@ -723,6 +745,10 @@ impl OobeApp {
                 };
                 let secret = Secret::new(self.account.password.value.clone());
                 self.account.pending_password = Some(secret.clone());
+                let host = self.account.hostname.value.trim();
+                if !host.is_empty() && is_valid_hostname(host) {
+                    (self.dispatch)(OobeTask::SetHostname(host.to_owned()));
+                }
                 let req = CreateHomeRequest::new(user, real, secret);
                 (self.dispatch)(OobeTask::CreateHome(req));
             }
@@ -871,15 +897,24 @@ impl ShellApp for OobeApp {
                     }
                 }
             }
-            OobeMsg::JumpTo(target) => {
-                if !self.account.creating_account
-                    && !self.finish.finishing
-                    && !self.finish.handing_off
-                    && self.finish.finish_result.is_none()
-                    && target != self.step
-                {
-                    self.enter_step(target);
-                    refocus = true;
+            OobeMsg::PowerMenu => {
+                self.power_open = !self.power_open;
+            }
+            OobeMsg::CloseMenus => {
+                self.power_open = false;
+            }
+            OobeMsg::Restart => {
+                self.power_open = false;
+                PowerAction::Restart.run(self.mock);
+                if self.mock {
+                    return vec![AppCommand::Quit];
+                }
+            }
+            OobeMsg::ShutDown => {
+                self.power_open = false;
+                PowerAction::ShutDown.run(self.mock);
+                if self.mock {
+                    return vec![AppCommand::Quit];
                 }
             }
             OobeMsg::Welcome(msg) => refocus = self.update_welcome(msg),
@@ -970,6 +1005,16 @@ pub fn is_valid_username(name: &str) -> bool {
     };
     (first.is_ascii_lowercase() || first == b'_')
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+pub fn is_valid_hostname(name: &str) -> bool {
+    if name.is_empty() {
+        return true;
+    }
+    name.len() <= 63
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// Launch the fullscreen first-boot app.

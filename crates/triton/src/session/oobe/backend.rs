@@ -107,6 +107,9 @@ pub(super) fn spawn_real_backend(
                         svc.send(Command::SetTimezone(zone));
                     }
                 }
+                OobeTask::SetHostname(hostname) => {
+                    let _ = mercury::set_hostname_blocking(&hostname);
+                }
                 OobeTask::CreateHome(req) => {
                     let user = req.user_name.clone();
                     let outcome = homed::create_home_blocking(&req)
@@ -187,6 +190,7 @@ pub(super) fn spawn_mock_backend(tx: EventSender<OobeEvent>) -> TaskDispatch {
         | OobeTask::ScanWifi
         | OobeTask::SetNtp(_)
         | OobeTask::SetTimezone(_)
+        | OobeTask::SetHostname(_)
         | OobeTask::StartFingerprint { .. }
         | OobeTask::StopFingerprint
         | OobeTask::HandoffSession { .. } => {}

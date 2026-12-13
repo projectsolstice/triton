@@ -101,16 +101,18 @@ pub(super) fn welcome_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
         },
     );
 
-    col()
-        .w_full()
-        .gap(20.0)
-        .child(section(
-            "Language & keyboard",
-            SectionStyle::Group,
-            list_group(ListFill::Container, &app.theme, [lang_row, kb_row]),
-            &app.theme,
-        ))
-        .child(section(
+    let mut body = col().w_full().gap(16.0).child(section(
+        "Language & keyboard",
+        SectionStyle::Group,
+        list_group(ListFill::Container, &app.theme, [lang_row, kb_row]),
+        &app.theme,
+    ));
+
+    if kb_open
+        || app.welcome.selected_layout.code != "us"
+        || !app.welcome.keyboard_test.value.is_empty()
+    {
+        body = body.child(section(
             "Test keyboard",
             SectionStyle::Group,
             text_input(
@@ -129,5 +131,8 @@ pub(super) fn welcome_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
                 },
             ),
             &app.theme,
-        ))
+        ));
+    }
+
+    body
 }

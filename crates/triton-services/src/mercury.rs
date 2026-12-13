@@ -11,6 +11,28 @@ use crate::Secret;
 
 const INSTALL: &str = "/usr/libexec/mercury/mercury-install";
 const OOBE_FINISH: &str = "/usr/libexec/mercury/mercury-oobe-finish";
+pub const HANDOFF_PATH: &str = "/etc/mercury/install-handoff.json";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct InstallHandoff {
+    #[serde(default)]
+    pub installed_from_live: bool,
+    #[serde(default)]
+    pub encrypted: bool,
+    #[serde(default)]
+    pub wifi_profiles_copied: usize,
+    #[serde(default)]
+    pub hostname: Option<String>,
+}
+
+pub fn read_handoff() -> Option<InstallHandoff> {
+    read_handoff_from(Path::new(HANDOFF_PATH))
+}
+
+pub fn read_handoff_from(path: &Path) -> Option<InstallHandoff> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PartitionInfo {
@@ -24,6 +46,8 @@ pub struct PartitionInfo {
 pub struct DiskInfo {
     pub path: String,
     pub name: String,
+    #[serde(default)]
+    pub diskseq: Option<u64>,
     pub model: String,
     pub serial: String,
     pub size_bytes: u64,
@@ -36,8 +60,10 @@ pub struct DiskInfo {
 #[derive(Debug, Clone)]
 pub struct InstallRequest {
     pub disk: String,
+    pub expect_diskseq: Option<u64>,
     pub hostname: Option<String>,
     pub encrypt: bool,
+    pub recovery_key: bool,
     pub passphrase: Option<Secret>,
 }
 
@@ -48,11 +74,19 @@ pub enum InstallEvent {
         stage: String,
         percent: u8,
         message: String,
+        #[serde(default)]
+        written_bytes: Option<u64>,
+    },
+    #[serde(skip_deserializing)]
+    Log {
+        line: String,
     },
     Complete {
         disk: String,
         encrypted: bool,
         wifi_profiles_copied: usize,
+        #[serde(default)]
+        recovery_key: Option<String>,
     },
     Error {
         stage: String,
@@ -206,11 +240,17 @@ pub async fn run_install(
     cmd.args(["run", "--json", "--disk", &req.disk])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(seq) = req.expect_diskseq {
+        cmd.arg("--expect-diskseq").arg(seq.to_string());
+    }
     if let Some(hostname) = &req.hostname {
         cmd.arg("--hostname").arg(hostname);
     }
     let passphrase = if req.encrypt {
         cmd.arg("--encrypt");
+        if req.recovery_key {
+            cmd.arg("--recovery-key");
+        }
         Some(
             req.passphrase
                 .as_ref()
@@ -228,53 +268,63 @@ pub async fn run_install(
         .stdout
         .take()
         .ok_or("Mercury installer output unavailable")?;
-    let stderr_task = child.stderr.take().map(|mut stderr| {
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt as _;
-            let mut buf = Vec::new();
-            let _ = stderr.read_to_end(&mut buf).await;
-            String::from_utf8_lossy(&buf).trim().to_owned()
-        })
-    });
-    let mut lines = BufReader::new(stdout).lines();
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Mercury installer log stream unavailable")?;
+    let mut out_lines = BufReader::new(stdout).lines();
+    let mut err_lines = BufReader::new(stderr).lines();
     let input_error = write_passphrase(&mut child, passphrase).await.err();
     let mut helper_error = None;
     let mut protocol_error = None;
     let mut complete = false;
-    loop {
-        let line = match lines.next_line().await {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
-            Err(err) => {
-                protocol_error = Some(format!("could not read Mercury installer output: {err}"));
-                drop(lines);
-                break;
-            }
-        };
-        match parse_install_event(&line) {
-            Ok(event) => {
-                match &event {
-                    InstallEvent::Complete { .. } => complete = true,
-                    InstallEvent::Error { stage, message } => {
-                        helper_error = Some(format!("{stage}: {message}"));
+    let mut stderr_tail: Vec<String> = Vec::new();
+    let mut out_done = false;
+    let mut err_done = false;
+    while !out_done || !err_done {
+        tokio::select! {
+            line = out_lines.next_line(), if !out_done => match line {
+                Ok(Some(line)) => match parse_install_event(&line) {
+                    Ok(event) => {
+                        match &event {
+                            InstallEvent::Complete { .. } => complete = true,
+                            InstallEvent::Error { stage, message } => {
+                                helper_error = Some(format!("{stage}: {message}"));
+                            }
+                            InstallEvent::Stage { .. } | InstallEvent::Log { .. } => {}
+                        }
+                        on_event(event);
                     }
-                    InstallEvent::Stage { .. } => {}
+                    Err(err) => {
+                        protocol_error.get_or_insert(err);
+                    }
+                },
+                Ok(None) => out_done = true,
+                Err(err) => {
+                    protocol_error = Some(format!("could not read Mercury installer output: {err}"));
+                    out_done = true;
                 }
-                on_event(event);
-            }
-            Err(err) => {
-                protocol_error.get_or_insert(err);
-            }
+            },
+            line = err_lines.next_line(), if !err_done => match line {
+                Ok(Some(line)) => {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        if stderr_tail.len() >= 12 {
+                            stderr_tail.remove(0);
+                        }
+                        stderr_tail.push(trimmed.to_owned());
+                        on_event(InstallEvent::Log { line: trimmed.to_owned() });
+                    }
+                }
+                Ok(None) | Err(_) => err_done = true,
+            },
         }
     }
     let status = child
         .wait()
         .await
         .map_err(|err| format!("could not wait for Mercury installer: {err}"))?;
-    let stderr = match stderr_task {
-        Some(task) => task.await.unwrap_or_default(),
-        None => String::new(),
-    };
+    let stderr = stderr_tail.join("\n");
     if let Some(err) = helper_error.or(input_error).or(protocol_error) {
         Err(err)
     } else if !status.success() {
@@ -386,6 +436,27 @@ pub fn probe_capabilities_blocking() -> SystemCapabilities {
     crate::runtime::block_on(probe_capabilities()).unwrap_or_default()
 }
 
+/// Set the static hostname via `hostnamectl` (allowed for `greeter` during OOBE).
+pub async fn set_hostname(hostname: &str) -> Result<(), String> {
+    let output = Command::new("hostnamectl")
+        .args(["set-hostname", hostname])
+        .env("LC_ALL", "C")
+        .output()
+        .await
+        .map_err(|err| format!("could not run hostnamectl: {err}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(failed("hostname update", &output))
+    }
+}
+
+/// Run [`set_hostname`] on the shared setup runtime.
+pub fn set_hostname_blocking(hostname: &str) -> Result<(), String> {
+    crate::runtime::block_on(set_hostname(hostname))
+        .map_err(|err| format!("failed to start async runtime: {err}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,7 +498,8 @@ mod tests {
             Ok(InstallEvent::Stage {
                 stage: "install".into(),
                 percent: 50,
-                message: "Installing".into()
+                message: "Installing".into(),
+                written_bytes: None,
             }),
         );
         assert_eq!(
@@ -439,7 +511,22 @@ mod tests {
             Ok(InstallEvent::Complete {
                 disk: "/dev/vda".into(),
                 encrypted: false,
-                wifi_profiles_copied: 2
+                wifi_profiles_copied: 2,
+                recovery_key: None,
+            }),
+        );
+        assert_eq!(
+            parse_install_event(
+                r#"{"event":"complete","percent":100,"disk":"/dev/vda","encrypted":true,
+                "esp_part":"/dev/vda1","root_part":"/dev/vda2","luks_uuid":"u","root_uuid":"test",
+                "target_imgref":"registry.example/mercury:latest","wifi_profiles_copied":1,
+                "recovery_key":"AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-2222-3333"}"#
+            ),
+            Ok(InstallEvent::Complete {
+                disk: "/dev/vda".into(),
+                encrypted: true,
+                wifi_profiles_copied: 1,
+                recovery_key: Some("AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-2222-3333".into()),
             }),
         );
         assert_eq!(

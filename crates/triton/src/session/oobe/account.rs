@@ -6,6 +6,7 @@ pub enum AccountMsg {
     UsernameKey(KeyPress),
     PasswordKey(KeyPress),
     ConfirmKey(KeyPress),
+    HostnameKey(KeyPress),
     ToggleReveal,
 }
 
@@ -15,6 +16,7 @@ pub(super) struct AccountState {
     pub(super) username_edited: bool,
     pub(super) password: TextInputState,
     pub(super) confirm: TextInputState,
+    pub(super) hostname: TextInputState,
     pub(super) revealed: bool,
     pub(super) account_focus: AccountField,
     pub(super) creating_account: bool,
@@ -61,7 +63,7 @@ impl OobeApp {
             }
             AccountMsg::ConfirmKey(press) => {
                 if press.key == Key::Tab {
-                    self.account.account_focus = AccountField::RealName;
+                    self.account.account_focus = AccountField::Hostname;
                     refocus = true;
                 } else if press.key == Key::Enter {
                     if self.can_advance() {
@@ -70,6 +72,20 @@ impl OobeApp {
                     }
                 } else {
                     self.account.confirm.apply_key(&press.to_event());
+                    self.error = None;
+                }
+            }
+            AccountMsg::HostnameKey(press) => {
+                if press.key == Key::Tab {
+                    self.account.account_focus = AccountField::RealName;
+                    refocus = true;
+                } else if press.key == Key::Enter {
+                    if self.can_advance() {
+                        self.advance();
+                        refocus = true;
+                    }
+                } else {
+                    self.account.hostname.apply_key(&press.to_event());
                     self.error = None;
                 }
             }

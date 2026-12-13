@@ -19,8 +19,8 @@ pub(super) fn security_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
             [
                 icon(Icon::Key, IconStyle::Outlined, SIZE.icon_m, s.primary),
                 list_row_text(
-                    "TPM2 automatic unlock",
-                    Some("Bind LUKS2 unlock to your TPM2 chip (PCR 7) at startup."),
+                    "Automatic unlock (TPM2)",
+                    Some("Unlock this drive automatically at startup."),
                     false,
                     &app.theme,
                 ),
@@ -52,8 +52,8 @@ pub(super) fn security_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
             [
                 icon(Icon::Lock, IconStyle::Outlined, SIZE.icon_m, s.primary),
                 list_row_text(
-                    "Set up Secure Boot",
-                    Some("Confirm the Mercury key in MokManager on restart."),
+                    "Secure Boot",
+                    Some("Enrolls Mercury's key on next restart."),
                     false,
                     &app.theme,
                 ),
