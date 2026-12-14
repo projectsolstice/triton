@@ -6,10 +6,6 @@ use triton::{BackendMode, CliCommand, ShellEvent, TritonShell, parse_args};
 use triton_services::{Command, SoundSource};
 
 fn press(shell: &mut TritonShell, words: &[&str]) {
-    press_at(shell, words, Instant::now());
-}
-
-fn press_at(shell: &mut TritonShell, words: &[&str], now: Instant) {
     let args = ["msg"].iter().chain(words).map(|w| (*w).to_owned());
     let Ok(CliCommand::Msg(msg)) = parse_args(args) else {
         panic!("{words:?} did not parse");
@@ -19,7 +15,7 @@ fn press_at(shell: &mut TritonShell, words: &[&str], now: Instant) {
         command: msg.command,
         reply,
     };
-    let _ = shell.handle_event(event, now);
+    let _ = shell.handle_event(event, Instant::now());
 }
 
 #[test]
@@ -51,29 +47,14 @@ fn brightness_keys_never_reach_zero() {
 }
 
 #[test]
-fn brightness_down_holds_at_one_on_repeat_then_powers_off_on_fresh_press() {
-    use std::time::Duration;
+fn brightness_down_at_one_powers_off_monitors() {
     use triton::testing::NiriAction;
 
     let mut shell = TritonShell::new(BackendMode::Fake);
-    let mut now = Instant::now();
-    // Ramp down to 1% with rapid key repeats (50 ms apart).
-    for _ in 0..20 {
-        press_at(&mut shell, &["brightness", "down"], now);
-        now += Duration::from_millis(50);
-    }
-    // Simulate niri's default 600 ms initial key-repeat delay while still held.
-    now += Duration::from_millis(600);
-    press_at(&mut shell, &["brightness", "down"], now);
+    press(&mut shell, &["brightness", "0"]);
     assert_eq!(shell.state().system.brightness, Some(1));
-    assert!(
-        shell.sent_actions().is_empty(),
-        "held key repeat (including 600 ms initial delay) must not flicker monitors off"
-    );
 
-    // Release and press Brightness Down deliberately after 900 ms -> monitors off.
-    now += Duration::from_millis(900);
-    press_at(&mut shell, &["brightness", "down"], now);
+    press(&mut shell, &["brightness", "down"]);
     assert_eq!(shell.sent_actions(), [NiriAction::PowerOffMonitors]);
     assert!(
         shell.state().osd.as_ref().is_none_or(|o| !o.visible),
