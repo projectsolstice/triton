@@ -30,7 +30,7 @@ pub(crate) const ACCENT: &str = "accent";
 /// What the login screen, which cannot read a home directory, is given.
 pub(crate) const GREETER_DIR: &str = "/var/lib/triton-greeter";
 const MAGIC_V1: &str = "triton-backdrop 1";
-const MAGIC_V2: &str = "triton-backdrop 2";
+const MAGIC_V3: &str = "triton-backdrop 3";
 /// What darkens the picture under the date and the clock.
 const NIGHT: Rgba = triton_design::swatch::LOCK_NIGHT;
 
@@ -182,12 +182,12 @@ impl Source {
             && self.cover.1 >= expected.cover.1
     }
 
-    fn line_v2(&self, seed: Color, mean_luminance: f32) -> Option<String> {
+    fn line_v3(&self, seed: Color, mean_luminance: f32) -> Option<String> {
         let path = self.path.to_str().filter(|p| !p.contains('\n'))?;
         let (width, height) = self.cover;
         let hex = crate::theme::pipeline::hex6(seed);
         Some(format!(
-            "{MAGIC_V2}\t{width}x{height}\t{}\t{}\t{hex}\t{mean_luminance:.6}\t{path}\n",
+            "{MAGIC_V3}\t{width}x{height}\t{}\t{}\t{hex}\t{mean_luminance:.6}\t{path}\n",
             self.len, self.modified
         ))
     }
@@ -206,7 +206,7 @@ impl Source {
                 };
                 Some((source, None))
             }
-            MAGIC_V2 => {
+            "triton-backdrop 2" | MAGIC_V3 => {
                 let mut words = rest.splitn(6, '\t');
                 let (width, height) = words.next()?.split_once('x')?;
                 let len = words.next()?.parse().ok()?;
@@ -220,7 +220,11 @@ impl Source {
                     modified,
                     path,
                 };
-                Some((source, Some((seed, mean_luminance))))
+                // v2 seeds depended on the output size. Recompute from the kept pixels.
+                Some((
+                    source,
+                    (magic == MAGIC_V3).then_some((seed, mean_luminance)),
+                ))
             }
             _ => None,
         }
@@ -234,8 +238,8 @@ fn parse_hex6(text: &str) -> Option<Color> {
     Some(Color::from_rgb8(r, g, b))
 }
 
-/// What the kept picture in `dir` says it was made from (only current v2 caches
-/// count as fresh so older v1 files upgrade on the next write).
+/// What the kept picture in `dir` says it was made from (only current v3 caches
+/// count as fresh so older files upgrade on the next write).
 fn kept_source(dir: &Path) -> Option<Source> {
     use std::io::BufRead as _;
     let file = std::fs::File::open(dir.join(PICTURE)).ok()?;
@@ -253,7 +257,7 @@ fn keep(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
         .map_err(|(op, path, err)| format!("{op} {}: {err}", path.display()))
 }
 
-/// Partition `dirs` into directories that already hold an up-to-date v2 cache
+/// Partition `dirs` into directories that already hold an up-to-date v3 cache
 /// covering `source` and directories that still need to be written.
 fn partition_dirs<'a>(
     dirs: &'a [PathBuf],
@@ -298,7 +302,7 @@ pub(crate) fn keep_decoded_picture(
         return keep_in_each(stale.into_iter(), PICTURE, &bytes);
     }
     let line = source
-        .line_v2(decoded.seed, decoded.mean_luminance)
+        .line_v3(decoded.seed, decoded.mean_luminance)
         .ok_or_else(|| format!("{} cannot be named in a line", wallpaper.display()))?;
     let data = &decoded.data;
     let mut bytes = line.into_bytes();
@@ -318,7 +322,7 @@ pub(crate) fn keep_decoded_picture(
 
 /// Keep `wallpaper` in each of `dirs`, decoded to cover `cover`, where what
 /// is there was not already made from it. Blocking: it decodes (unless another
-/// directory in `dirs` already holds a fresh v2 copy, which is copied directly).
+/// directory in `dirs` already holds a fresh v3 copy, which is copied directly).
 /// Nothing is written once `wanted` says a newer picture has been asked for.
 pub(crate) fn keep_picture(
     wallpaper: &Path,
@@ -346,7 +350,7 @@ pub(crate) fn keep_picture(
 
 /// The picture kept in `dir`, decoded along with its seed, luminance, and cover
 /// size. With `wallpaper`, only one made from that file as it is now. Blocking,
-/// and quick (QOI decode, no re-quantization for v2 caches).
+/// and quick (QOI decode, no re-quantization for v3 caches).
 pub(crate) fn kept_wallpaper(dir: &Path, wallpaper: Option<&Path>) -> Option<KeptWallpaper> {
     let file = dir.join(PICTURE);
     let bytes = match std::fs::read(&file) {
@@ -361,7 +365,7 @@ pub(crate) fn kept_wallpaper(dir: &Path, wallpaper: Option<&Path>) -> Option<Kep
     let end = bytes.iter().position(|&b| b == b'\n')?;
     let (source, meta) = Source::parse(std::str::from_utf8(&bytes[..end]).ok()?)?;
     if let Some(wallpaper) = wallpaper
-        && Source::of(wallpaper, source.cover).as_ref() != Some(&source)
+        && (meta.is_none() || Source::of(wallpaper, source.cover).as_ref() != Some(&source))
     {
         return None;
     }
@@ -512,6 +516,22 @@ mod tests {
     }
 
     #[test]
+    fn old_output_dependent_seeds_are_refreshed_from_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let wall = picture(dir.path());
+        let kept = dir.path().join("kept");
+        keep_picture(&wall, (16, 8), std::slice::from_ref(&kept), &|| true).unwrap();
+        let cache = kept.join(PICTURE);
+        let mut bytes = std::fs::read(&cache).unwrap();
+        bytes[MAGIC_V3.len() - 1] = b'2';
+        std::fs::write(cache, bytes).unwrap();
+        assert!(kept_source(&kept).is_none());
+        assert!(kept_wallpaper(&kept, Some(&wall)).is_none());
+        // A greeter without access to the original can still display the picture.
+        assert!(kept_wallpaper(&kept, None).is_some());
+    }
+
+    #[test]
     fn the_kept_colour_comes_back_as_the_same_theme() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("tempdir");
@@ -526,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_picture_copies_fresh_v2_cache_to_greeter_dir_with_world_read_mode() {
+    fn keep_picture_copies_fresh_v3_cache_to_greeter_dir_with_world_read_mode() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("tempdir");
         let wall = picture(dir.path());
@@ -538,7 +558,7 @@ mod tests {
         keep_picture(&wall, (32, 16), std::slice::from_ref(&user_dir), &|| true).expect("first");
         let user_bytes = std::fs::read(user_dir.join(PICTURE)).expect("user bytes");
 
-        // Requesting a smaller cover copies the already-sufficient v2 cache
+        // Requesting a smaller cover copies the already-sufficient v3 cache
         // verbatim into the greeter directory with 0o644 permissions.
         keep_picture(
             &wall,

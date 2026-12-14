@@ -78,23 +78,22 @@ fn parse_os_name(os_release: &str) -> Option<String> {
     None
 }
 
-/// Load the kept greeter theme when available, falling back to Triton's
-/// default dark theme, without decoding a wallpaper texture.
+/// Prefer the saved accent so the live installer can skip decoding the picture.
 pub(crate) fn load_theme() -> Theme {
     let dir = Path::new(backdrop::GREETER_DIR);
-    if let Some(kept_theme) = backdrop::kept_theme(dir) {
-        return kept_theme;
-    }
-    backdrop::kept_wallpaper(dir, None)
-        .map(|kept| backdrop::theme_from(kept.image.seed))
-        .unwrap_or_default()
+    backdrop::kept_theme(dir).unwrap_or_else(|| setup_backdrop(dir).0)
 }
 
-/// Load the kept greeter theme and backdrop when available, falling back to
-/// Triton's default dark theme.
 pub(crate) fn load_theme_and_backdrop() -> (Theme, Backdrop) {
-    let dir = Path::new(backdrop::GREETER_DIR);
-    let (theme, backdrop) = backdrop::initial(&[dir], None, false);
+    setup_backdrop(Path::new(backdrop::GREETER_DIR))
+}
+
+/// Before the first login there is no shell cache. The image can still
+/// supply the greeter's wallpaper as a symlink to a system background.
+fn setup_backdrop(dir: &Path) -> (Theme, Backdrop) {
+    let wallpaper = dir.join("wallpaper");
+    let path = wallpaper.is_file().then_some(wallpaper.as_path());
+    let (theme, backdrop) = backdrop::initial(&[dir], path, false);
     (theme.unwrap_or_default(), backdrop)
 }
 
@@ -108,8 +107,6 @@ pub struct StepProgress {
 /// What a setup screen renders inside the shared centered single-column chrome.
 pub struct SetupShell<'a, M> {
     pub root_key: &'static str,
-    pub os_name: &'a str,
-    pub brand_tag: &'a str,
     pub mock: bool,
     pub progress: Option<StepProgress>,
     pub hero_icon: Option<Icon>,
@@ -120,7 +117,7 @@ pub struct SetupShell<'a, M> {
     pub on_key: Box<dyn Fn(KeyPress) -> M>,
     pub on_backdrop_click: Option<ClickHandler<M>>,
     pub power: Option<face::Power<'a, M>>,
-    pub body: Element<M>,
+    pub body: Option<Element<M>>,
     pub footer_left: Vec<Element<M>>,
     pub footer_right: Vec<Element<M>>,
 }
@@ -143,7 +140,7 @@ fn step_dots<M>(theme: &Theme, progress: StepProgress) -> Element<M> {
 }
 
 /// Build the shared single-column Material 3 Futura setup content: quiet top
-/// chrome with brand & step pills, expressive `Jost` heading, scrollable body,
+/// chrome with step pills, expressive `Jost` heading, scrollable body,
 /// and bottom action bar.
 fn setup_pane<M: Clone + 'static>(
     theme: &Theme,
@@ -154,35 +151,6 @@ fn setup_pane<M: Clone + 'static>(
 ) -> Element<M> {
     let s = &theme.scheme;
     let root_key = shell.root_key;
-
-    let mut brand = row()
-        .items_center()
-        .gap(8.0)
-        .child(text(
-            shell.os_name.to_owned(),
-            FontSpec::from_type_style(TypeStyle::LABEL_L).weight(Weight::Semibold),
-            s.on_surface_variant,
-        ))
-        .child(text(
-            "·",
-            FontSpec::from_type_style(TypeStyle::LABEL_M),
-            s.outline,
-        ))
-        .child(text(
-            shell.brand_tag.to_owned(),
-            FontSpec::from_type_style(TypeStyle::LABEL_M),
-            s.on_surface_variant,
-        ));
-    if shell.mock {
-        brand = brand.child(tag("Mock", None, PillStatus::Attention, TagSize::S, theme));
-    }
-
-    let mut top_bar = row().w_full().items_center().justify_between().child(brand);
-    if let Some(progress) = shell.progress
-        && progress.total > 1
-    {
-        top_bar = top_bar.child(step_dots(theme, progress));
-    }
 
     let mut header = col().w_full().gap(6.0);
     if shell.centered_header {
@@ -217,41 +185,54 @@ fn setup_pane<M: Clone + 'static>(
         ));
     }
 
-    let mut stage_items = Vec::new();
-    if let Some(err) = shell.error {
-        stage_items.push(info_banner(
-            theme,
-            Icon::Error,
-            BannerTone::Error,
-            err,
-            None,
-        ));
-    }
-    stage_items.push(shell.body);
-
-    let body_scroll = scroll_area(
-        triton_kit::ScrollArea {
-            key: NodeKey::named(root_key).child("body-scroll"),
-            extent: ScrollExtent::Fill,
-            options: ScrollAreaOptions {
-                gap: 16.0,
-                bleed: STAGE_PAD_X,
-                ..ScrollAreaOptions::default()
-            },
-        },
-        theme,
-        ctx.widgets(),
-        stage_items,
-    );
-
     let mut stage = col()
         .size(width, height)
         .bg(s.surface)
         .p(Edges::new(STAGE_PAD_Y, STAGE_PAD_X, 22.0, STAGE_PAD_X))
-        .gap(18.0)
-        .child(top_bar)
-        .child(header)
-        .child(body_scroll);
+        .gap(18.0);
+    let progress = shell.progress.filter(|step| step.total > 1);
+    if shell.mock || progress.is_some() {
+        let mut bar = row().w_full().items_center();
+        if shell.mock {
+            bar = bar.child(tag("Mock", None, PillStatus::Attention, TagSize::S, theme));
+        }
+        if let Some(step) = progress {
+            bar = bar.child(row().flex_1().justify_end().child(step_dots(theme, step)));
+        }
+        stage = stage.child(bar);
+    }
+    if shell.body.is_none() && shell.error.is_none() {
+        stage = stage.child(col().w_full().flex_1().justify_center().child(header));
+    } else {
+        let mut stage_items = Vec::new();
+        if let Some(err) = shell.error {
+            stage_items.push(info_banner(
+                theme,
+                Icon::Error,
+                BannerTone::Error,
+                err,
+                None,
+            ));
+        }
+        stage_items.extend(shell.body);
+
+        let body_scroll = scroll_area(
+            triton_kit::ScrollArea {
+                key: NodeKey::named(root_key).child("body-scroll"),
+                extent: ScrollExtent::Fill,
+                options: ScrollAreaOptions {
+                    gap: 16.0,
+                    bleed: STAGE_PAD_X,
+                    ..ScrollAreaOptions::default()
+                },
+            },
+            theme,
+            ctx.widgets(),
+            stage_items,
+        );
+
+        stage = stage.child(header).child(body_scroll);
+    }
 
     if !shell.footer_left.is_empty() || !shell.footer_right.is_empty() {
         let left = row().items_center().gap(8.0).children(shell.footer_left);
@@ -328,9 +309,9 @@ pub(crate) fn setup_screen<M: Clone + 'static>(
         root = root.on_click(click);
     }
 
-    let root = backdrop.dimmed(root, 0.50, width, height);
+    let root = backdrop.dimmed(root, 0.20, width, height);
 
-    let sheet = panel(Material::Solid, RADII.xl, theme)
+    let sheet = panel(Material::Solid, RADII.sm, theme)
         .size(card_w, card_h)
         .clip()
         .shadow(ShadowToken::FLOATING_LARGE)
@@ -741,6 +722,23 @@ pub fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_boot_uses_the_seeded_wallpaper_without_a_shell_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(setup_backdrop(dir.path()).1, Backdrop::None));
+        let picture = dir.path().join("background.png");
+        ::image::RgbaImage::from_pixel(32, 16, ::image::Rgba([220, 90, 30, 255]))
+            .save(&picture)
+            .unwrap();
+        std::os::unix::fs::symlink(&picture, dir.path().join("wallpaper")).unwrap();
+        let (theme, backdrop) = setup_backdrop(dir.path());
+        assert!(matches!(backdrop, Backdrop::Pending(_)));
+        assert_eq!(
+            theme.scheme.primary,
+            backdrop::decode(&picture).unwrap().1.scheme.primary
+        );
+    }
 
     #[test]
     fn formats_disk_sizes_cleanly() {

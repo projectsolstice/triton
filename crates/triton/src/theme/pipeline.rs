@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use material_colors::color::Rgb;
 use material_colors::hct::Hct;
-use material_colors::image::extract_color;
+use material_colors::quantize::{Quantizer, QuantizerCelebi};
 use material_colors::scheme::variant::SchemeTonalSpot;
+use material_colors::score::Score;
 use thiserror::Error;
 use triton_design::color::{Color, STATE_LAYER, Scheme, Variant};
 use triton_design::material::{Material, ShadowToken};
@@ -150,11 +151,18 @@ const FALLBACK_SEED: Rgb = Rgb {
 /// Extract the dominant Material 3 source (seed) color from an RGBA8 wallpaper
 /// image in-process via `material-colors` (Celebi quantization + HCT scoring).
 pub fn extract_source_color(image: &ImageData) -> Color {
-    let pixels = sample_opaque_rgb(image);
-    if pixels.is_empty() {
-        return rgb_to_color(FALLBACK_SEED);
-    }
-    rgb_to_color(extract_color(&pixels))
+    sample_seed(image.width, image.height, |x, y| {
+        let i = (y as usize * image.width as usize + x as usize) * 4;
+        image.rgba.get(i..i + 4).and_then(|px| px.try_into().ok())
+    })
+}
+
+/// Sample the original before fitting the texture to a particular output.
+pub(super) fn wallpaper_seed(image: &::image::DynamicImage) -> Color {
+    use ::image::GenericImageView;
+    sample_seed(image.width(), image.height(), |x, y| {
+        Some(image.get_pixel(x, y).0)
+    })
 }
 
 /// Derive a full 28-role Material 3 [`Scheme`] (tonal-spot) from a seed color
@@ -493,35 +501,41 @@ fn rgba_css(c: Color) -> String {
     )
 }
 
-fn sample_opaque_rgb(image: &ImageData) -> Vec<Rgb> {
-    let w = image.width;
-    let h = image.height;
-    if w == 0 || h == 0 || image.rgba.is_empty() {
-        return Vec::new();
-    }
-
-    let step_x = (w / MAX_QUANTIZE_DIM).max(1) as usize;
-    let step_y = (h / MAX_QUANTIZE_DIM).max(1) as usize;
-    let width = w as usize;
-    let height = h as usize;
-
-    let est_x = width.div_ceil(step_x);
-    let est_y = height.div_ceil(step_y);
-    let mut out = Vec::with_capacity(est_x.saturating_mul(est_y));
-
-    for y in (0..height).step_by(step_y) {
-        let row_start = y * width * 4;
-        for x in (0..width).step_by(step_x) {
-            let i = row_start + x * 4;
-            let Some(px) = image.rgba.get(i..i + 4) else {
-                continue;
-            };
-            if px[3] >= 128 {
-                out.push(Rgb::new(px[0], px[1], px[2]));
+fn sample_seed(width: u32, height: u32, pixel: impl Fn(u32, u32) -> Option<[u8; 4]>) -> Color {
+    let mut pixels = Vec::new();
+    let cols = width.min(MAX_QUANTIZE_DIM);
+    let rows = height.min(MAX_QUANTIZE_DIM);
+    // Sample cell centres so the whole frame contributes, even at odd sizes.
+    let centre = |i: u32, size: u32, count: u32| {
+        (u64::from(2 * i + 1) * u64::from(size) / u64::from(2 * count)) as u32
+    };
+    for row in 0..rows {
+        let y = centre(row, height, rows);
+        for col in 0..cols {
+            if let Some([r, g, b, 128..=255]) = pixel(centre(col, width, cols), y) {
+                pixels.push(Rgb::new(r, g, b));
             }
         }
     }
-    out
+    if pixels.is_empty() {
+        return rgb_to_color(FALLBACK_SEED);
+    }
+
+    // Material scores hue by population. Large near-neutral areas can lend
+    // their hue to a tiny tint that Tonal Spot then magnifies into an accent.
+    let palette = QuantizerCelebi::quantize(&pixels, 128).color_to_count;
+    let mut chromatic = palette.clone();
+    chromatic.retain(|rgb, _| {
+        let hct = Hct::new(*rgb);
+        hct.get_chroma() >= 15.0 && (10.0..=95.0).contains(&hct.get_tone())
+    });
+    // Keep Material's normal ranking for muted images and isolated noise.
+    let candidates = if chromatic.values().sum::<u32>() * 200 >= pixels.len() as u32 {
+        &chromatic
+    } else {
+        &palette
+    };
+    rgb_to_color(Score::score(candidates, None, None, None)[0])
 }
 
 fn rgb_to_color(rgb: Rgb) -> Color {

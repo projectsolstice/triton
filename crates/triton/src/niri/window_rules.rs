@@ -87,13 +87,23 @@ pub struct WindowRulesConfig {
     pub external: Vec<ExternalRule>,
 }
 
-/// Triton's default window rules: global blur + floating rules for Settings,
+/// Global blur, rounded floating windows, square tiles and floating rules for Settings,
 /// System Monitor, and the Live ISO Installer.
 pub fn default_window_rules() -> Vec<WindowRule> {
     vec![
         WindowRule {
             draw_border_with_background: Some(false),
             blur: true,
+            ..WindowRule::default()
+        },
+        WindowRule {
+            scope: Scope::Floating,
+            radius: Some(12),
+            ..WindowRule::default()
+        },
+        WindowRule {
+            scope: Scope::Tiled,
+            radius: Some(0),
             ..WindowRule::default()
         },
         WindowRule {
@@ -378,7 +388,7 @@ mod tests {
     #[test]
     fn default_rules_round_trip() {
         let defaults = default_window_rules();
-        assert_eq!(defaults.len(), 4);
+        assert_eq!(defaults.len(), 6);
         let rendered = render_rules(&defaults);
         let doc = KdlDocument::parse_v1(&rendered).expect("parses");
         let parsed: Vec<WindowRule> = doc.nodes().iter().filter_map(parse_rule_node).collect();
