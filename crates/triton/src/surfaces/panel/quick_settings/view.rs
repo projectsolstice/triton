@@ -4,6 +4,7 @@ pub(crate) fn card(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) 
         Page::Main => main_page(state, ctx),
         Page::Wifi => pages::wifi(view, state, ctx),
         Page::Bluetooth => pages::bluetooth(view, state, ctx),
+        Page::Tailscale => pages::tailscale(view, state, ctx),
         Page::Sound => pages::sound(state, ctx),
         Page::Power => pages::power(state, ctx),
         Page::Caffeinate => pages::caffeinate(state, ctx),
@@ -146,6 +147,7 @@ fn header(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage
 struct Tile {
     key: &'static str,
     glyph: Icon,
+    mark: Option<pages::TailscaleMark>,
     title: &'static str,
     subtitle: String,
     on: bool,
@@ -198,6 +200,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
             Tile {
                 key: "qs-wifi",
                 glyph: if on { Icon::Wifi } else { Icon::WifiOff },
+                mark: None,
                 title: "Wi-Fi",
                 subtitle: net
                     .active_wifi()
@@ -221,6 +224,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
                 } else {
                     Icon::BluetoothDisabled
                 },
+                mark: None,
                 title: "Bluetooth",
                 subtitle: bt
                     .connected()
@@ -232,6 +236,39 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
                 page: Some(Page::Bluetooth),
             }
         }
+        TileId::Tailscale => {
+            let ts = system.tailscale.as_ref()?;
+            let on = ts.is_active();
+            let subtitle = match ts.state {
+                triton_services::TailscaleState::Running => {
+                    if let Some(exit) = ts.active_exit_node() {
+                        format!("Exit: {}", exit.hostname)
+                    } else {
+                        let online = ts.online_count();
+                        if online > 0 {
+                            format!("On · {online} online")
+                        } else {
+                            "Connected".to_owned()
+                        }
+                    }
+                }
+                triton_services::TailscaleState::Starting => "Connecting…".to_owned(),
+                triton_services::TailscaleState::NeedsLogin
+                | triton_services::TailscaleState::NeedsMachineAuth => "Log in".to_owned(),
+                triton_services::TailscaleState::Stopped
+                | triton_services::TailscaleState::NoState => "Off".to_owned(),
+            };
+            Tile {
+                key: "qs-tailscale",
+                glyph: Icon::VpnKey,
+                mark: Some(pages::tailscale_mark_state(ts)),
+                title: "Tailscale",
+                subtitle,
+                on,
+                toggle: qs(QsMessage::ToggleTailscale),
+                page: Some(Page::Tailscale),
+            }
+        }
         TileId::Sound => {
             let audio = &system.audio;
             if !audio.available {
@@ -241,6 +278,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
             Tile {
                 key: "qs-sound",
                 glyph: if on { Icon::VolumeUp } else { Icon::VolumeOff },
+                mark: None,
                 title: "Sound",
                 subtitle: if on {
                     audio
@@ -263,6 +301,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
             Tile {
                 key: "qs-vpn",
                 glyph: Icon::VpnKey,
+                mark: None,
                 title: "VPN",
                 subtitle: match active {
                     Some(vpn) if vpn.state == LinkState::Connecting => "Connecting…".to_owned(),
@@ -279,6 +318,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
             Tile {
                 key: "qs-night",
                 glyph: Icon::Nightlight,
+                mark: None,
                 title: "Night light",
                 subtitle: on_off(on),
                 on,
@@ -291,6 +331,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
             Tile {
                 key: "qs-dark",
                 glyph: Icon::DarkMode,
+                mark: None,
                 title: "Dark mode",
                 subtitle: on_off(dark),
                 on: dark,
@@ -303,6 +344,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
             Tile {
                 key: "qs-power-mode",
                 glyph: profile_icon(profile),
+                mark: None,
                 title: "Power",
                 subtitle: profile.label().to_owned(),
                 on: profile != PowerProfile::Balanced,
@@ -313,6 +355,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
         TileId::Caffeinate => Tile {
             key: "qs-caffeinate",
             glyph: Icon::Coffee,
+            mark: None,
             title: "Caffeinate",
             subtitle: awake_until(state).unwrap_or_else(|| on_off(state.prefs.keep_awake.on())),
             on: state.prefs.keep_awake.on(),
@@ -325,6 +368,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
             Tile {
                 key: "qs-rotate",
                 glyph: Icon::ScreenRotation,
+                mark: None,
                 title: "Auto rotate",
                 subtitle: on_off(on),
                 on,
@@ -337,6 +381,7 @@ fn tile(id: TileId, state: &ShellState) -> Option<Tile> {
             Tile {
                 key: "qs-airplane",
                 glyph: Icon::AirplanemodeActive,
+                mark: None,
                 title: "Airplane mode",
                 subtitle: on_off(on),
                 on,
@@ -387,6 +432,7 @@ fn reading_tile(device: Device, state: &ShellState) -> Option<Tile> {
             Device::Disk => "qs-reading-disk",
         },
         glyph: device.icon(),
+        mark: None,
         title: device.name(),
         subtitle,
         on: figures
@@ -418,6 +464,10 @@ fn tiles(state: &ShellState, ctx: &mut ViewContext<'_>) -> Option<Element<ShellM
             let spec = ToggleTile {
                 key: NodeKey::named(tile.key),
                 icon: tile.glyph,
+                lead: tile.mark.map(|mark| {
+                    Box::new(move |fg| pages::tailscale_mark(mark, SIZE.icon_l, fg))
+                        as Box<dyn FnOnce(triton_engine::Rgba) -> Element<ShellMessage>>
+                }),
                 title: tile.title.to_owned(),
                 subtitle: Some(tile.subtitle),
                 on: tile.on,

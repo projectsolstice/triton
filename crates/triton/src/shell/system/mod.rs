@@ -234,6 +234,21 @@ impl TritonShell {
     /// light's hours, the lock screen, answers to its own notes) have their
     /// own methods and never come through here.
     pub(super) fn send(&mut self, command: Command, now: Instant) -> Commands {
+        if matches!(command, Command::TailscaleLogin) {
+            if let Some(url) = self
+                .state
+                .system
+                .tailscale
+                .as_ref()
+                .and_then(|t| t.auth_url.as_deref())
+                .filter(|u| !u.is_empty())
+                .map(str::to_owned)
+            {
+                self.tailscale_login_pending = false;
+                return self.open_tailscale_auth(url, now);
+            }
+            self.tailscale_login_pending = true;
+        }
         if let Some(services) = self.runtime.services.clone() {
             // Sliders and switches follow the finger, and go back if the
             // service fails.
@@ -444,8 +459,23 @@ impl TritonShell {
             Failure::Thunderbolt => "Could not authorize the Thunderbolt device".to_owned(),
             Failure::Media => "The player did not respond".to_owned(),
             Failure::Tray => "The app did not respond".to_owned(),
+            Failure::Tailscale => "Could not change Tailscale".to_owned(),
         };
         self.system_note(summary, now)
+    }
+
+    /// Open the Tailscale login URL in the user's browser and dismiss Quick Settings if open.
+    fn open_tailscale_auth(&mut self, url: String, now: Instant) -> Commands {
+        self.niri_action(NiriAction::Spawn(vec!["xdg-open".to_owned(), url]));
+        if self
+            .state
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.is_open() && p.kind() == PanelKind::QuickSettings)
+        {
+            return self.close_panel(now);
+        }
+        Vec::new()
     }
 
     /// Say what could not be done from where nothing can be returned.
@@ -558,6 +588,21 @@ impl TritonShell {
             && let PanelView::QuickSettings(view) = &mut panel.view
         {
             view.sync(&self.state.system);
+        }
+        if self.tailscale_login_pending
+            && let Some(ts) = self.state.system.tailscale.as_deref()
+        {
+            if let Some(url) = ts
+                .auth_url
+                .as_deref()
+                .filter(|u| !u.is_empty())
+                .map(str::to_owned)
+            {
+                self.tailscale_login_pending = false;
+                cmds.extend(self.open_tailscale_auth(url, now));
+            } else if ts.is_running() {
+                self.tailscale_login_pending = false;
+            }
         }
         if changes.network
             && let Some(open) = &mut self.state.settings

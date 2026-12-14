@@ -546,11 +546,13 @@ pub fn chip<M: 'static>(theme: &Theme, spec: Chip<M>) -> Element<M> {
 // ── toggle_tile ──────────────────────────────────────────────────────────────
 
 /// Content and behavior of a [`toggle_tile`] Quick Settings tile.
-#[derive(Debug)]
 pub struct ToggleTile<M> {
     /// Hit-test and animation key.
     pub key: NodeKey,
     pub icon: Icon,
+    /// Optional custom leading visual drawn with the tile's animated foreground
+    /// color instead of `icon`.
+    pub lead: Option<Box<dyn FnOnce(Rgba) -> Element<M>>>,
     pub title: String,
     /// Supporting line under the title (`.tile span`).
     pub subtitle: Option<String>,
@@ -561,11 +563,25 @@ pub struct ToggleTile<M> {
     pub on_sub_page: Option<ClickHandler<M>>,
 }
 
+impl<M> std::fmt::Debug for ToggleTile<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToggleTile")
+            .field("key", &self.key)
+            .field("icon", &self.icon)
+            .field("has_lead", &self.lead.is_some())
+            .field("title", &self.title)
+            .field("subtitle", &self.subtitle)
+            .field("on", &self.on)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<M> Default for ToggleTile<M> {
     fn default() -> Self {
         Self {
             key: crate::unkeyed(),
             icon: Icon::Wifi,
+            lead: None,
             title: String::new(),
             subtitle: None,
             on: false,
@@ -618,6 +634,10 @@ pub fn toggle_tile<M: 'static>(
         texts = texts.child(text(sub, TypeStyle::BODY_S, color).truncate());
     }
 
+    let lead = match spec.lead {
+        Some(draw) => draw(fg),
+        None => icon(spec.icon, IconStyle::Outlined, SIZE.icon_l, fg),
+    };
     let mut el = row()
         .id(spec.key)
         .h(h)
@@ -633,7 +653,7 @@ pub fn toggle_tile<M: 'static>(
         .rounded(corners)
         .smoothing(CORNER_SMOOTHING)
         .bg(bg)
-        .child(icon(spec.icon, IconStyle::Outlined, SIZE.icon_l, fg))
+        .child(lead)
         .child(texts);
 
     if let Some(sub_page) = spec.on_sub_page {

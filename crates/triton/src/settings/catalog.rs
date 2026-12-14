@@ -200,6 +200,11 @@ const ENTRIES: &[Entry] = &[
     ),
     entry("VPN", "wireguard openvpn network", Page::Network),
     entry(
+        "Tailscale",
+        "tailnet exit node magicdns mesh vpn lan ssh",
+        Page::Network,
+    ),
+    entry(
         "Import VPN",
         "wireguard openvpn file ovpn conf",
         Page::Network,

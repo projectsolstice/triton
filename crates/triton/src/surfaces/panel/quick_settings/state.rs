@@ -6,6 +6,7 @@ pub enum Page {
     Main,
     Wifi,
     Bluetooth,
+    Tailscale,
     Sound,
     Power,
     Caffeinate,
@@ -36,6 +37,14 @@ pub struct State {
     pub sharing: bool,
     /// The saved network whose settings are open, though it is not in use.
     pub network: Option<String>,
+    /// Tailscale peer list filter: `false` = Online only (default), `true` = All.
+    pub tailscale_all: bool,
+    /// Second-level exit node picker inside the Tailscale page.
+    pub tailscale_exit_picker: bool,
+    /// Tailscale peer ID whose inline action strip is expanded.
+    pub tailscale_peer_menu: Option<String>,
+    /// Last copied string on the Tailscale page (for subtle inline confirmation).
+    pub tailscale_copied: Option<String>,
 }
 
 /// Interaction messages from the panel.
@@ -101,6 +110,15 @@ pub enum QsMessage {
     SetPort(bool, String, String),
     SelectOutput(String),
     SelectInput(String),
+    ToggleTailscale,
+    SetTailscaleExitNode(Option<String>),
+    SetTailscaleAllowLan(bool),
+    TailscaleFilterAll(bool),
+    TailscaleExitPicker(bool),
+    TailscalePeerMenu(Option<String>),
+    TailscaleCopy(String),
+    TailscaleLogin,
+    TailscaleSsh(String),
 }
 
 /// Focus and hit-test key of the Wi-Fi password field.
@@ -269,6 +287,51 @@ impl State {
             })],
             QsMessage::SelectOutput(id) => vec![service(Command::SetOutput(id))],
             QsMessage::SelectInput(id) => vec![service(Command::SetInput(id))],
+            QsMessage::ToggleTailscale => {
+                let Some(ts) = system.tailscale.as_ref() else {
+                    return Vec::new();
+                };
+                if matches!(
+                    ts.state,
+                    triton_services::TailscaleState::NeedsLogin
+                        | triton_services::TailscaleState::NeedsMachineAuth
+                ) || !ts.can_operate
+                {
+                    return self.show(Page::Tailscale, system);
+                }
+                vec![service(Command::SetTailscale(!ts.is_active()))]
+            }
+            QsMessage::SetTailscaleExitNode(id) => {
+                self.tailscale_exit_picker = false;
+                vec![service(Command::SetTailscaleExitNode(id))]
+            }
+            QsMessage::SetTailscaleAllowLan(allow) => {
+                vec![service(Command::SetTailscaleAllowLan(allow))]
+            }
+            QsMessage::TailscaleFilterAll(all) => {
+                self.tailscale_all = all;
+                Vec::new()
+            }
+            QsMessage::TailscaleExitPicker(open) => {
+                self.tailscale_exit_picker = open;
+                self.tailscale_peer_menu = None;
+                Vec::new()
+            }
+            QsMessage::TailscalePeerMenu(id) => {
+                self.tailscale_peer_menu = if self.tailscale_peer_menu == id {
+                    None
+                } else {
+                    id
+                };
+                Vec::new()
+            }
+            QsMessage::TailscaleCopy(value) => {
+                self.tailscale_copied = Some(value.clone());
+                vec![service(Command::CopyText(Secret::new(value)))]
+            }
+            QsMessage::TailscaleLogin => vec![service(Command::TailscaleLogin)],
+            // Handled by the shell, which knows the user's terminal.
+            QsMessage::TailscaleSsh(_) => Vec::new(),
         }
     }
 
@@ -290,7 +353,13 @@ impl State {
     /// `Esc`: put away a prompt, a QR code or a device, then go back to the
     /// tiles. `None` on the tiles, where `Esc` closes the panel.
     pub(crate) fn back(&mut self, system: &SystemState) -> Option<Vec<Effect>> {
-        if self.join.take().is_some() || self.device.take().is_some() {
+        if self.join.take().is_some()
+            || self.device.take().is_some()
+            || self.tailscale_peer_menu.take().is_some()
+        {
+            return Some(Vec::new());
+        }
+        if std::mem::take(&mut self.tailscale_exit_picker) {
             return Some(Vec::new());
         }
         if std::mem::take(&mut self.sharing) {
@@ -303,6 +372,9 @@ impl State {
     pub(crate) fn leave(&mut self) -> Vec<Effect> {
         self.join = None;
         self.device = None;
+        self.tailscale_exit_picker = false;
+        self.tailscale_peer_menu = None;
+        self.tailscale_copied = None;
         let mut effects = Vec::new();
         // The key is not kept about once it is out of sight.
         if std::mem::take(&mut self.sharing) {

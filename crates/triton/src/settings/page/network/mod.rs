@@ -543,7 +543,253 @@ pub(super) fn rest(settings: &State, state: &ShellState, ctx: &mut ViewContext<'
     vpns.push(import(settings, state, ctx));
     vpns.push(proxy(settings, state, ctx));
     page.push(group("VPN and proxy", vpns, state));
+    if let Some(ts) = state.system.tailscale.as_ref() {
+        page.push(tailscale_group(ts, settings, state, ctx));
+    }
     page
+}
+
+fn tailscale_group(
+    ts: &triton_services::Tailscale,
+    settings: &State,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Message {
+    use triton_services::TailscaleState;
+    let running = ts.is_running();
+    let needs_login = matches!(
+        ts.state,
+        TailscaleState::NeedsLogin | TailscaleState::NeedsMachineAuth
+    );
+    let subtitle = match ts.state {
+        TailscaleState::Running => {
+            let ip = ts
+                .self_node
+                .as_ref()
+                .map(|s| s.ip.as_str())
+                .filter(|s| !s.is_empty());
+            match (ts.tailnet.as_str(), ip) {
+                ("", Some(ip)) => ip.to_owned(),
+                (net, Some(ip)) => format!("{net} · {ip}"),
+                (net, None) if !net.is_empty() => net.to_owned(),
+                _ => "Connected".to_owned(),
+            }
+        }
+        TailscaleState::Starting => "Connecting…".to_owned(),
+        TailscaleState::NeedsLogin => "Not signed in".to_owned(),
+        TailscaleState::NeedsMachineAuth => "Machine approval required".to_owned(),
+        TailscaleState::Stopped | TailscaleState::NoState => "Off".to_owned(),
+    };
+
+    let active = ts.is_active();
+    let head_control = if needs_login {
+        action(
+            "settings-tailscale-login",
+            "Log in",
+            ButtonTone::Filled,
+            NetworkMsg::TailscaleLogin,
+            state,
+            ctx,
+        )
+    } else {
+        triton_kit::switch(
+            triton_kit::Switch {
+                key: NodeKey::named("settings-tailscale-on"),
+                checked: active,
+                disabled: !ts.can_operate,
+            },
+            &state.theme,
+            ctx.widgets(),
+            send(msg(NetworkMsg::TailscaleToggle(!active))),
+        )
+    };
+
+    let mut rows = Elements::new();
+    rows.push(
+        Setting::new("Tailscale")
+            .subtitle(subtitle)
+            .control(head_control)
+            .build(state),
+    );
+
+    if !ts.can_operate {
+        rows.push(
+            Setting::new("Operator permission required")
+                .subtitle("Run once: sudo tailscale set --operator=$USER")
+                .control(action(
+                    "settings-tailscale-copy-op",
+                    "Copy",
+                    ButtonTone::Tonal,
+                    NetworkMsg::TailscaleCopyOperator,
+                    state,
+                    ctx,
+                ))
+                .build(state),
+        );
+    }
+
+    if running {
+        let exit_name = ts
+            .active_exit_node()
+            .map_or_else(|| "None".to_owned(), |p| p.hostname.clone());
+        let exit_open = ts.can_operate && settings.network.tailscale_exit;
+        let mut exit_row = Setting::new("Exit node")
+            .glyph(Icon::AltRoute)
+            .subtitle(exit_name);
+        if ts.can_operate {
+            exit_row = exit_row.control(action(
+                "settings-tailscale-exit-toggle",
+                if exit_open { "Done" } else { "Change" },
+                ButtonTone::Tonal,
+                NetworkMsg::TailscaleExitForm,
+                state,
+                ctx,
+            ));
+        }
+        if exit_open {
+            let mut choices = col().gap(m::ROW_GAP);
+            let none_active = ts.exit_node_id.is_none();
+            choices = choices.child(
+                Setting::new("None")
+                    .control(action(
+                        "settings-tailscale-exit-none",
+                        if none_active { "Active" } else { "Use" },
+                        if none_active {
+                            ButtonTone::Filled
+                        } else {
+                            ButtonTone::Tonal
+                        },
+                        NetworkMsg::TailscaleExitNode(None),
+                        state,
+                        ctx,
+                    ))
+                    .build(state),
+            );
+            for (idx, peer) in ts.exit_node_options().enumerate() {
+                let active = ts.exit_node_id.as_deref() == Some(peer.id.as_str()) || peer.exit_node;
+                let mut item = Setting::new(&peer.hostname).control(action(
+                    &format!("settings-tailscale-exit-{idx}"),
+                    if active { "Active" } else { "Use" },
+                    if active {
+                        ButtonTone::Filled
+                    } else {
+                        ButtonTone::Tonal
+                    },
+                    NetworkMsg::TailscaleExitNode(Some(peer.id.clone())),
+                    state,
+                    ctx,
+                ));
+                let sub = match (peer.location.as_str(), peer.latency_ms) {
+                    ("", Some(ms)) => Some(format!("{ms} ms")),
+                    (loc, Some(ms)) => Some(format!("{loc} · {ms} ms")),
+                    (loc, None) if !loc.is_empty() => Some(loc.to_owned()),
+                    _ => None,
+                };
+                if let Some(sub) = sub {
+                    item = item.subtitle(sub);
+                }
+                choices = choices.child(item.build(state));
+            }
+            exit_row = exit_row.below(choices);
+        }
+        rows.push(exit_row.build(state));
+
+        let ts_switch =
+            |key: &'static str, checked: bool, on_msg: NetworkMsg, ctx: &mut ViewContext<'_>| {
+                triton_kit::switch(
+                    triton_kit::Switch {
+                        key: NodeKey::named(key),
+                        checked,
+                        disabled: !ts.can_operate,
+                    },
+                    &state.theme,
+                    ctx.widgets(),
+                    send(msg(on_msg)),
+                )
+            };
+
+        rows.push(
+            Setting::new("Allow LAN access")
+                .subtitle("Reach local network devices while using an exit node")
+                .control(ts_switch(
+                    "settings-tailscale-lan",
+                    ts.allow_lan_access,
+                    NetworkMsg::TailscaleAllowLan(!ts.allow_lan_access),
+                    ctx,
+                ))
+                .build(state),
+        );
+
+        struct PrefRow {
+            key: &'static str,
+            title: &'static str,
+            sub: &'static str,
+            checked: bool,
+            flip: fn(&mut triton_services::TailscalePrefs),
+        }
+        let pref_rows = [
+            PrefRow {
+                key: "settings-tailscale-dns",
+                title: "Use Tailscale DNS",
+                sub: "MagicDNS and tailnet nameservers",
+                checked: ts.prefs.accept_dns,
+                flip: |p| p.accept_dns = !p.accept_dns,
+            },
+            PrefRow {
+                key: "settings-tailscale-routes",
+                title: "Accept subnet routes",
+                sub: "Reach networks advertised by other nodes",
+                checked: ts.prefs.accept_routes,
+                flip: |p| p.accept_routes = !p.accept_routes,
+            },
+            PrefRow {
+                key: "settings-tailscale-shields",
+                title: "Shields up",
+                sub: "Block incoming connections from the tailnet",
+                checked: ts.prefs.shields_up,
+                flip: |p| p.shields_up = !p.shields_up,
+            },
+            PrefRow {
+                key: "settings-tailscale-ssh",
+                title: "Tailscale SSH",
+                sub: "Allow SSH connections over the tailnet",
+                checked: ts.prefs.run_ssh,
+                flip: |p| p.run_ssh = !p.run_ssh,
+            },
+        ];
+        for pref in pref_rows {
+            let mut next = ts.prefs;
+            (pref.flip)(&mut next);
+            rows.push(
+                Setting::new(pref.title)
+                    .subtitle(pref.sub)
+                    .control(ts_switch(
+                        pref.key,
+                        pref.checked,
+                        NetworkMsg::TailscalePrefs(next),
+                        ctx,
+                    ))
+                    .build(state),
+            );
+        }
+
+        if ts.can_operate {
+            let mut acct = Setting::new("Sign out of tailnet").control(action(
+                "settings-tailscale-logout",
+                "Log out",
+                ButtonTone::Destructive,
+                NetworkMsg::TailscaleLogout,
+                state,
+                ctx,
+            ));
+            if !ts.tailnet.is_empty() {
+                acct = acct.subtitle(&ts.tailnet);
+            }
+            rows.push(acct.build(state));
+        }
+    }
+
+    group("Tailscale", rows, state)
 }
 
 const VPN_SWITCHES: [&str; 8] = [

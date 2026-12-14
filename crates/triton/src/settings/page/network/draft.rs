@@ -62,6 +62,14 @@ pub enum NetworkMsg {
     /// Import this file, or the one typed in.
     Import(Option<PathBuf>),
     Wired(bool),
+    TailscaleToggle(bool),
+    TailscaleExitForm,
+    TailscaleExitNode(Option<String>),
+    TailscaleAllowLan(bool),
+    TailscalePrefs(triton_services::TailscalePrefs),
+    TailscaleLogin,
+    TailscaleLogout,
+    TailscaleCopyOperator,
 }
 
 /// One IP version of [`Details`], as typed.
@@ -293,6 +301,7 @@ pub struct Draft {
     pub details: Option<Details>,
     pub proxy: Option<ProxyDraft>,
     pub import: Option<Import>,
+    pub tailscale_exit: bool,
 }
 
 fn where_vpn_files_are() -> Vec<PathBuf> {
@@ -365,6 +374,22 @@ impl Draft {
                 Some(Command::ImportVpn(path))
             }
             NetworkMsg::Wired(on) => Some(Command::SetWired(on)),
+            NetworkMsg::TailscaleToggle(on) => Some(Command::SetTailscale(on)),
+            NetworkMsg::TailscaleExitForm => {
+                self.tailscale_exit = !self.tailscale_exit;
+                None
+            }
+            NetworkMsg::TailscaleExitNode(id) => {
+                self.tailscale_exit = false;
+                Some(Command::SetTailscaleExitNode(id))
+            }
+            NetworkMsg::TailscaleAllowLan(allow) => Some(Command::SetTailscaleAllowLan(allow)),
+            NetworkMsg::TailscalePrefs(prefs) => Some(Command::SetTailscalePrefs(prefs)),
+            NetworkMsg::TailscaleLogin => Some(Command::TailscaleLogin),
+            NetworkMsg::TailscaleLogout => Some(Command::TailscaleLogout),
+            NetworkMsg::TailscaleCopyOperator => Some(Command::CopyText(Secret::new(
+                "sudo tailscale set --operator=$USER",
+            ))),
             NetworkMsg::Form => {
                 self.form = self.form.is_none().then(Form::default);
                 None

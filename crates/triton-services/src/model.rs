@@ -217,6 +217,108 @@ pub struct Vpn {
     pub state: LinkState,
 }
 
+/// Lifecycle state reported by `tailscaled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TailscaleState {
+    #[default]
+    NoState,
+    NeedsLogin,
+    NeedsMachineAuth,
+    Stopped,
+    Starting,
+    Running,
+}
+
+/// One node on the tailnet (either this device or a peer).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TailscalePeer {
+    /// Stable node ID (used for exit node selection).
+    pub id: String,
+    /// Short hostname (first label of MagicDNS name, falling back to OS hostname).
+    pub hostname: String,
+    /// Full MagicDNS name without trailing dot.
+    pub dns_name: String,
+    /// Primary IPv4 tailnet address (`100.x.y.z`), if assigned.
+    pub ip: String,
+    /// Primary IPv6 tailnet address, if assigned.
+    pub ipv6: String,
+    /// OS identifier (`linux`, `android`, `ios`, `macos`, `windows`, etc.).
+    pub os: String,
+    pub online: bool,
+    /// `true` when traffic goes direct (peer has a current endpoint address).
+    pub direct: bool,
+    /// DERP relay region name or code when relayed (empty when none).
+    pub relay: String,
+    /// When an offline peer was last seen.
+    pub last_seen: Option<jiff::Timestamp>,
+    /// Currently active exit node.
+    pub exit_node: bool,
+    /// Advertises itself as an exit node option.
+    pub exit_node_option: bool,
+    /// City/country location advertised by the node, if any.
+    pub location: String,
+    /// Measured round-trip latency in milliseconds, if known.
+    pub latency_ms: Option<u32>,
+    /// Node tags (e.g. `tag:server`).
+    pub tags: Vec<String>,
+}
+
+/// Editable Tailscale preferences surfaced in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TailscalePrefs {
+    pub accept_dns: bool,
+    pub accept_routes: bool,
+    pub shields_up: bool,
+    pub run_ssh: bool,
+}
+
+/// Snapshot of `tailscaled` state when the daemon is reachable.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Tailscale {
+    pub state: TailscaleState,
+    /// Tailnet display name (e.g. `sid@` or organization name).
+    pub tailnet: String,
+    pub magic_dns_suffix: String,
+    pub self_node: Option<TailscalePeer>,
+    /// Peers sorted online first, then case-insensitive hostname.
+    pub peers: Vec<TailscalePeer>,
+    /// Stable ID of the currently selected exit node, if any.
+    pub exit_node_id: Option<String>,
+    pub allow_lan_access: bool,
+    pub prefs: TailscalePrefs,
+    /// `true` when this user is allowed to edit prefs on `tailscaled`.
+    pub can_operate: bool,
+    /// Interactive login URL emitted on the IPN bus while signing in.
+    pub auth_url: Option<String>,
+}
+
+impl Tailscale {
+    pub fn is_running(&self) -> bool {
+        self.state == TailscaleState::Running
+    }
+
+    /// `true` while connected or connecting (so toggling turns it off).
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.state,
+            TailscaleState::Running | TailscaleState::Starting
+        )
+    }
+
+    pub fn online_count(&self) -> usize {
+        self.peers.iter().filter(|p| p.online).count()
+    }
+
+    pub fn active_exit_node(&self) -> Option<&TailscalePeer> {
+        let id = self.exit_node_id.as_deref()?;
+        self.peers.iter().find(|p| p.id == id || p.exit_node)
+    }
+
+    pub fn exit_node_options(&self) -> impl Iterator<Item = &TailscalePeer> {
+        self.peers.iter().filter(|p| p.exit_node_option)
+    }
+}
+
 /// An external monitor whose brightness can be set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Monitor {
@@ -842,6 +944,8 @@ system_state! {
     /// `None` until a place is given and answered for.
     weather: Option<Weather> => Weather,
     places: Option<Places> => Places,
+    /// `None` when `tailscaled` is not running or unreachable.
+    tailscale: Option<Box<Tailscale>> => Tailscale,
 }
 
 /// Who is asking.
@@ -1269,6 +1373,18 @@ pub enum Command {
     AuthCancel(PromptId),
     /// Capture one-shot thumbnails for these niri window ids.
     CaptureWindows(Vec<u64>),
+    /// Connect or disconnect Tailscale (`WantRunning`).
+    SetTailscale(bool),
+    /// Use this peer ID as exit node, or `None` to stop using an exit node.
+    SetTailscaleExitNode(Option<String>),
+    /// Allow local LAN access while routing through an exit node.
+    SetTailscaleAllowLan(bool),
+    /// Update Tailscale preferences (DNS, subnet routes, shields up, SSH).
+    SetTailscalePrefs(TailscalePrefs),
+    /// Begin interactive login; `tailscaled` emits `auth_url` on the IPN bus.
+    TailscaleLogin,
+    /// Sign out of the current tailnet.
+    TailscaleLogout,
 }
 
 /// What did not happen.
@@ -1307,6 +1423,8 @@ pub enum Failure {
     Media,
     /// Clicking a background app's icon or menu.
     Tray,
+    /// Changing Tailscale connection, exit node, or preferences.
+    Tailscale,
 }
 
 /// A place on Earth, in degrees.

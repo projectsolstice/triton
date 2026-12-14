@@ -720,3 +720,106 @@ fn a_reading_tile_turns_the_popout_into_its_graph() {
         Some(triton::monitor::Device::Cpu)
     );
 }
+
+#[test]
+fn tailscale_tile_hides_when_daemon_absent_and_drills_into_controls() {
+    let mut rig = Rig::open();
+    rig.shell.state_mut().clock =
+        triton::clock::Clock::fixed(1_760_521_260, 0, 0, rig.session.now());
+    // Demo state has Tailscale running with 3 online peers out of 5.
+    assert!(rig.session.hit_rect("qs-tailscale").is_some());
+    assert!(rig.tree().contains("On · 3 online"));
+
+    // Drill into Tailscale page.
+    rig.drill("qs-tailscale");
+    assert_eq!(rig.page(), Page::Tailscale);
+    let tree = rig.tree();
+    assert!(tree.contains("zenbook"));
+    assert!(tree.contains("100.101.7.42"));
+    assert!(tree.contains("Online 3"));
+    assert!(tree.contains("All 5"));
+    assert!(tree.contains("homeserver"));
+    assert!(
+        !tree.contains("ipad"),
+        "offline peer hidden by Online filter"
+    );
+
+    // Switch filter to All: offline peers appear with relative last-seen.
+    rig.tap_node(NodeKey::named("qs-tailscale-filter").child(("seg cell", 1usize)));
+    let all_tree = rig.tree();
+    assert!(all_tree.contains("ipad"));
+    assert!(all_tree.contains("last seen 2 h ago"));
+
+    // Open Exit node picker, verify latency, select homeserver.
+    rig.tap("qs-tailscale-exit");
+    assert!(rig.tree().contains("Exit node"));
+    assert!(rig.tree().contains("Mumbai · 12 ms"));
+    rig.tap("qs-ts-exit-peer-homeserver");
+    assert!(rig.sent().contains(&Command::SetTailscaleExitNode(Some(
+        "peer-homeserver".to_owned()
+    ))));
+    assert!(rig.tree().contains("homeserver"));
+
+    // Toggle Allow LAN access.
+    rig.tap("qs-tailscale-lan");
+    assert!(rig.sent().contains(&Command::SetTailscaleAllowLan(true)));
+
+    // Copy peer IP updates clipboard and shows inline feedback.
+    rig.tap("qs-ts-peer-peer-homeserver");
+    assert!(
+        rig.sent()
+            .contains(&Command::CopyText(Secret::new("100.88.3.10")))
+    );
+    assert!(rig.tree().contains("Copied 100.88.3.10"));
+
+    // Esc returns from Tailscale page to Main; tile shows exit node subtitle.
+    rig.press(Key::Escape, None);
+    assert_eq!(rig.page(), Page::Main);
+    assert!(rig.tree().contains("Exit: homeserver"));
+
+    // When tailscaled is absent, the tile disappears completely.
+    rig.update(Update::Tailscale(None));
+    rig.render();
+    assert!(rig.session.hit_rect("qs-tailscale").is_none());
+}
+
+#[test]
+fn tailscale_logged_out_and_not_operator_states() {
+    let mut rig = Rig::open();
+    let mut ts = rig
+        .shell
+        .state()
+        .system
+        .tailscale
+        .clone()
+        .expect("demo tailscale");
+    ts.can_operate = false;
+    rig.update(Update::Tailscale(Some(ts.clone())));
+    rig.drill("qs-tailscale");
+    let tree = rig.tree();
+    assert!(tree.contains("sudo tailscale set --operator=$USER"));
+    // Still lists peers even when not operator, and Exit node is read-only.
+    assert!(tree.contains("homeserver"));
+    rig.tap("qs-tailscale-exit");
+    assert!(!rig.tree().contains("Mumbai · 12 ms"));
+
+    // Starting state can be cancelled by toggling the switch.
+    ts.can_operate = true;
+    ts.state = triton_services::TailscaleState::Starting;
+    rig.update(Update::Tailscale(Some(ts.clone())));
+    rig.render();
+    rig.tap("qs-tailscale-switch");
+    assert!(rig.sent().contains(&Command::SetTailscale(false)));
+
+    // Logged out state offers Log in button, which opens browser and closes panel.
+    ts.state = triton_services::TailscaleState::NeedsLogin;
+    rig.update(Update::Tailscale(Some(ts)));
+    rig.render();
+    assert!(rig.tree().contains("Not signed in to a tailnet"));
+    rig.tap("qs-tailscale-login");
+    assert!(rig.sent().contains(&Command::TailscaleLogin));
+    assert!(
+        !rig.is_open(),
+        "panel closes once the auth URL opens in the browser"
+    );
+}

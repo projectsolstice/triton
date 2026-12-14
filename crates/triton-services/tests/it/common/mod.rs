@@ -109,6 +109,7 @@ impl Bus {
             system_bus: Some(self.address.clone()),
             session_bus: Some(self.address.clone()),
             pulse_socket: Some(self.dir.path().join("no-pulse")),
+            tailscale_socket: self.dir.path().join("no-tailscale"),
             passwd: self.dir.path().join("no-passwd"),
             rfkill_device: self.dir.path().join("no-rfkill"),
             rfkill_root: self.dir.path().join("rfkill"),

@@ -734,6 +734,17 @@ impl TritonShell {
             QsMessage::ToggleAutoRotate => {
                 return self.set_rotation_lock(!self.state.prefs.rotation_lock);
             }
+            QsMessage::TailscaleSsh(target) => {
+                let mut cmd = self
+                    .state
+                    .terminal
+                    .clone()
+                    .unwrap_or_else(|| vec!["xdg-terminal-exec".to_owned()]);
+                cmd.push("ssh".to_owned());
+                cmd.push(target);
+                self.niri_action(crate::niri::ipc::NiriAction::Spawn(cmd));
+                return self.close_panel(now);
+            }
             _ => {}
         }
         if msg == QsMessage::ToggleDarkMode {
