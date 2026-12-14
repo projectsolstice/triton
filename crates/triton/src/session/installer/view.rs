@@ -92,17 +92,17 @@ pub(super) fn screen(app: &InstallerApp, ctx: &mut ViewContext<'_>) -> Part {
     };
 
     let body = match &app.step {
-        Step::Welcome => welcome_step(app),
-        Step::Disk => disk_step(app, ctx),
-        Step::Encryption => encryption_step(app, ctx),
-        Step::Confirm => confirm_step(app),
-        Step::Progress => progress_step(app, ctx),
-        Step::RecoveryKey { recovery_key, .. } => recovery_key_step(app, ctx, recovery_key),
+        Step::Welcome => None,
+        Step::Disk => Some(disk_step(app, ctx)),
+        Step::Encryption => Some(encryption_step(app, ctx)),
+        Step::Confirm => Some(confirm_step(app)),
+        Step::Progress => Some(progress_step(app, ctx)),
+        Step::RecoveryKey { recovery_key, .. } => Some(recovery_key_step(app, ctx, recovery_key)),
         Step::Complete {
             disk,
             encrypted,
             wifi_profiles_copied,
-        } => complete_step(app, disk, *encrypted, *wifi_profiles_copied),
+        } => Some(complete_step(app, disk, *encrypted, *wifi_profiles_copied)),
     };
 
     let (footer_left, footer_right) = footer_buttons(app, ctx);
@@ -112,8 +112,6 @@ pub(super) fn screen(app: &InstallerApp, ctx: &mut ViewContext<'_>) -> Part {
         ctx,
         SetupShell {
             root_key: "triton-installer",
-            os_name: os,
-            brand_tag: "Installer",
             mock: app.mock,
             progress,
             hero_icon,
@@ -129,10 +127,6 @@ pub(super) fn screen(app: &InstallerApp, ctx: &mut ViewContext<'_>) -> Part {
             footer_right,
         },
     )
-}
-
-fn welcome_step(_app: &InstallerApp) -> Part {
-    box_().w_full().h(1.0)
 }
 
 fn disk_step(app: &InstallerApp, ctx: &mut ViewContext<'_>) -> Part {

@@ -215,7 +215,18 @@ fn settings_floats_at_its_own_size() {
     );
     assert!(rules.contains("open-floating true"), "{rules}");
     assert!(rules.contains("blur true"), "{rules}");
-    assert!(!rules.contains("geometry-corner-radius"), "{rules}");
+    assert!(
+        rules.contains(
+            "match is-floating=true\n    geometry-corner-radius 12\n    clip-to-geometry true"
+        ),
+        "{rules}"
+    );
+    assert!(
+        rules.contains(
+            "match is-floating=false\n    geometry-corner-radius 0\n    clip-to-geometry false"
+        ),
+        "{rules}"
+    );
 }
 
 #[test]

@@ -87,6 +87,7 @@ fn autohide_enforces_reveal_fullscreen_and_hide_delays_with_a_top_zone() {
         5,
         "left, clock, weather, right, and the player while there is one"
     );
+    assert!(session.hit_rect("bar-weather-eDP-1").is_some());
     // The clock is at the exact centre, with the player 6px to its left.
     let clock = session.hit_rect("bar-island-clock-eDP-1").unwrap();
     assert!(
@@ -875,7 +876,15 @@ fn multi_output_autohide_isolates_reveal_timers_per_output() {
     session.advance(Duration::from_millis(900));
 
     session.render_surface(&mut shell, *bar_a, spec_a.sizing);
-    assert_eq!(session.frame().blur_rects.len(), 4);
+    // With no location configured, weather leaves no island beside the clock.
+    assert_eq!(session.frame().blur_rects.len(), 3);
+    for output in ["eDP-1", "DP-1"] {
+        assert!(
+            session
+                .hit_rect(&format!("bar-island-weather-{output}"))
+                .is_none()
+        );
+    }
 
     session.render_surface(&mut shell, *bar_b, spec_b.sizing);
     assert_eq!(session.frame().blur_rects.len(), 0);

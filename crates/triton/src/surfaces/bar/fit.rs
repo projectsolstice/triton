@@ -67,7 +67,7 @@ pub(super) fn fingerprint(
     state.clock.twelve_hour.hash(&mut h);
 
     // Weather.
-    state.weather.place.is_some().hash(&mut h);
+    (state.weather.show && state.weather.place.is_some()).hash(&mut h);
     if let Some(held) = &state.system.weather {
         true.hash(&mut h);
         held.now.code.hash(&mut h);

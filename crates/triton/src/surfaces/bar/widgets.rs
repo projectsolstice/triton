@@ -151,17 +151,17 @@ pub(crate) fn centre_shows(state: &ShellState, output_name: &str, view: CentreVi
     })
 }
 
-/// The sky and the temperature, which open the weather view; with no place
-/// set, the way to set one. Nothing before the first reading.
+/// Show weather only once the selected location has a reading.
 pub(super) fn view_weather(
     output_name: &str,
     state: &ShellState,
     at: Timestamp,
     anim: &mut triton_engine::Animator,
 ) -> Option<Element<ShellMessage>> {
-    if !state.weather.show {
+    if !state.weather.show || state.weather.place.is_none() {
         return None;
     }
+    let held = state.system.weather.as_ref()?;
     let theme = &state.theme;
     let scheme = &theme.scheme;
     let key = NodeKey::named(&format!("bar-weather-{output_name}"));
@@ -191,18 +191,6 @@ pub(super) fn view_weather(
         .gap(metric::weather::GAP)
         .items_center();
     let words = |text_of: String| text(text_of, FontSpec::from(TypeStyle::LABEL_L).tabular(), ink);
-    if state.weather.place.is_none() && !state.weather.automatic {
-        return Some(
-            item.child(icon(
-                Icon::LocationOff,
-                IconStyle::Outlined,
-                metric::weather::GLYPH,
-                ink,
-            ))
-            .child(words("Set location".to_owned())),
-        );
-    }
-    let held = state.system.weather.as_ref()?;
     let far = weather::imperial(state.weather.units, state.imperial);
     let (glyph, _) = weather::condition(held.now.code, held.now.day);
     let warning = weather::severe(held.now.code).then(|| {

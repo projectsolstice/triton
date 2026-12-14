@@ -106,8 +106,12 @@ impl WallpaperImage {
     /// Build a [`WallpaperImage`] from already-decoded RGBA8 pixels, computing
     /// [`Self::mean_luminance`] and [`Self::seed`].
     pub fn from_data(path: PathBuf, data: ImageData) -> Self {
-        let mean_luminance = mean_relative_luminance(&data);
         let seed = crate::theme::pipeline::extract_source_color(&data);
+        Self::with_seed(path, data, seed)
+    }
+
+    fn with_seed(path: PathBuf, data: ImageData, seed: Color) -> Self {
+        let mean_luminance = mean_relative_luminance(&data);
         Self {
             path,
             data,
@@ -146,6 +150,7 @@ impl WallpaperImage {
             path: path.clone(),
             source,
         })?;
+        let seed = crate::theme::pipeline::wallpaper_seed(&decoded);
         // Keep only what still covers the largest output.
         let (width, height) = (decoded.width(), decoded.height());
         let scale = f64::max(
@@ -160,7 +165,7 @@ impl WallpaperImage {
         let (width, height) = rgba.dimensions();
         let data = ImageData::from_rgba(width, height, rgba.into_raw())
             .ok_or(WallpaperError::InvalidData { path: path.clone() })?;
-        Ok(Self::from_data(path, data))
+        Ok(Self::with_seed(path, data, seed))
     }
 
     /// `true` when this wallpaper is bright enough to engage adaptive Mica alpha.

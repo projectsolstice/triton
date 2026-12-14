@@ -90,8 +90,6 @@ pub(super) fn screen(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
         ctx,
         SetupShell {
             root_key: "triton-oobe",
-            os_name: os,
-            brand_tag: "Setup",
             mock: app.mock,
             progress: Some(StepProgress {
                 current: step_index,
@@ -115,7 +113,7 @@ pub(super) fn screen(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
                     (Icon::PowerSettingsNew, "Shut down", OobeMsg::ShutDown),
                 ],
             }),
-            body,
+            body: Some(body),
             footer_left,
             footer_right,
         },

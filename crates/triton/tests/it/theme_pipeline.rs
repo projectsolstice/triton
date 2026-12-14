@@ -552,3 +552,30 @@ fn the_users_gtk_css_is_imported_into_not_replaced() {
         "@import url(\"triton.css\");\nwindow { color: red; }\n"
     );
 }
+
+#[test]
+fn a_small_blue_subject_outweighs_a_muted_foreground_and_black_sky() {
+    let mut image = solid_image(100, 100, [0, 0, 0, 255]);
+    image.rgba[..8000].copy_from_slice(&[161, 142, 148, 255].repeat(2000));
+    image.rgba[8000..8400].copy_from_slice(&[40, 105, 175, 255].repeat(100));
+    let seed = extract_source_color(&image);
+    assert!(seed.b > seed.g && seed.g > seed.r, "{}", hex6(seed));
+}
+
+#[test]
+fn fitting_a_wallpaper_to_different_outputs_preserves_its_accent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wall.png");
+    let picture = image::RgbaImage::from_fn(320, 180, |x, y| {
+        if x % 4 == 0 && y % 4 == 0 {
+            image::Rgba([40, 105, 175, 255])
+        } else {
+            image::Rgba([24, 24, 24, 255])
+        }
+    });
+    picture.save(&path).unwrap();
+    let small = WallpaperImage::decode(&path, (80, 45)).unwrap();
+    let full = WallpaperImage::decode(&path, (320, 180)).unwrap();
+    assert_ne!(small.data.width, full.data.width);
+    assert_eq!(small.seed, full.seed);
+}
