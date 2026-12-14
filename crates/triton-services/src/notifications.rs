@@ -13,6 +13,8 @@ use tracing::{debug, warn};
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, OwnedVariant, interface};
 
+mod updates;
+
 use crate::dbus;
 use crate::model::Event;
 use crate::model::{
@@ -389,6 +391,7 @@ pub(crate) async fn run(conn: Connection, mut commands: mpsc::Receiver<Command>,
         warn!(%err, "cannot be the notification server; is another daemon running?");
         return;
     }
+    tokio::spawn(updates::run(conn.clone()));
     let emitter = match SignalEmitter::new(&conn, PATH) {
         Ok(emitter) => emitter,
         Err(err) => {
