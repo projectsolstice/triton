@@ -225,6 +225,21 @@ thread_local! {
     static MEASURE_CACHE: RefCell<MeasureCache> = RefCell::new(MeasureCache::default());
 }
 
+fn measure_cached<M>(
+    key: Option<NodeKey>,
+    root: &Element<M>,
+    max_space: (Option<f32>, Option<f32>),
+    text: &mut TextEngine,
+) -> (f32, f32) {
+    MEASURE_CACHE.with(|cache| {
+        if let Ok(mut cache) = cache.try_borrow_mut() {
+            cache.measure(key, root, max_space, text)
+        } else {
+            LayoutTree::new().measure(root, max_space, text)
+        }
+    })
+}
+
 /// Measure the natural logical size of `root` using Taffy + `TextEngine`,
 /// without emitting GPU commands. Reuses a thread-local retained [`LayoutTree`]
 /// keyed by `root.key` so repeated measurements across animation frames hit
@@ -234,13 +249,7 @@ pub fn measure_tree<M>(
     max_space: (Option<f32>, Option<f32>),
     text: &mut TextEngine,
 ) -> (f32, f32) {
-    MEASURE_CACHE.with(|cache| {
-        if let Ok(mut cache) = cache.try_borrow_mut() {
-            cache.measure(root.key, root, max_space, text)
-        } else {
-            LayoutTree::new().measure(root, max_space, text)
-        }
-    })
+    measure_cached(root.key, root, max_space, text)
 }
 
 /// Like [`measure_tree`], retaining a dedicated [`LayoutTree`] slot under
@@ -252,13 +261,7 @@ pub fn measure_tree_keyed<M>(
     max_space: (Option<f32>, Option<f32>),
     text: &mut TextEngine,
 ) -> (f32, f32) {
-    MEASURE_CACHE.with(|cache| {
-        if let Ok(mut cache) = cache.try_borrow_mut() {
-            cache.measure(Some(key), root, max_space, text)
-        } else {
-            LayoutTree::new().measure(root, max_space, text)
-        }
-    })
+    measure_cached(Some(key), root, max_space, text)
 }
 
 /// Layout and paint `root` into `draw_list`, returning a [`BuiltFrame`] with

@@ -9,7 +9,7 @@ use triton_design::shape::RADII;
 use triton_design::typography::TypeStyle;
 use triton_engine::{
     DragPhase, Edges, Element, ImageStyle, NodeKey, Rect, SubtreeTransform, ViewContext, box_, col,
-    image, measure_tree, row, text,
+    image, measure_tree_keyed, row, text,
 };
 use triton_kit::{Menu, MenuEntry, MenuItem, Orientation, divider, menu, panel, shadow_gutter};
 
@@ -480,7 +480,12 @@ fn tooltip_pill(
         .visual
         .shadow
         .map_or(Edges::ZERO, triton_engine::DropShadow::gutter);
-    let size = measure_tree(&card, (None, None), ctx.text);
+    let size = measure_tree_keyed(
+        NodeKey::named("dock-tooltip-measure"),
+        &card,
+        (None, None),
+        ctx.text,
+    );
     let placed = trigger.popover(size, viewport);
     shadow_gutter(card).input_transparent().absolute().inset_xy(
         (placed.x - gutter.left).max(0.0),
@@ -615,7 +620,12 @@ fn context_menu_overlay(
         .visual
         .shadow
         .map_or(Edges::ZERO, triton_engine::DropShadow::gutter);
-    let size = measure_tree(&card, (None, None), ctx.text);
+    let size = measure_tree_keyed(
+        NodeKey::named("dock-menu-measure"),
+        &card,
+        (None, None),
+        ctx.text,
+    );
     let trigger = Rect::new(
         open.anchor_x - 1.0,
         pill_top - m::MENU_GAP,

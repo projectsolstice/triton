@@ -327,15 +327,17 @@ mod tests {
     }
 
     #[test]
-    fn outward_search_matches_brute_force_exactly() {
+    fn outward_search_and_mirroring_match_brute_force() {
+        let lut = bake_smooth_corner_lut(TEST_SMOOTHING);
         let polyline = sample_corner_polyline(TEST_SMOOTHING);
         let extent = lut_extent(TEST_SMOOTHING);
-        for row in (0..LUT_SIZE as usize).step_by(17) {
-            let qy = (row as f32 / (LUT_SIZE - 1) as f32) * extent;
-            for col in (row..LUT_SIZE as usize).step_by(17) {
-                let qx = (col as f32 / (LUT_SIZE - 1) as f32) * extent;
-                let (seed, y_curve) = curve_seg_and_y_at_x(qx, &polyline);
-                let fast = signed_distance_to_corner(qx, qy, seed, y_curve, &polyline);
+        let size = LUT_SIZE as usize;
+        let denom = (LUT_SIZE - 1) as f32;
+        for row in (0..size).step_by(17) {
+            let qy = (row as f32 / denom) * extent;
+            for col in (0..size).step_by(17) {
+                let qx = (col as f32 / denom) * extent;
+                let (_, y_curve) = curve_seg_and_y_at_x(qx, &polyline);
                 let brute_sq = polyline
                     .windows(2)
                     .map(|seg| point_segment_dist_sq(qx, qy, seg[0], seg[1]))
@@ -345,9 +347,11 @@ mod tests {
                 } else {
                     brute_sq.sqrt()
                 };
+                let expected = encode_lut_distance(brute);
+                let actual = lut[row * size + col];
                 assert!(
-                    (fast - brute).abs() < 1e-6,
-                    "mismatch at ({col}, {row}): fast={fast} brute={brute}"
+                    actual.abs_diff(expected) <= 1,
+                    "mismatch at ({col}, {row}): actual={actual} expected={expected}"
                 );
             }
         }

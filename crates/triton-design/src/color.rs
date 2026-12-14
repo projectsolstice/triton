@@ -165,16 +165,26 @@ pub fn over(base: Color, color: Color, opacity: f32) -> Color {
     }
 }
 
+/// sRGB channel (`0.0..=1.0`) to linear-light value.
+fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// WCAG relative luminance of an opaque color.
 pub fn luminance(c: Color) -> f32 {
-    fn lin(v: f32) -> f32 {
-        if v <= 0.040_45 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    0.2126 * srgb_to_linear(c.r) + 0.7152 * srgb_to_linear(c.g) + 0.0722 * srgb_to_linear(c.b)
+}
+
+/// WCAG relative luminance of an opaque sRGB `u8` triple, backed by a
+/// 256-entry sRGB-to-linear lookup table for fast per-pixel image scans.
+pub fn luminance_rgb8(r: u8, g: u8, b: u8) -> f32 {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)));
+    0.2126 * lut[usize::from(r)] + 0.7152 * lut[usize::from(g)] + 0.0722 * lut[usize::from(b)]
 }
 
 /// WCAG contrast ratio between two opaque colors (1 to 21).

@@ -202,6 +202,30 @@ pub(super) fn paint_node<M>(
         scissor: clip_rect.map(|c| rect_to_scissor(c, scale)),
         edge_fade,
     };
+
+    // Cull offscreen subtrees in O(1) when neither this node nor any descendant
+    // can overflow its layout bounds or handle keyboard input.
+    if !pc.record_nodes
+        && pc.interaction.scroll_into_view.is_empty()
+        && let Some(clip) = clip_rect
+    {
+        let has_keys = elem.subtree_has_keys || elem.handlers.wants_keys();
+        let may_overflow = elem.subtree_may_overflow
+            || elem.visual.shadow.is_some()
+            || elem.visual.transform != SubtreeTransform::IDENTITY
+            || elem.scrollable
+            || elem.scrollable_x
+            || elem.handlers.on_drag_gesture.is_some();
+        if !has_keys
+            && !may_overflow
+            && at.screen.w > 0.0
+            && at.screen.h > 0.0
+            && at.screen.intersect(clip).is_empty()
+        {
+            return;
+        }
+    }
+
     let pivot = at.pivot();
 
     let own_mark = draw_list.mark();
@@ -244,7 +268,7 @@ pub(super) fn paint_node<M>(
     let cull_children = !pc.record_nodes
         && child_clip.is_some_and(Rect::is_empty)
         && pc.interaction.scroll_into_view.is_empty()
-        && !elem.children.iter().any(subtree_wants_keys);
+        && !elem.subtree_has_keys;
 
     if !cull_children {
         let child_origin = (local_rect.x - scroll.x, local_rect.y - scroll.y);
@@ -281,12 +305,6 @@ pub(super) fn paint_node<M>(
     }
 
     scroll::paint_scrollbars(&at, &elem, scroll, child_clip, pivot, draw_list);
-}
-
-fn subtree_wants_keys<M>(elem: &Element<M>) -> bool {
-    elem.handlers.on_key.is_some()
-        || elem.handlers.on_surface_key.is_some()
-        || elem.children.iter().any(subtree_wants_keys)
 }
 
 fn rect_contains(outer: Rect, inner: Rect) -> bool {
