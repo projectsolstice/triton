@@ -4,8 +4,10 @@ use crate::anim::Animator;
 use taffy::LayoutOutput;
 use taffy::prelude::*;
 
+use std::cell::RefCell;
+
 use super::paint::{Inherited, PaintCtx, paint_node};
-use super::{BuiltFrame, Element, ElementContent, InteractionState};
+use super::{BuiltFrame, Element, ElementContent, InteractionState, NodeKey};
 use crate::gpu::DrawList;
 use crate::image::ImageStore;
 use crate::style::FontSpec;
@@ -156,19 +158,110 @@ impl LayoutTree {
             draw_list,
             &mut frame,
         );
+        draw_list.coalesce();
         frame
     }
 }
 
+const MAX_MEASURE_TREES: usize = 32;
+
+struct MeasureEntry {
+    key: Option<NodeKey>,
+    font_epoch: u64,
+    last_use: u64,
+    tree: LayoutTree,
+}
+
+#[derive(Default)]
+struct MeasureCache {
+    entries: Vec<MeasureEntry>,
+    clock: u64,
+}
+
+impl MeasureCache {
+    fn measure<M>(
+        &mut self,
+        key: Option<NodeKey>,
+        root: &Element<M>,
+        max_space: (Option<f32>, Option<f32>),
+        text: &mut TextEngine,
+    ) -> (f32, f32) {
+        self.clock = self.clock.wrapping_add(1);
+        let now = self.clock;
+        let epoch = text.font_epoch();
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.key == key) {
+            entry.last_use = now;
+            if entry.font_epoch != epoch {
+                entry.tree.invalidate();
+                entry.font_epoch = epoch;
+            }
+            return entry.tree.measure(root, max_space, text);
+        }
+        let mut tree = if self.entries.len() >= MAX_MEASURE_TREES {
+            let victim = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.last_use)
+                .map_or(0, |(i, _)| i);
+            let mut old = self.entries.swap_remove(victim).tree;
+            old.invalidate();
+            old
+        } else {
+            LayoutTree::new().without_node_records()
+        };
+        let size = tree.measure(root, max_space, text);
+        self.entries.push(MeasureEntry {
+            key,
+            font_epoch: epoch,
+            last_use: now,
+            tree,
+        });
+        size
+    }
+}
+
+thread_local! {
+    static MEASURE_CACHE: RefCell<MeasureCache> = RefCell::new(MeasureCache::default());
+}
+
+fn measure_cached<M>(
+    key: Option<NodeKey>,
+    root: &Element<M>,
+    max_space: (Option<f32>, Option<f32>),
+    text: &mut TextEngine,
+) -> (f32, f32) {
+    MEASURE_CACHE.with(|cache| {
+        if let Ok(mut cache) = cache.try_borrow_mut() {
+            cache.measure(key, root, max_space, text)
+        } else {
+            LayoutTree::new().measure(root, max_space, text)
+        }
+    })
+}
+
 /// Measure the natural logical size of `root` using Taffy + `TextEngine`,
-/// without emitting GPU commands. Used by dynamic content-sized surfaces before
-/// configuring/resizing their Wayland layer surface.
+/// without emitting GPU commands. Reuses a thread-local retained [`LayoutTree`]
+/// keyed by `root.key` so repeated measurements across animation frames hit
+/// Taffy's layout cache without allocating a fresh tree.
 pub fn measure_tree<M>(
     root: &Element<M>,
     max_space: (Option<f32>, Option<f32>),
     text: &mut TextEngine,
 ) -> (f32, f32) {
-    LayoutTree::new().measure(root, max_space, text)
+    measure_cached(root.key, root, max_space, text)
+}
+
+/// Like [`measure_tree`], retaining a dedicated [`LayoutTree`] slot under
+/// `key` even when `root` itself has no `NodeKey` (e.g. per-card measurement
+/// inside a reflow stack or popout frame).
+pub fn measure_tree_keyed<M>(
+    key: NodeKey,
+    root: &Element<M>,
+    max_space: (Option<f32>, Option<f32>),
+    text: &mut TextEngine,
+) -> (f32, f32) {
+    measure_cached(Some(key), root, max_space, text)
 }
 
 /// Layout and paint `root` into `draw_list`, returning a [`BuiltFrame`] with

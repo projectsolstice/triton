@@ -180,7 +180,7 @@ pub fn mean_relative_luminance(data: &ImageData) -> f32 {
     }
     let mut sum = 0.0_f64;
     for px in data.rgba.as_chunks::<4>().0 {
-        let lum = color::luminance(Color::from_rgb8(px[0], px[1], px[2]));
+        let lum = color::luminance_rgb8(px[0], px[1], px[2]);
         sum += f64::from(lum) * (f64::from(px[3]) / 255.0);
     }
     (sum / pixels as f64) as f32

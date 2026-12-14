@@ -25,7 +25,7 @@ pub use input::{
     Chord, DragEvent, DragPhase, InputEvent, Key, Modifiers, PointerButton, ScrollDelta,
 };
 pub use interaction::{InteractionState, ScrollAlign};
-pub use layout::{LayoutTree, layout_and_paint, measure_tree};
+pub use layout::{LayoutTree, layout_and_paint, measure_tree, measure_tree_keyed};
 
 /// Stable widget identity used for hover, press, drag, focus, and scroll state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

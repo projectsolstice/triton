@@ -24,6 +24,7 @@ struct Dir {
 struct Index {
     inherits: Vec<String>,
     dirs: Vec<Dir>,
+    stamp: Stamp,
 }
 
 fn parse_index(text: &str) -> Index {
@@ -88,12 +89,16 @@ type Stamp = (Option<SystemTime>, u64, u64);
 /// Parsed `index.theme` files by path.
 type Parsed = Mutex<HashMap<PathBuf, (Stamp, Arc<Index>)>>;
 
+fn path_stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len(), meta.ino()))
+}
+
 /// `index.theme` at `path`, parsed once for as long as the file stays the
 /// same: themes are large, and every icon looks through several.
 fn read_index(path: &Path) -> Option<Arc<Index>> {
     static PARSED: OnceLock<Parsed> = OnceLock::new();
-    let meta = std::fs::metadata(path).ok()?;
-    let stamp = (meta.modified().ok(), meta.len(), meta.ino());
+    let stamp = path_stamp(path)?;
     let parsed = PARSED.get_or_init(Mutex::default);
     if let Some((seen, index)) = parsed
         .lock()
@@ -103,12 +108,123 @@ fn read_index(path: &Path) -> Option<Arc<Index>> {
     {
         return Some(Arc::clone(index));
     }
-    let index = Arc::new(parse_index(&std::fs::read_to_string(path).ok()?));
+    let mut parsed_index = parse_index(&std::fs::read_to_string(path).ok()?);
+    parsed_index.stamp = stamp;
+    let index = Arc::new(parsed_index);
     parsed
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(path.to_path_buf(), (stamp, Arc::clone(&index)));
     Some(index)
+}
+
+/// Icon file format, ordered by preference (vector before bitmap).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum IconFormat {
+    Svg,
+    Png,
+}
+
+impl IconFormat {
+    const fn ext(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Png => "png",
+        }
+    }
+}
+
+/// Every `.svg` / `.png` icon present under one `(root, theme)` directory tree,
+/// keyed by icon stem (`foo` for `foo.svg`), along with the directory stamps
+/// needed to detect added or removed icons inside any subdirectory.
+#[derive(Debug, Default)]
+struct ThemeFiles {
+    by_name: HashMap<String, Vec<(usize, IconFormat)>>,
+    dir_stamps: Vec<(PathBuf, Option<Stamp>)>,
+}
+
+impl ThemeFiles {
+    fn is_fresh(&self) -> bool {
+        self.dir_stamps
+            .iter()
+            .all(|(path, seen)| path_stamp(path) == *seen)
+    }
+}
+
+type FileCache = Mutex<HashMap<PathBuf, (Stamp, Option<Stamp>, Arc<ThemeFiles>)>>;
+
+fn scan_theme_files(theme_root: &Path, index: &Index) -> ThemeFiles {
+    let mut by_name: HashMap<String, Vec<(usize, IconFormat)>> = HashMap::new();
+    let mut dir_stamps = Vec::new();
+    if !theme_root.is_dir() {
+        return ThemeFiles {
+            by_name,
+            dir_stamps,
+        };
+    }
+    dir_stamps.reserve(index.dirs.len());
+    for (dir_idx, dir) in index.dirs.iter().enumerate() {
+        let dir_path = theme_root.join(&dir.path);
+        let stamp = path_stamp(&dir_path);
+        let Ok(entries) = std::fs::read_dir(&dir_path) else {
+            dir_stamps.push((dir_path, stamp));
+            continue;
+        };
+        dir_stamps.push((dir_path, stamp));
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let (stem, format) = if let Some(stem) = name.strip_suffix(".svg") {
+                (stem, IconFormat::Svg)
+            } else if let Some(stem) = name.strip_suffix(".png") {
+                (stem, IconFormat::Png)
+            } else {
+                continue;
+            };
+            // `read_dir` yields files and symlinks alike; follow symlinks only
+            // when needed (`file_type` is free on Linux/d_type for regular files).
+            let is_file = match entry.file_type() {
+                Ok(ft) if ft.is_file() => true,
+                Ok(ft) if ft.is_symlink() => entry.path().is_file(),
+                _ => false,
+            };
+            if is_file {
+                by_name
+                    .entry(stem.to_owned())
+                    .or_default()
+                    .push((dir_idx, format));
+            }
+        }
+    }
+    ThemeFiles {
+        by_name,
+        dir_stamps,
+    }
+}
+
+fn read_theme_files(theme_root: &Path, index: &Index) -> Arc<ThemeFiles> {
+    static FILES: OnceLock<FileCache> = OnceLock::new();
+    let root_stamp = path_stamp(theme_root);
+    let cache = FILES.get_or_init(Mutex::default);
+    let cached = cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(theme_root)
+        .filter(|(idx_stamp, seen_root, _)| *idx_stamp == index.stamp && *seen_root == root_stamp)
+        .map(|(_, _, files)| Arc::clone(files));
+    if let Some(files) = cached
+        && files.is_fresh()
+    {
+        return files;
+    }
+    let files = Arc::new(scan_theme_files(theme_root, index));
+    cache.lock().unwrap_or_else(PoisonError::into_inner).insert(
+        theme_root.to_path_buf(),
+        (index.stamp, root_stamp, Arc::clone(&files)),
+    );
+    files
 }
 
 /// Prefer vectors, then the smallest bitmap that is large enough, then the
@@ -166,17 +282,27 @@ impl Theme {
     }
 
     fn in_theme(&self, theme: &str, index: &Index, icon: &str, size: u32) -> Option<PathBuf> {
-        let mut dirs: Vec<&Dir> = index.dirs.iter().collect();
-        dirs.sort_by_key(|d| rank(d, size));
-        dirs.iter().find_map(|dir| {
-            self.roots.iter().find_map(|root| {
-                let base = root.join(theme).join(&dir.path);
-                ["svg", "png"]
-                    .iter()
-                    .map(|ext| base.join(format!("{icon}.{ext}")))
-                    .find(|path| path.is_file())
-            })
-        })
+        let mut best = None;
+        for (root_idx, root) in self.roots.iter().enumerate() {
+            let theme_root = root.join(theme);
+            let files = read_theme_files(&theme_root, index);
+            let Some(hits) = files.by_name.get(icon) else {
+                continue;
+            };
+            for &(dir_idx, format) in hits {
+                let candidate = (rank(&index.dirs[dir_idx], size), dir_idx, root_idx, format);
+                if best.is_none_or(|b| candidate < b) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        let (_, dir_idx, root_idx, format) = best?;
+        Some(
+            self.roots[root_idx]
+                .join(theme)
+                .join(&index.dirs[dir_idx].path)
+                .join(format!("{icon}.{}", format.ext())),
+        )
     }
 
     /// The file for `icon` (a theme name or an absolute path) best suited to
@@ -303,5 +429,28 @@ mod tests {
             &[("32x32/apps", 32, "Fixed"), ("128x128/apps", 128, "Fixed")],
         );
         assert_eq!(lookup.lookup("app", 128), Some(large));
+    }
+
+    #[test]
+    fn added_and_removed_icons_in_subdirs_invalidate_the_cache() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        theme(root, "mine", "", &[("48x48/apps", 48, "Fixed")]);
+        let existing = file(root, "mine/48x48/apps/existing.png");
+        let lookup = Theme {
+            roots: vec![root.to_path_buf()],
+            names: vec!["mine".to_owned()],
+            flat: Vec::new(),
+        };
+        assert_eq!(lookup.lookup("existing", 48), Some(existing.clone()));
+        assert_eq!(lookup.lookup("fresh", 48), None);
+
+        // Add a new icon inside the already-cached subdirectory.
+        let fresh = file(root, "mine/48x48/apps/fresh.svg");
+        assert_eq!(lookup.lookup("fresh", 48), Some(fresh));
+
+        // Remove the existing icon and confirm it is no longer returned.
+        std::fs::remove_file(&existing).expect("remove");
+        assert_eq!(lookup.lookup("existing", 48), None);
     }
 }

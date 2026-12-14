@@ -541,7 +541,10 @@ impl Gpu {
         atlas: &mut AtlasUpload<'_>,
     ) {
         let hi = i32::try_from(h.max(1)).unwrap_or(1);
-        let mut state = BatchState::default();
+        let mut state = BatchState {
+            scissor: Some(None),
+            ..BatchState::default()
+        };
         // SAFETY: Valid GLES3 context is current and the target is bound.
         unsafe {
             // Units 2 and 3 hold the same textures for every pass all frame.
@@ -576,7 +579,7 @@ impl Gpu {
                         instances,
                         ..
                     } => {
-                        self.apply_scissor(hi, scissor);
+                        self.apply_scissor_cached(&mut state, hi, scissor);
                         self.draw_quads_inner(&mut state, w, h, *edge_fade, instances);
                     }
                     DrawBatch::Glyphs {
@@ -585,7 +588,7 @@ impl Gpu {
                         instances,
                         ..
                     } => {
-                        self.apply_scissor(hi, scissor);
+                        self.apply_scissor_cached(&mut state, hi, scissor);
                         let coverage = match kind {
                             AtlasKind::Text => atlas.mask_tex(),
                             AtlasKind::Path => atlas.path_mask_tex(),
@@ -608,7 +611,7 @@ impl Gpu {
                             let tex1 = crossfade_to
                                 .and_then(|to| self.image_textures.get(&to))
                                 .map(|e| e.tex);
-                            self.apply_scissor(hi, scissor);
+                            self.apply_scissor_cached(&mut state, hi, scissor);
                             self.draw_images_inner(
                                 &mut state, w, h, *edge_fade, tex0, tex1, instances,
                             );
@@ -618,6 +621,20 @@ impl Gpu {
             }
             self.gl.bind_vertex_array(None);
         }
+    }
+
+    unsafe fn apply_scissor_cached(
+        &self,
+        state: &mut BatchState,
+        viewport_h: i32,
+        scissor: Option<ScissorRect>,
+    ) {
+        if state.scissor == Some(scissor) {
+            return;
+        }
+        // SAFETY: Caller holds a current GLES3 context.
+        unsafe { self.apply_scissor(viewport_h, scissor) };
+        state.scissor = Some(scissor);
     }
 
     unsafe fn apply_scissor(&self, viewport_h: i32, scissor: Option<ScissorRect>) {
@@ -672,8 +689,16 @@ impl Gpu {
         state.units01 = Some(textures);
     }
 
-    /// Set a pass's edge-fade and rounded-clip uniforms.
-    unsafe fn set_edge_fade(&self, locs: [Option<&glow::UniformLocation>; 4], ef: EdgeFade) {
+    /// Set a pass's edge-fade and rounded-clip uniforms when changed.
+    unsafe fn set_edge_fade(
+        &self,
+        cached: &mut Option<EdgeFade>,
+        locs: [Option<&glow::UniformLocation>; 4],
+        ef: EdgeFade,
+    ) {
+        if *cached == Some(ef) {
+            return;
+        }
         let gl = &self.gl;
         let [round_rect, round_radii, fade_rect, fade_widths] = locs;
         // SAFETY: Caller holds a current GLES3 context with the pass's
@@ -690,6 +715,7 @@ impl Gpu {
                 }
             }
         }
+        *cached = Some(ef);
     }
 
     /// Stream `data` into `bo` and draw one unit quad per instance through
@@ -729,6 +755,7 @@ impl Gpu {
         unsafe {
             self.use_program(state, self.quad_prog, self.view_loc_quad.as_ref(), w, h);
             self.set_edge_fade(
+                &mut state.quad_fade,
                 [
                     self.round_rect_loc_quad.as_ref(),
                     self.round_radii_loc_quad.as_ref(),
@@ -754,6 +781,7 @@ impl Gpu {
         unsafe {
             self.use_program(state, self.glyph_prog, self.view_loc_glyph.as_ref(), w, h);
             self.set_edge_fade(
+                &mut state.glyph_fade,
                 [
                     self.round_rect_loc_glyph.as_ref(),
                     self.round_radii_loc_glyph.as_ref(),
@@ -787,11 +815,16 @@ impl Gpu {
         // SAFETY: Caller holds a current GLES3 context and `images` is non-empty.
         unsafe {
             self.use_program(state, self.image_prog, self.view_loc_image.as_ref(), w, h);
-            if let Some(loc) = &self.has_tex1_loc {
-                self.gl
-                    .uniform_1_f32(Some(loc), if tex1.is_some() { 1.0 } else { 0.0 });
+            let has_tex1 = tex1.is_some();
+            if state.has_tex1 != Some(has_tex1) {
+                if let Some(loc) = &self.has_tex1_loc {
+                    self.gl
+                        .uniform_1_f32(Some(loc), if has_tex1 { 1.0 } else { 0.0 });
+                }
+                state.has_tex1 = Some(has_tex1);
             }
             self.set_edge_fade(
+                &mut state.image_fade,
                 [
                     self.round_rect_loc_image.as_ref(),
                     self.round_radii_loc_image.as_ref(),
@@ -821,8 +854,13 @@ const UNIT_RAMP: i32 = 3;
 #[derive(Default)]
 struct BatchState {
     program: Option<glow::Program>,
+    scissor: Option<Option<ScissorRect>>,
     /// Textures bound to units 0 and 1 (the glyph atlases or an image pair).
     units01: Option<[Option<glow::Texture>; 2]>,
+    quad_fade: Option<EdgeFade>,
+    glyph_fade: Option<EdgeFade>,
+    image_fade: Option<EdgeFade>,
+    has_tex1: Option<bool>,
 }
 
 /// Wire `vao` once: attribute 0 to the unit quad in `unit_vbo`, attributes

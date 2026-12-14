@@ -656,7 +656,12 @@ fn hang(
         (screen - 2. * side).max(0.),
         (ctx.logical_size.1 as f32 - top - side).max(0.),
     );
-    let size = triton_engine::measure_tree(&card, (Some(viewport.w), Some(viewport.h)), ctx.text);
+    let size = triton_engine::measure_tree_keyed(
+        NodeKey::named("popout-measure"),
+        &card,
+        (Some(viewport.w), Some(viewport.h)),
+        ctx.text,
+    );
     let center = anchor(panel.kind(), &panel.output, state, screen);
     let trigger = triton_engine::Rect::new(center, top, 0., 0.);
     let triton_engine::Rect {

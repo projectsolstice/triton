@@ -23,7 +23,7 @@ use triton_design::typography::TypeStyle;
 use triton_engine::{
     Edges, Element, ImageId, ImageStyle, NodeKey, Rgba, SubtreeTransform, SurfaceAnchor,
     SurfaceKeyboard, SurfaceLayer, SurfaceSize, SurfaceSpec, ViewContext, box_, col, icon, image,
-    measure_tree, row, text,
+    measure_tree_keyed, row, text,
 };
 use triton_kit::Theme;
 use triton_kit::{
@@ -249,7 +249,12 @@ pub fn view(
     } = payload_content(&state.payload, theme, saver, art, ctx);
     // One pill: it reshapes in place when the payload changes, so it springs
     // to the width its content takes.
-    let (width, _) = measure_tree(&element, (None, None), ctx.text);
+    let (width, _) = measure_tree_keyed(
+        NodeKey::named("osd-measure"),
+        &element,
+        (None, None),
+        ctx.text,
+    );
     let width = ctx.anim.spring_px(
         NodeKey::named("osd-width"),
         start + width + end,

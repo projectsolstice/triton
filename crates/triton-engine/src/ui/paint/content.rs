@@ -116,6 +116,9 @@ fn paint_box<M>(
         edge_fade,
         ..
     } = *at;
+    if !at.in_viewport() || placed.w <= 0.0 || placed.h <= 0.0 {
+        return;
+    }
     let (hover, press) = elem.key.map_or((0.0, 0.0), |key| {
         super::state_layer(
             pc,

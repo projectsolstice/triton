@@ -202,6 +202,30 @@ pub(super) fn paint_node<M>(
         scissor: clip_rect.map(|c| rect_to_scissor(c, scale)),
         edge_fade,
     };
+
+    // Cull offscreen subtrees in O(1) when neither this node nor any descendant
+    // can overflow its layout bounds or handle keyboard input.
+    if !pc.record_nodes
+        && pc.interaction.scroll_into_view.is_empty()
+        && let Some(clip) = clip_rect
+    {
+        let has_keys = elem.subtree_has_keys || elem.handlers.wants_keys();
+        let may_overflow = elem.subtree_may_overflow
+            || elem.visual.shadow.is_some()
+            || elem.visual.transform != SubtreeTransform::IDENTITY
+            || elem.scrollable
+            || elem.scrollable_x
+            || elem.handlers.on_drag_gesture.is_some();
+        if !has_keys
+            && !may_overflow
+            && at.screen.w > 0.0
+            && at.screen.h > 0.0
+            && at.screen.intersect(clip).is_empty()
+        {
+            return;
+        }
+    }
+
     let pivot = at.pivot();
 
     let own_mark = draw_list.mark();
@@ -226,7 +250,9 @@ pub(super) fn paint_node<M>(
     let scroll = scroll::resolve(pc, node_id, &layout, &elem, local_rect, frame);
     let child_edge_fade = scroll::child_edge_fade(&at, &elem, scroll);
 
-    if let Some(k) = elem.key {
+    if pc.record_nodes
+        && let Some(k) = elem.key
+    {
         pc.key_path.push(k);
     }
     hits::record_node(pc, &at, &elem, frame);
@@ -239,35 +265,42 @@ pub(super) fn paint_node<M>(
         frame,
     );
 
-    let child_origin = (local_rect.x - scroll.x, local_rect.y - scroll.y);
-    let child_scroll_ancestor = if elem.scrollable || elem.scrollable_x {
-        elem.key
-    } else {
-        scroll_ancestor
-    };
-    let children = std::mem::take(&mut elem.children);
-    let child_ids =
-        (0..tree.child_count(node_id)).filter_map(|i| tree.child_at_index(node_id, i).ok());
-    for (cid, child_elem) in child_ids.zip(children) {
-        paint_node(
-            pc,
-            cid,
-            child_elem,
-            Inherited {
-                origin: child_origin,
-                tf,
-                clip: child_clip,
-                edge_fade: child_edge_fade,
-                scroll_ancestor: child_scroll_ancestor,
-                blur_ancestor: child_blur_ancestor,
-                input_ancestor: child_input_ancestor,
-                pointer,
-            },
-            draw_list,
-            frame,
-        );
+    let cull_children = !pc.record_nodes
+        && child_clip.is_some_and(Rect::is_empty)
+        && pc.interaction.scroll_into_view.is_empty()
+        && !elem.subtree_has_keys;
+
+    if !cull_children {
+        let child_origin = (local_rect.x - scroll.x, local_rect.y - scroll.y);
+        let child_scroll_ancestor = if elem.scrollable || elem.scrollable_x {
+            elem.key
+        } else {
+            scroll_ancestor
+        };
+        let children = std::mem::take(&mut elem.children);
+        let child_ids =
+            (0..tree.child_count(node_id)).filter_map(|i| tree.child_at_index(node_id, i).ok());
+        for (cid, child_elem) in child_ids.zip(children) {
+            paint_node(
+                pc,
+                cid,
+                child_elem,
+                Inherited {
+                    origin: child_origin,
+                    tf,
+                    clip: child_clip,
+                    edge_fade: child_edge_fade,
+                    scroll_ancestor: child_scroll_ancestor,
+                    blur_ancestor: child_blur_ancestor,
+                    input_ancestor: child_input_ancestor,
+                    pointer,
+                },
+                draw_list,
+                frame,
+            );
+        }
     }
-    if elem.key.is_some() {
+    if pc.record_nodes && elem.key.is_some() {
         pc.key_path.pop();
     }
 

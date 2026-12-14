@@ -141,8 +141,12 @@ pub(super) fn record_hit<M>(
         || elem.hoverable
         || elem.track_pointer
         || elem.input_opaque;
-    let wants_keys = elem.handlers.on_key.is_some() || elem.handlers.on_surface_key.is_some();
-    if (pointer && wants_pointer) || wants_keys {
+    let wants_keys = elem.handlers.wants_keys();
+    let keep_offscreen = wants_keys
+        || elem.scrollable
+        || elem.scrollable_x
+        || elem.handlers.on_drag_gesture.is_some();
+    if ((pointer && wants_pointer) && (at.in_viewport() || keep_offscreen)) || wants_keys {
         let h = std::mem::take(&mut elem.handlers);
         frame.hits.push(HitEntry {
             key: elem.key,

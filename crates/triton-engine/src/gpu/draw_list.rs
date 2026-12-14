@@ -233,6 +233,14 @@ impl InstancePool {
             pool.push(v);
         }
     }
+
+    fn give_batch(&mut self, batch: DrawBatch) {
+        match batch {
+            DrawBatch::Quads { instances, .. } => Self::give(&mut self.quads, instances),
+            DrawBatch::Glyphs { instances, .. } => Self::give(&mut self.glyphs, instances),
+            DrawBatch::Images { instances, .. } => Self::give(&mut self.images, instances),
+        }
+    }
 }
 
 impl Clone for DrawList {
@@ -250,16 +258,44 @@ impl DrawList {
     pub fn clear(&mut self) {
         let pool = &mut self.pool;
         for batch in self.batches.drain(..) {
-            match batch {
-                DrawBatch::Quads { instances, .. } => {
-                    InstancePool::give(&mut pool.quads, instances)
+            pool.give_batch(batch);
+        }
+    }
+
+    /// Merge compatible non-overlapping batches so alternating quads and glyphs
+    /// (e.g. list rows, labelled buttons) render in fewer instanced draw calls
+    /// while preserving exact z-order wherever primitives overlap.
+    pub fn coalesce(&mut self) {
+        if self.batches.len() <= 1 {
+            return;
+        }
+        const LOOKBACK: usize = 16;
+        let old = std::mem::take(&mut self.batches);
+        let mut bounds: Vec<Option<DamageRect>> = Vec::with_capacity(old.len());
+        let pool = &mut self.pool;
+        for batch in old {
+            if batch.is_empty() {
+                pool.give_batch(batch);
+                continue;
+            }
+            let cand_bounds = batch.bounds();
+            let floor = self.batches.len().saturating_sub(LOOKBACK);
+            let mut target = None;
+            for j in (floor..self.batches.len()).rev() {
+                if batches_compatible(&self.batches[j], &batch) {
+                    target = Some(j);
+                    break;
                 }
-                DrawBatch::Glyphs { instances, .. } => {
-                    InstancePool::give(&mut pool.glyphs, instances);
+                if rects_overlap(bounds[j], cand_bounds) {
+                    break;
                 }
-                DrawBatch::Images { instances, .. } => {
-                    InstancePool::give(&mut pool.images, instances);
-                }
+            }
+            if let Some(j) = target {
+                merge_batch(&mut self.batches[j], batch, pool);
+                bounds[j] = union_opt(bounds[j], cand_bounds);
+            } else {
+                self.batches.push(batch);
+                bounds.push(cand_bounds);
             }
         }
     }
@@ -510,6 +546,31 @@ fn union_opt(a: Option<DamageRect>, b: Option<DamageRect>) -> Option<DamageRect>
         (Some(_), None) => a,
         (None, Some(_)) => b,
         (None, None) => None,
+    }
+}
+
+fn rects_overlap(a: Option<DamageRect>, b: Option<DamageRect>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => !a.intersect(b).is_empty(),
+        _ => false,
+    }
+}
+
+fn merge_batch(dst: &mut DrawBatch, src: DrawBatch, pool: &mut InstancePool) {
+    match (dst, src) {
+        (DrawBatch::Quads { instances: a, .. }, DrawBatch::Quads { instances: b, .. }) => {
+            a.extend_from_slice(&b);
+            InstancePool::give(&mut pool.quads, b);
+        }
+        (DrawBatch::Glyphs { instances: a, .. }, DrawBatch::Glyphs { instances: b, .. }) => {
+            a.extend_from_slice(&b);
+            InstancePool::give(&mut pool.glyphs, b);
+        }
+        (DrawBatch::Images { instances: a, .. }, DrawBatch::Images { instances: b, .. }) => {
+            a.extend_from_slice(&b);
+            InstancePool::give(&mut pool.images, b);
+        }
+        _ => {}
     }
 }
 

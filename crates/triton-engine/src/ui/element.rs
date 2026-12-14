@@ -154,6 +154,10 @@ impl<M> Handlers<M> {
             || self.on_middle_click.is_some()
             || self.on_drag_gesture.is_some()
     }
+
+    pub(super) fn wants_keys(&self) -> bool {
+        self.on_key.is_some() || self.on_surface_key.is_some()
+    }
 }
 
 impl<M> std::fmt::Debug for Handlers<M> {
@@ -304,6 +308,11 @@ pub struct Element<M> {
     pub wave: Option<(f32, f32)>,
     /// Optional edge-fade widths (logical px) applied to this element's children.
     pub edge_fade: Option<Edges>,
+    /// `true` when any descendant has a key handler (`on_key` / `on_surface_key`).
+    pub(super) subtree_has_keys: bool,
+    /// `true` when any descendant can paint/interact outside this node's box
+    /// (absolute positioning, shadow, transform, nested scroll, or drag gesture).
+    pub(super) subtree_may_overflow: bool,
 }
 
 /// Minimum compounded `SubtreeTransform` opacity required before emitting a
@@ -334,6 +343,8 @@ impl<M> Element<M> {
             captures_input: false,
             wave: None,
             edge_fade: None,
+            subtree_has_keys: false,
+            subtree_may_overflow: false,
         }
     }
 
@@ -349,10 +360,18 @@ impl<M> Element<M> {
         )
     }
 
-    fn adopt_child(&self, child: &mut Element<M>) {
+    fn adopt_child(&mut self, child: &mut Element<M>) {
         if self.scrollable || self.scrollable_x {
             child.layout.flex_shrink = 0.0;
         }
+        self.subtree_has_keys |= child.subtree_has_keys || child.handlers.wants_keys();
+        self.subtree_may_overflow |= child.subtree_may_overflow
+            || child.layout.position == Position::Absolute
+            || child.visual.shadow.is_some()
+            || child.visual.transform != SubtreeTransform::IDENTITY
+            || child.scrollable
+            || child.scrollable_x
+            || child.handlers.on_drag_gesture.is_some();
     }
 
     // ── identity & hierarchy ─────────────────────────────────────────────────

@@ -661,7 +661,8 @@ impl ReflowStack {
         key: NodeKey,
         ctx: &mut triton_engine::ViewContext<'_>,
     ) -> f32 {
-        let (_, height) = triton_engine::measure_tree(element, (Some(self.width), None), ctx.text);
+        let (_, height) =
+            triton_engine::measure_tree_keyed(key, element, (Some(self.width), None), ctx.text);
         let y = self.y;
         self.y += height + self.gap;
         ctx.anim.spring_px(key.child("y"), y, Spring::SPATIAL) - y
