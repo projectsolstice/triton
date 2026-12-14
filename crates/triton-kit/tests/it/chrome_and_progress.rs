@@ -1001,7 +1001,7 @@ impl WavySliderFixture {
     }
 
     fn handle_height(&self) -> f32 {
-        (self.stroke * 4.5).min(SIZE.hit_min.max(self.stroke * 4.5))
+        (self.stroke * 5.0).min(SIZE.hit_min.max(self.stroke * 5.0))
     }
 
     fn handle_cx(&self, value: f32) -> f32 {
@@ -1137,14 +1137,17 @@ fn wavy_slider_drag_seeks_narrows_handle_and_flattens_wave() {
     let handle = quads(&dl)
         .into_iter()
         .find(|q| {
-            q.misc[0] == KIND_FILL && fill_is(q, primary) && (q.dst[3] - handle_h).abs() < 1.0
+            q.misc[0] == KIND_FILL
+                && fill_is(q, primary)
+                && q.dst[3] >= handle_h - 1.0
+                && q.dst[3] <= handle_h + 2.5
         })
         .expect("handle quad present");
     assert!(
         handle.dst[2] < fx.stroke * 0.75,
         "handle narrows on press/drag ({}px -> {}px), got {}px",
         fx.stroke,
-        fx.stroke * 0.5,
+        fx.stroke * 0.625,
         handle.dst[2]
     );
     let played = fx.active_capsules(&dl, target);

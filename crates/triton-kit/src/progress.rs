@@ -201,14 +201,9 @@ pub fn wavy_progress<M>(
             let amp = amplitude(key, waving, Spring::SPATIAL, anim);
             let head = width * p;
             let angle = value_phase(p, anim);
-            let root = line.root().child_opt(line.wave(
-                0.0,
-                head,
-                amp,
-                LINEAR_WAVELENGTH,
-                angle,
-                LINEAR_WAVELENGTH * 0.5,
-            ));
+            let root =
+                line.root()
+                    .child_opt(line.wave(0.0, head, amp, LINEAR_WAVELENGTH, angle, 0.0));
             if p >= 1.0 - f32::EPSILON {
                 root
             } else {
@@ -301,14 +296,13 @@ impl WavySlider {
 
 /// Material 3 Expressive wavy slider (Android `SquigglyProgress` + M3E handle):
 ///
-/// - **Playing (`waving` and not held):** the active track is a travelling
-///   softened wave (`power = 0.8`) that tapers cleanly to the centreline before
-///   the handle gap.
+/// - **Playing (`waving` and not held):** the active track is a smooth
+///   travelling sine wave.
 /// - **Paused or actively scrubbed:** the wave smoothly flattens into a crisp
 ///   straight line with zero phase jump and rests at **0 fps** once settled.
-/// - **Handle:** upright pill that narrows from `stroke` to `stroke * 0.5` on
-///   press/drag (`Spring::SPATIAL_EXPRESSIVE_FAST`) with a soft state-layer
-///   halo, 1:1 pointer tracking during drag, and spring handoff on release.
+/// - **Handle:** upright pill that subtly pinches and stretches on press/drag
+///   (`Spring::SPATIAL_EXPRESSIVE_FAST`) with a pill-shaped state-layer halo,
+///   1:1 pointer tracking during drag, and spring handoff on release.
 pub fn wavy_slider<M: 'static>(
     spec: WavySlider,
     theme: &Theme,
@@ -326,8 +320,8 @@ pub fn wavy_slider<M: 'static>(
         seekable,
     } = spec;
     let total_w = width.max(SIZE.hit_min);
-    let height = SIZE.hit_min.max(stroke * 4.5);
-    let handle_h = (stroke * 4.5).min(height);
+    let height = SIZE.hit_min.max(stroke * 5.0);
+    let handle_rest_h = (stroke * 5.0).min(height);
     let handle_rest_w = stroke;
 
     let inactive_col = match surface {
@@ -347,19 +341,16 @@ pub fn wavy_slider<M: 'static>(
 
     let handle_cx = drag_handoff_px(key, dragging, target_cx, anim);
 
-    // M3E handle pinch: narrows 4px → 2px on press/drag.
-    let target_hw = if active_press {
-        (handle_rest_w * 0.5).max(2.0)
-    } else {
-        handle_rest_w
-    };
-    let handle_w = anim
+    // Subtle M3E handle pinch + 2px vertical stretch on press/drag.
+    let pinch = anim
         .spring(
-            key.child("handle-w"),
-            target_hw,
+            key.child("pinch"),
+            f32::from(active_press),
             Spring::SPATIAL_EXPRESSIVE_FAST,
         )
-        .clamp(1.5, handle_rest_w * 1.25);
+        .clamp(0.0, 1.15);
+    let handle_w = (handle_rest_w - (handle_rest_w * 0.375) * pinch).max(2.5);
+    let handle_h = (handle_rest_h + 2.0 * pinch.clamp(0.0, 1.0)).min(height);
 
     // M3E wave rule: wavy only while actively playing and not being scrubbed.
     // Amplitude is a shape property, so it uses a critically damped SPATIAL
@@ -376,15 +367,14 @@ pub fn wavy_slider<M: 'static>(
     };
 
     let halo_a = state_layer_alpha(key, !seekable, interaction, anim);
+    let halo_w = handle_w + 10.0;
+    let halo_h = (handle_h + 6.0).min(line.height);
     let halo = (halo_a > 0.004).then(|| {
         box_()
             .absolute()
-            .inset_xy(
-                handle_cx - SIZE.hit_min * 0.5,
-                (line.height - SIZE.hit_min) * 0.5,
-            )
-            .size(SIZE.hit_min, SIZE.hit_min)
-            .rounded(Corners::all(SIZE.hit_min * 0.5))
+            .inset_xy(handle_cx - halo_w * 0.5, (line.height - halo_h) * 0.5)
+            .size(halo_w, halo_h)
+            .rounded(Corners::all(halo_w * 0.5))
             .smoothing(0.0)
             .bg(line.active.with_alpha(halo_a))
     });
@@ -409,22 +399,17 @@ pub fn wavy_slider<M: 'static>(
         });
     }
 
-    let root = root.child_opt(halo).child_opt(line.wave(
-        0.0,
-        left_end,
-        amp,
-        LINEAR_WAVELENGTH,
-        angle,
-        LINEAR_WAVELENGTH * 0.5,
-    ));
-    line.rest(right_start, root).child(
-        box_()
-            .size(handle_w, handle_h)
-            .pill(handle_w)
-            .bg(line.active)
-            .absolute()
-            .inset_xy(handle_cx - handle_w * 0.5, (line.height - handle_h) * 0.5),
-    )
+    root.child_opt(halo)
+        .child_opt(line.wave(0.0, left_end, amp, LINEAR_WAVELENGTH, angle, 0.0))
+        .child_opt(line.flat(right_start, total_w, line.track))
+        .child(
+            box_()
+                .size(handle_w, handle_h)
+                .pill(handle_w)
+                .bg(line.active)
+                .absolute()
+                .inset_xy(handle_cx - handle_w * 0.5, (line.height - handle_h) * 0.5),
+        )
 }
 
 /// Points of a flat arc from `from` to `to` (radians clockwise from 12
