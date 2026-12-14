@@ -393,6 +393,7 @@ fn headless_session_renders_shell_app_surface_directly() {
 
 #[test]
 fn offscreen_gpu_renders_sdf_quad_shadow_text_and_valid_png() {
+    let _display = crate::lock_egl();
     let mut renderer = HeadlessRenderer::new().expect("headless EGL/GLES3 must initialize");
     let mut session = HeadlessSession::<()>::new((200.0, 140.0), 1.0);
 
@@ -689,6 +690,7 @@ fn absolute_inset_all_resolves_against_direct_parent_not_root() {
 
 #[test]
 fn smooth_corner_shadow_decays_cleanly_without_clamped_square_halo() {
+    let _display = crate::lock_egl();
     let mut renderer = HeadlessRenderer::new().expect("headless EGL/GLES3 must initialize");
     let mut session = HeadlessSession::<()>::new((320.0, 240.0), 1.0);
 

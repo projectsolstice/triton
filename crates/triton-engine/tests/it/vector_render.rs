@@ -31,6 +31,7 @@ impl Shot {
 }
 
 fn shoot<M>(name: &str, session: &mut HeadlessSession<M>) -> Shot {
+    let _display = crate::lock_egl();
     let mut renderer = HeadlessRenderer::new().expect("headless EGL/GLES3 must initialize");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vector-render");
     std::fs::create_dir_all(&dir).expect("png dir");
@@ -246,6 +247,7 @@ fn moving_a_path_reuses_its_cached_mask() {
 /// link log if any program is broken.
 #[test]
 fn all_shader_programs_compile_and_link() {
+    let _display = crate::lock_egl();
     if let Err(e) = HeadlessRenderer::new() {
         panic!("shader programs failed to build: {e}");
     }
