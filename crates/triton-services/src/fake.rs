@@ -19,8 +19,9 @@ use crate::model::{
     HourWeather, Inhibitor, KeyboardLight, Link, LinkSettings, LinkState, Locks, MediaAction,
     MediaPlayer, Network, Notification, NotificationImage, NotificationTimeout, Orientation, Place,
     Places, Power, PowerProfile, PrintJob, Printer, PrinterState, Printers, PromptId, PromptKind,
-    Proxy, Repeat, SessionCaps, SystemState, TimeState, TrayEntry, TrayIcon, TrayItem, TrayMenu,
-    Update, Urgency, Vpn, Weather, WeatherNow, WifiSecurity,
+    Proxy, Repeat, SessionCaps, SystemState, Tailscale, TailscalePeer, TailscalePrefs,
+    TailscaleState, TimeState, TrayEntry, TrayIcon, TrayItem, TrayMenu, Update, Urgency, Vpn,
+    Weather, WeatherNow, WifiSecurity,
 };
 use crate::web::link_host;
 
@@ -222,6 +223,133 @@ pub fn state() -> SystemState {
         calendars: initial_calendars(),
         weather: Some(initial_weather()),
         places: None,
+        tailscale: Some(Box::new(initial_tailscale())),
+    }
+}
+
+/// Tailnet demo state matching `design/boards/Tailscale.dc.html`.
+fn initial_tailscale() -> Tailscale {
+    // Two hours and three days before the snapshot clock (2025-10-15T09:41:00Z).
+    let two_hours_ago = Timestamp::from_second(1_760_521_260 - 7_200).ok();
+    let three_days_ago = Timestamp::from_second(1_760_521_260 - 3 * 86_400).ok();
+    Tailscale {
+        state: TailscaleState::Running,
+        tailnet: "sid@".to_owned(),
+        magic_dns_suffix: "tail1a2b3.ts.net".to_owned(),
+        self_node: Some(TailscalePeer {
+            id: "self-zenbook".to_owned(),
+            hostname: "zenbook".to_owned(),
+            dns_name: "zenbook.tail1a2b3.ts.net".to_owned(),
+            ip: "100.101.7.42".to_owned(),
+            ipv6: "fd7a:115c:a1e0::1".to_owned(),
+            os: "linux".to_owned(),
+            online: true,
+            direct: true,
+            relay: String::new(),
+            last_seen: None,
+            exit_node: false,
+            exit_node_option: false,
+            location: String::new(),
+            latency_ms: None,
+            tags: Vec::new(),
+        }),
+        peers: vec![
+            TailscalePeer {
+                id: "peer-homeserver".to_owned(),
+                hostname: "homeserver".to_owned(),
+                dns_name: "homeserver.tail1a2b3.ts.net".to_owned(),
+                ip: "100.88.3.10".to_owned(),
+                ipv6: "fd7a:115c:a1e0::10".to_owned(),
+                os: "linux".to_owned(),
+                online: true,
+                direct: true,
+                relay: String::new(),
+                last_seen: None,
+                exit_node: false,
+                exit_node_option: true,
+                location: "Mumbai".to_owned(),
+                latency_ms: Some(12),
+                tags: vec!["tag:server".to_owned()],
+            },
+            TailscalePeer {
+                id: "peer-pixel9".to_owned(),
+                hostname: "pixel-9".to_owned(),
+                dns_name: "pixel-9.tail1a2b3.ts.net".to_owned(),
+                ip: "100.72.40.3".to_owned(),
+                ipv6: "fd7a:115c:a1e0::20".to_owned(),
+                os: "android".to_owned(),
+                online: true,
+                direct: false,
+                relay: "Bangalore".to_owned(),
+                last_seen: None,
+                exit_node: false,
+                exit_node_option: false,
+                location: String::new(),
+                latency_ms: None,
+                tags: Vec::new(),
+            },
+            TailscalePeer {
+                id: "peer-tower".to_owned(),
+                hostname: "tower".to_owned(),
+                dns_name: "tower.tail1a2b3.ts.net".to_owned(),
+                ip: "100.64.11.2".to_owned(),
+                ipv6: "fd7a:115c:a1e0::30".to_owned(),
+                os: "windows".to_owned(),
+                online: true,
+                direct: true,
+                relay: String::new(),
+                last_seen: None,
+                exit_node: false,
+                exit_node_option: true,
+                location: "Pune".to_owned(),
+                latency_ms: Some(31),
+                tags: Vec::new(),
+            },
+            TailscalePeer {
+                id: "peer-ipad".to_owned(),
+                hostname: "ipad".to_owned(),
+                dns_name: "ipad.tail1a2b3.ts.net".to_owned(),
+                ip: "100.91.18.5".to_owned(),
+                ipv6: String::new(),
+                os: "iOS".to_owned(),
+                online: false,
+                direct: false,
+                relay: String::new(),
+                last_seen: two_hours_ago,
+                exit_node: false,
+                exit_node_option: false,
+                location: String::new(),
+                latency_ms: None,
+                tags: Vec::new(),
+            },
+            TailscalePeer {
+                id: "peer-workstation".to_owned(),
+                hostname: "workstation".to_owned(),
+                dns_name: "workstation.tail1a2b3.ts.net".to_owned(),
+                ip: "100.115.4.19".to_owned(),
+                ipv6: String::new(),
+                os: "linux".to_owned(),
+                online: false,
+                direct: false,
+                relay: String::new(),
+                last_seen: three_days_ago,
+                exit_node: false,
+                exit_node_option: false,
+                location: String::new(),
+                latency_ms: None,
+                tags: Vec::new(),
+            },
+        ],
+        exit_node_id: None,
+        allow_lan_access: false,
+        prefs: TailscalePrefs {
+            accept_dns: true,
+            accept_routes: false,
+            shields_up: false,
+            run_ssh: false,
+        },
+        can_operate: true,
+        auth_url: None,
     }
 }
 
@@ -1020,6 +1148,16 @@ pub fn apply(current: &SystemState, command: &Command, now: SystemTime) -> Vec<U
         | Command::DisconnectDevice(..)
         | Command::TrustDevice(..)
         | Command::ForgetDevice(..) => bluetooth(&mut next.bluetooth, command),
+        Command::SetTailscale(..)
+        | Command::SetTailscaleExitNode(..)
+        | Command::SetTailscaleAllowLan(..)
+        | Command::SetTailscalePrefs(..)
+        | Command::TailscaleLogin
+        | Command::TailscaleLogout => {
+            if let Some(ts) = &mut next.tailscale {
+                tailscale_cmd(ts, command);
+            }
+        }
         Command::SetVolume(..)
         | Command::SetMuted(..)
         | Command::SetMicVolume(..)
@@ -1338,5 +1476,50 @@ fn media(players: &mut [MediaPlayer], id: &str, action: MediaAction) {
             player.position_us = 0;
             player.playing = true;
         }
+    }
+}
+
+fn tailscale_cmd(ts: &mut Tailscale, command: &Command) {
+    match command {
+        Command::SetTailscale(on) => {
+            if !ts.can_operate {
+                return;
+            }
+            ts.state = if *on {
+                TailscaleState::Running
+            } else {
+                TailscaleState::Stopped
+            };
+        }
+        Command::SetTailscaleExitNode(id) => {
+            if !ts.can_operate {
+                return;
+            }
+            ts.exit_node_id = id.clone();
+            for peer in &mut ts.peers {
+                peer.exit_node = id.as_deref() == Some(peer.id.as_str());
+            }
+        }
+        Command::SetTailscaleAllowLan(allow) => {
+            if ts.can_operate {
+                ts.allow_lan_access = *allow;
+            }
+        }
+        Command::SetTailscalePrefs(prefs) => {
+            if ts.can_operate {
+                ts.prefs = *prefs;
+            }
+        }
+        Command::TailscaleLogin => {
+            ts.auth_url = Some("https://login.tailscale.com/a/example".to_owned());
+        }
+        Command::TailscaleLogout if ts.can_operate => {
+            ts.state = TailscaleState::NeedsLogin;
+            ts.exit_node_id = None;
+            for peer in &mut ts.peers {
+                peer.exit_node = false;
+            }
+        }
+        _ => {}
     }
 }

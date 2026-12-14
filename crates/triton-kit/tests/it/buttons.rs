@@ -803,6 +803,7 @@ fn tile(on: bool, anim: &mut Animator) -> Element<Msg> {
         ToggleTile {
             key: "tile".into(),
             icon: Icon::Wifi,
+            lead: None,
             title: "Wi-Fi".into(),
             subtitle: Some("Neptuno-5G".into()),
             on,

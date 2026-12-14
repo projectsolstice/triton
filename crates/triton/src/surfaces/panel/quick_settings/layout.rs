@@ -9,6 +9,7 @@ use crate::monitor::Device;
 pub enum TileId {
     Wifi,
     Bluetooth,
+    Tailscale,
     Sound,
     Vpn,
     NightLight,
@@ -22,9 +23,10 @@ pub enum TileId {
 }
 
 impl TileId {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Wifi,
         Self::Bluetooth,
+        Self::Tailscale,
         Self::Sound,
         Self::Vpn,
         Self::NightLight,
@@ -45,6 +47,7 @@ impl TileId {
         match self {
             Self::Wifi => "wifi",
             Self::Bluetooth => "bluetooth",
+            Self::Tailscale => "tailscale",
             Self::Sound => "sound",
             Self::Vpn => "vpn",
             Self::NightLight => "night-light",
@@ -66,6 +69,7 @@ impl TileId {
         match self {
             Self::Wifi => "Wi-Fi",
             Self::Bluetooth => "Bluetooth",
+            Self::Tailscale => "Tailscale",
             Self::Sound => "Sound",
             Self::Vpn => "VPN",
             Self::NightLight => "Night light",
@@ -102,7 +106,7 @@ impl Default for Tiles {
     /// Every toggle, in the order they always had; no readings.
     fn default() -> Self {
         let mut places = [None; TileId::ALL.len()];
-        for (at, place) in places.iter_mut().take(10).enumerate() {
+        for (at, place) in places.iter_mut().take(11).enumerate() {
             *place = u8::try_from(at).ok();
         }
         Self { places }
@@ -215,7 +219,7 @@ mod tests {
         tiles.show(TileId::Reading(Device::Cpu), true);
         assert_eq!(tiles.shown().last(), Some(&TileId::Reading(Device::Cpu)));
         tiles.raise(TileId::Reading(Device::Cpu));
-        assert_eq!(tiles.shown()[9], TileId::Reading(Device::Cpu));
+        assert_eq!(tiles.shown()[10], TileId::Reading(Device::Cpu));
         tiles.show(TileId::Wifi, false);
         assert_eq!(tiles.shown()[0], TileId::Bluetooth);
         assert_eq!(Tiles::parse("sundial dark-mode"), {

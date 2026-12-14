@@ -54,6 +54,32 @@ fn page(
     theme: &Theme,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
+    page_with_header(
+        key,
+        title,
+        None,
+        QsMessage::Show(Page::Main),
+        trailing,
+        body,
+        theme,
+        ctx,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared slide-in page header supporting optional lead mark and custom back step"
+)]
+fn page_with_header(
+    key: &'static str,
+    title: &str,
+    lead: Option<Element<ShellMessage>>,
+    back_msg: QsMessage,
+    trailing: Rows,
+    body: Element<ShellMessage>,
+    theme: &Theme,
+    ctx: &mut ViewContext<'_>,
+) -> Element<ShellMessage> {
     let page_key = NodeKey::named(key);
     let enter = ctx
         .anim
@@ -63,19 +89,13 @@ fn page(
     } else {
         SLIDE * (1.0 - enter)
     };
-    let back = icon_action(
-        "qs-back",
-        Icon::ArrowBack,
-        false,
-        QsMessage::Show(Page::Main),
-        theme,
-        ctx,
-    );
+    let back = icon_action("qs-back", Icon::ArrowBack, false, back_msg, theme, ctx);
     let header = row()
         .gap(m::GAP)
         .items_center()
         .child(back)
-        .child(row().flex_1().child(text(
+        .child_opt(lead)
+        .child(row().flex_1().min_w(0.0).child(text(
             title.to_owned(),
             TypeStyle::TITLE_M,
             theme.scheme.on_surface,
@@ -200,8 +220,10 @@ fn entry(
 mod bluetooth;
 mod power_vpn;
 mod sound;
+mod tailscale;
 mod wifi;
 pub(crate) use bluetooth::*;
 pub(crate) use power_vpn::*;
 pub(crate) use sound::*;
+pub(crate) use tailscale::*;
 pub(crate) use wifi::*;

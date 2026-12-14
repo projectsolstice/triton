@@ -273,6 +273,8 @@ pub struct TritonShell {
     /// niri reloaded its config, which drops the sensor's turn of the
     /// built-in screen: the next read of the screens turns it again.
     reorient: bool,
+    /// User clicked Log in on Tailscale; open the browser once `auth_url` arrives.
+    tailscale_login_pending: bool,
     calendar_links: Vec<String>,
     /// The choices as the writer last wrote them, which it writes the next
     /// ones over.
@@ -343,6 +345,7 @@ impl TritonShell {
             awaiting_token: HashMap::new(),
             toasts_output: None,
             reorient: false,
+            tailscale_login_pending: false,
             calendar_links: Vec::new(),
             prefs_saved: std::sync::Arc::default(),
             before_preview: None,

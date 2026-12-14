@@ -22,7 +22,7 @@ use crate::weather::WeatherSource;
 use crate::{
     accounts, airplane, audio, bluetooth, calendar, capture, clipboard, ddc, desktop, drives, host,
     media, network, network_agent, night_light, notifications, polkit, power, printers, privacy,
-    session, sysmon, timedate, tray, weather,
+    session, sysmon, tailscale, timedate, tray, weather,
 };
 
 /// Shared by synchronous setup probes and long-running enrollment tasks.
@@ -139,6 +139,8 @@ pub struct Config {
     pub session_bus: Option<String>,
     /// PulseAudio native Unix socket; `None` uses `$PULSE_SERVER` / `$XDG_RUNTIME_DIR/pulse/native`.
     pub pulse_socket: Option<PathBuf>,
+    /// `tailscaled` local API Unix socket (`/var/run/tailscale/tailscaled.sock`).
+    pub tailscale_socket: PathBuf,
     /// What changes the user's password.
     pub passwd: PathBuf,
     /// Kernel rfkill character device (`/dev/rfkill`).
@@ -180,6 +182,7 @@ impl Default for Config {
             system_bus: None,
             session_bus: None,
             pulse_socket: None,
+            tailscale_socket: PathBuf::from(tailscale::DEFAULT_SOCKET),
             passwd: PathBuf::from("passwd"),
             rfkill_device: PathBuf::from("/dev/rfkill"),
             rfkill_root: PathBuf::from("/sys/class/rfkill"),
@@ -260,6 +263,7 @@ enum Domain {
     Weather,
     Desktop,
     Capture,
+    Tailscale,
 }
 
 fn domain(command: &Command) -> Domain {
@@ -357,6 +361,12 @@ fn domain(command: &Command) -> Domain {
         Command::SetAirplane(_) => Domain::Airplane,
         Command::DetectMonitors | Command::SetMonitorBrightness(..) => Domain::Monitors,
         Command::CaptureWindows(_) => Domain::Capture,
+        Command::SetTailscale(_)
+        | Command::SetTailscaleExitNode(_)
+        | Command::SetTailscaleAllowLan(_)
+        | Command::SetTailscalePrefs(_)
+        | Command::TailscaleLogin
+        | Command::TailscaleLogout => Domain::Tailscale,
         Command::CopyClip(_)
         | Command::CopyText(_)
         | Command::PinClip(..)
@@ -477,6 +487,11 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
             config.rfkill_device,
             config.rfkill_root,
             route(Domain::Airplane),
+            sink.clone(),
+        ));
+        tokio::spawn(tailscale::run(
+            config.tailscale_socket,
+            route(Domain::Tailscale),
             sink.clone(),
         ));
         tokio::spawn(weather::run(
