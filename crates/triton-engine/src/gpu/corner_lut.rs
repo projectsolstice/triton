@@ -52,14 +52,24 @@ pub fn bake_smooth_corner_lut(smoothing: f32) -> Vec<u8> {
 
     let size = LUT_SIZE as usize;
     let denom = (LUT_SIZE - 1) as f32;
-    let mut data = Vec::with_capacity(size * size);
+    let coords: Vec<f32> = (0..size).map(|i| (i as f32 / denom) * extent).collect();
+    let curve: Vec<(usize, f32)> = coords
+        .iter()
+        .map(|&qx| curve_seg_and_y_at_x(qx, &polyline))
+        .collect();
+    let mut data = vec![0_u8; size * size];
 
+    // The smooth corner is symmetric across x = y, so compute only the upper
+    // triangle (col >= row) and mirror.
     for row in 0..size {
-        let qy = (row as f32 / denom) * extent;
-        for col in 0..size {
-            let qx = (col as f32 / denom) * extent;
-            let dist = signed_distance_to_corner(qx, qy, &polyline);
-            data.push(encode_lut_distance(dist));
+        let qy = coords[row];
+        for col in row..size {
+            let qx = coords[col];
+            let (seed, y_curve) = curve[col];
+            let dist = signed_distance_to_corner(qx, qy, seed, y_curve, &polyline);
+            let encoded = encode_lut_distance(dist);
+            data[row * size + col] = encoded;
+            data[col * size + row] = encoded;
         }
     }
 
@@ -146,18 +156,52 @@ fn eval_cubic(
     )
 }
 
-/// Computes the exact signed distance from `(qx, qy)` to the corner polyline.
+/// Computes the exact signed distance from `(qx, qy)` to the monotone corner
+/// polyline, expanding outward from `seed` and stopping once the horizontal
+/// lower bound exceeds the best squared distance found so far.
 /// Negative inside the shape, positive outside toward `(0, 0)`.
-fn signed_distance_to_corner(qx: f32, qy: f32, polyline: &[(f32, f32)]) -> f32 {
-    let mut min_dist_sq = f32::INFINITY;
-    for seg in polyline.windows(2) {
-        let d2 = point_segment_dist_sq(qx, qy, seg[0], seg[1]);
+fn signed_distance_to_corner(
+    qx: f32,
+    qy: f32,
+    seed: usize,
+    y_curve: f32,
+    polyline: &[(f32, f32)],
+) -> f32 {
+    let n_segs = polyline.len().saturating_sub(1);
+    if n_segs == 0 {
+        return 0.0;
+    }
+    let seed = seed.min(n_segs - 1);
+    let mut min_dist_sq = point_segment_dist_sq(qx, qy, polyline[seed], polyline[seed + 1]);
+
+    // `polyline` has monotonically non-increasing `x`, so for `i > seed` every
+    // subsequent segment lies at `x <= polyline[i].0`.
+    for i in (seed + 1)..n_segs {
+        let a = polyline[i];
+        let dx = qx - a.0;
+        if dx > 0.0 && dx * dx >= min_dist_sq {
+            break;
+        }
+        let d2 = point_segment_dist_sq(qx, qy, a, polyline[i + 1]);
         if d2 < min_dist_sq {
             min_dist_sq = d2;
         }
     }
+
+    // Symmetrically, for `i < seed` every earlier segment lies at `x >= polyline[i + 1].0`.
+    for i in (0..seed).rev() {
+        let b = polyline[i + 1];
+        let dx = b.0 - qx;
+        if dx > 0.0 && dx * dx >= min_dist_sq {
+            break;
+        }
+        let d2 = point_segment_dist_sq(qx, qy, polyline[i], b);
+        if d2 < min_dist_sq {
+            min_dist_sq = d2;
+        }
+    }
+
     let dist = min_dist_sq.sqrt();
-    let y_curve = curve_y_at_x(qx, polyline);
     if qy >= y_curve { -dist } else { dist }
 }
 
@@ -178,19 +222,20 @@ fn point_segment_dist_sq(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 
     ex * ex + ey * ey
 }
 
-/// Evaluates `y(x)` on the monotone polyline (sorted by non-increasing `x`).
-fn curve_y_at_x(qx: f32, polyline: &[(f32, f32)]) -> f32 {
+/// Returns `(segment_index, y(qx))` on the monotone polyline (sorted by non-increasing `x`).
+fn curve_seg_and_y_at_x(qx: f32, polyline: &[(f32, f32)]) -> (usize, f32) {
     let Some(&(first_x, first_y)) = polyline.first() else {
-        return 0.0;
+        return (0, 0.0);
     };
     if qx >= first_x {
-        return first_y;
+        return (0, first_y);
     }
     let Some(&(last_x, last_y)) = polyline.last() else {
-        return 0.0;
+        return (0, 0.0);
     };
+    let last_seg = polyline.len().saturating_sub(2);
     if qx <= last_x {
-        return last_y;
+        return (last_seg, last_y);
     }
 
     // Binary search for the segment [lo, lo + 1] with polyline[lo].0 >= qx >= polyline[lo + 1].0.
@@ -208,10 +253,10 @@ fn curve_y_at_x(qx: f32, polyline: &[(f32, f32)]) -> f32 {
     let (x1, y1) = polyline[hi];
     let span = x0 - x1;
     if span.abs() < 1e-12 {
-        return f32::midpoint(y0, y1);
+        return (lo, f32::midpoint(y0, y1));
     }
     let t = ((x0 - qx) / span).clamp(0.0, 1.0);
-    y0 + t * (y1 - y0)
+    (lo, y0 + t * (y1 - y0))
 }
 
 #[cfg(test)]
@@ -279,5 +324,32 @@ mod tests {
             (d_outer - expected).abs() < 0.02,
             "expected quarter-circle outer distance {expected}, got {d_outer}"
         );
+    }
+
+    #[test]
+    fn outward_search_matches_brute_force_exactly() {
+        let polyline = sample_corner_polyline(TEST_SMOOTHING);
+        let extent = lut_extent(TEST_SMOOTHING);
+        for row in (0..LUT_SIZE as usize).step_by(17) {
+            let qy = (row as f32 / (LUT_SIZE - 1) as f32) * extent;
+            for col in (row..LUT_SIZE as usize).step_by(17) {
+                let qx = (col as f32 / (LUT_SIZE - 1) as f32) * extent;
+                let (seed, y_curve) = curve_seg_and_y_at_x(qx, &polyline);
+                let fast = signed_distance_to_corner(qx, qy, seed, y_curve, &polyline);
+                let brute_sq = polyline
+                    .windows(2)
+                    .map(|seg| point_segment_dist_sq(qx, qy, seg[0], seg[1]))
+                    .fold(f32::INFINITY, f32::min);
+                let brute = if qy >= y_curve {
+                    -brute_sq.sqrt()
+                } else {
+                    brute_sq.sqrt()
+                };
+                assert!(
+                    (fast - brute).abs() < 1e-6,
+                    "mismatch at ({col}, {row}): fast={fast} brute={brute}"
+                );
+            }
+        }
     }
 }

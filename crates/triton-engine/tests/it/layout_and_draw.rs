@@ -1145,21 +1145,44 @@ fn image_batches_preserve_z_order_with_quads_and_glyphs() {
 
     let (store, id) = image_store_with(64, 64);
 
-    let root: Element<()> = col()
+    // Stack overlapping primitives at the same origin so z-order matters.
+    let root: Element<()> = box_()
         .w(100.0)
-        .h(400.0)
-        .child(box_().w(100.0).h(100.0).bg(Rgba::WHITE))
-        .child(image(id, ImageStyle::default()).w(100.0).h(100.0))
+        .h(100.0)
         .child(
-            text("Hi", FontSpec::ui(14.0), Rgba::WHITE)
+            box_()
+                .absolute()
+                .inset_xy(0.0, 0.0)
+                .w(100.0)
+                .h(100.0)
+                .bg(Rgba::WHITE),
+        )
+        .child(
+            image(id, ImageStyle::default())
+                .absolute()
+                .inset_xy(0.0, 0.0)
                 .w(100.0)
                 .h(100.0),
         )
-        .child(box_().w(100.0).h(100.0).bg(Rgba::BLACK));
+        .child(
+            text("Hi", FontSpec::ui(14.0), Rgba::WHITE)
+                .absolute()
+                .inset_xy(0.0, 0.0)
+                .w(100.0)
+                .h(100.0),
+        )
+        .child(
+            box_()
+                .absolute()
+                .inset_xy(0.0, 0.0)
+                .w(100.0)
+                .h(100.0)
+                .bg(Rgba::BLACK),
+        );
 
     layout_and_paint(
         root,
-        (Some(100.0), Some(400.0)),
+        (Some(100.0), Some(100.0)),
         1.0,
         &interaction,
         &mut text_engine,
@@ -1179,8 +1202,39 @@ fn image_batches_preserve_z_order_with_quads_and_glyphs() {
     assert_eq!(
         kinds,
         vec!["quads", "images", "glyphs", "quads"],
-        "quad -> image -> glyph -> quad z-order preserved"
+        "overlapping quad -> image -> glyph -> quad z-order preserved"
     );
+}
+
+#[test]
+fn non_overlapping_alternating_batches_coalesce_into_two() {
+    let mut text_engine = TextEngine::new();
+    let mut draw_list = DrawList::default();
+    let interaction = InteractionState::default();
+    let store = ImageStore::new();
+
+    let mut list: Element<()> = col().w(200.0).h(400.0);
+    for i in 0..6 {
+        list = list.child(row().w(200.0).h(48.0).bg(Rgba::WHITE).child(text(
+            format!("Row {i}"),
+            FontSpec::ui(14.0),
+            Rgba::BLACK,
+        )));
+    }
+
+    layout_and_paint(
+        list,
+        (Some(200.0), Some(400.0)),
+        1.0,
+        &interaction,
+        &mut text_engine,
+        &store,
+        &mut draw_list,
+    );
+
+    assert_eq!(draw_list.batches.len(), 2);
+    assert_eq!(draw_list.quad_count(), 6);
+    assert!(draw_list.glyph_count() >= 6);
 }
 
 // ── 12. `DrawList::diff_bounds` for buffer-age partial damage ────────────────

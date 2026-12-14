@@ -24,6 +24,7 @@ struct Dir {
 struct Index {
     inherits: Vec<String>,
     dirs: Vec<Dir>,
+    stamp: Stamp,
 }
 
 fn parse_index(text: &str) -> Index {
@@ -103,12 +104,89 @@ fn read_index(path: &Path) -> Option<Arc<Index>> {
     {
         return Some(Arc::clone(index));
     }
-    let index = Arc::new(parse_index(&std::fs::read_to_string(path).ok()?));
+    let mut parsed_index = parse_index(&std::fs::read_to_string(path).ok()?);
+    parsed_index.stamp = stamp;
+    let index = Arc::new(parsed_index);
     parsed
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(path.to_path_buf(), (stamp, Arc::clone(&index)));
     Some(index)
+}
+
+/// Every `.svg` / `.png` icon present under one `(root, theme)` directory tree,
+/// keyed by icon stem (`foo` for `foo.svg`). Each entry stores
+/// `(dir_index_in_index_dirs, is_svg)`.
+#[derive(Debug, Default)]
+struct ThemeFiles {
+    by_name: HashMap<String, Vec<(usize, bool)>>,
+}
+
+type FileCache = Mutex<HashMap<PathBuf, (Stamp, Option<Stamp>, Arc<ThemeFiles>)>>;
+
+fn dir_stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len(), meta.ino()))
+}
+
+fn scan_theme_files(theme_root: &Path, index: &Index) -> ThemeFiles {
+    let mut by_name: HashMap<String, Vec<(usize, bool)>> = HashMap::new();
+    if !theme_root.is_dir() {
+        return ThemeFiles { by_name };
+    }
+    for (dir_idx, dir) in index.dirs.iter().enumerate() {
+        let Ok(entries) = std::fs::read_dir(theme_root.join(&dir.path)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let (stem, is_svg) = if let Some(stem) = name.strip_suffix(".svg") {
+                (stem, true)
+            } else if let Some(stem) = name.strip_suffix(".png") {
+                (stem, false)
+            } else {
+                continue;
+            };
+            // `read_dir` yields files and symlinks alike; follow symlinks only
+            // when needed (`file_type` is free on Linux/d_type for regular files).
+            let is_file = match entry.file_type() {
+                Ok(ft) if ft.is_file() => true,
+                Ok(ft) if ft.is_symlink() => entry.path().is_file(),
+                _ => false,
+            };
+            if is_file {
+                by_name
+                    .entry(stem.to_owned())
+                    .or_default()
+                    .push((dir_idx, is_svg));
+            }
+        }
+    }
+    ThemeFiles { by_name }
+}
+
+fn read_theme_files(theme_root: &Path, index: &Index) -> Arc<ThemeFiles> {
+    static FILES: OnceLock<FileCache> = OnceLock::new();
+    let root_stamp = dir_stamp(theme_root);
+    let cache = FILES.get_or_init(Mutex::default);
+    if let Some((idx_stamp, seen_root, files)) = cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(theme_root)
+        && *idx_stamp == index.stamp
+        && *seen_root == root_stamp
+    {
+        return Arc::clone(files);
+    }
+    let files = Arc::new(scan_theme_files(theme_root, index));
+    cache.lock().unwrap_or_else(PoisonError::into_inner).insert(
+        theme_root.to_path_buf(),
+        (index.stamp, root_stamp, Arc::clone(&files)),
+    );
+    files
 }
 
 /// Prefer vectors, then the smallest bitmap that is large enough, then the
@@ -166,17 +244,28 @@ impl Theme {
     }
 
     fn in_theme(&self, theme: &str, index: &Index, icon: &str, size: u32) -> Option<PathBuf> {
-        let mut dirs: Vec<&Dir> = index.dirs.iter().collect();
-        dirs.sort_by_key(|d| rank(d, size));
-        dirs.iter().find_map(|dir| {
-            self.roots.iter().find_map(|root| {
-                let base = root.join(theme).join(&dir.path);
-                ["svg", "png"]
-                    .iter()
-                    .map(|ext| base.join(format!("{icon}.{ext}")))
-                    .find(|path| path.is_file())
-            })
-        })
+        let mut best = None;
+        for (root_idx, root) in self.roots.iter().enumerate() {
+            let theme_root = root.join(theme);
+            let files = read_theme_files(&theme_root, index);
+            let Some(hits) = files.by_name.get(icon) else {
+                continue;
+            };
+            for &(dir_idx, is_svg) in hits {
+                let candidate = (rank(&index.dirs[dir_idx], size), dir_idx, root_idx, !is_svg);
+                if best.is_none_or(|b| candidate < b) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        let (_, dir_idx, root_idx, is_png) = best?;
+        let ext = if is_png { "png" } else { "svg" };
+        Some(
+            self.roots[root_idx]
+                .join(theme)
+                .join(&index.dirs[dir_idx].path)
+                .join(format!("{icon}.{ext}")),
+        )
     }
 
     /// The file for `icon` (a theme name or an absolute path) best suited to

@@ -7,13 +7,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
 use tracing::warn;
-use triton_design::color::{self, Color};
+use triton_design::color::Color;
 use triton_design::material::Material;
 use triton_design::motion::Motion;
 use triton_design::shape::RADII;
@@ -169,6 +169,21 @@ impl WallpaperImage {
     }
 }
 
+/// Precomputed sRGB `u8` → linear-light `f32` table (matches `color::luminance`).
+fn srgb_linear_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let v = i as f32 / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
 /// Compute the alpha-weighted mean relative luminance (WCAG) of straight
 /// RGBA8 pixels: each pixel's linear-light luminance scaled by its alpha, so
 /// transparent regions count as the black backdrop beneath them.
@@ -178,9 +193,12 @@ pub fn mean_relative_luminance(data: &ImageData) -> f32 {
     if pixels == 0 {
         return 0.0;
     }
+    let lut = srgb_linear_lut();
     let mut sum = 0.0_f64;
     for px in data.rgba.as_chunks::<4>().0 {
-        let lum = color::luminance(Color::from_rgb8(px[0], px[1], px[2]));
+        let lum = 0.2126 * lut[usize::from(px[0])]
+            + 0.7152 * lut[usize::from(px[1])]
+            + 0.0722 * lut[usize::from(px[2])];
         sum += f64::from(lum) * (f64::from(px[3]) / 255.0);
     }
     (sum / pixels as f64) as f32

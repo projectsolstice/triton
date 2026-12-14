@@ -226,7 +226,9 @@ pub(super) fn paint_node<M>(
     let scroll = scroll::resolve(pc, node_id, &layout, &elem, local_rect, frame);
     let child_edge_fade = scroll::child_edge_fade(&at, &elem, scroll);
 
-    if let Some(k) = elem.key {
+    if pc.record_nodes
+        && let Some(k) = elem.key
+    {
         pc.key_path.push(k);
     }
     hits::record_node(pc, &at, &elem, frame);
@@ -239,39 +241,52 @@ pub(super) fn paint_node<M>(
         frame,
     );
 
-    let child_origin = (local_rect.x - scroll.x, local_rect.y - scroll.y);
-    let child_scroll_ancestor = if elem.scrollable || elem.scrollable_x {
-        elem.key
-    } else {
-        scroll_ancestor
-    };
-    let children = std::mem::take(&mut elem.children);
-    let child_ids =
-        (0..tree.child_count(node_id)).filter_map(|i| tree.child_at_index(node_id, i).ok());
-    for (cid, child_elem) in child_ids.zip(children) {
-        paint_node(
-            pc,
-            cid,
-            child_elem,
-            Inherited {
-                origin: child_origin,
-                tf,
-                clip: child_clip,
-                edge_fade: child_edge_fade,
-                scroll_ancestor: child_scroll_ancestor,
-                blur_ancestor: child_blur_ancestor,
-                input_ancestor: child_input_ancestor,
-                pointer,
-            },
-            draw_list,
-            frame,
-        );
+    let cull_children = !pc.record_nodes
+        && child_clip.is_some_and(Rect::is_empty)
+        && pc.interaction.scroll_into_view.is_empty()
+        && !elem.children.iter().any(subtree_wants_keys);
+
+    if !cull_children {
+        let child_origin = (local_rect.x - scroll.x, local_rect.y - scroll.y);
+        let child_scroll_ancestor = if elem.scrollable || elem.scrollable_x {
+            elem.key
+        } else {
+            scroll_ancestor
+        };
+        let children = std::mem::take(&mut elem.children);
+        let child_ids =
+            (0..tree.child_count(node_id)).filter_map(|i| tree.child_at_index(node_id, i).ok());
+        for (cid, child_elem) in child_ids.zip(children) {
+            paint_node(
+                pc,
+                cid,
+                child_elem,
+                Inherited {
+                    origin: child_origin,
+                    tf,
+                    clip: child_clip,
+                    edge_fade: child_edge_fade,
+                    scroll_ancestor: child_scroll_ancestor,
+                    blur_ancestor: child_blur_ancestor,
+                    input_ancestor: child_input_ancestor,
+                    pointer,
+                },
+                draw_list,
+                frame,
+            );
+        }
     }
-    if elem.key.is_some() {
+    if pc.record_nodes && elem.key.is_some() {
         pc.key_path.pop();
     }
 
     scroll::paint_scrollbars(&at, &elem, scroll, child_clip, pivot, draw_list);
+}
+
+fn subtree_wants_keys<M>(elem: &Element<M>) -> bool {
+    elem.handlers.on_key.is_some()
+        || elem.handlers.on_surface_key.is_some()
+        || elem.children.iter().any(subtree_wants_keys)
 }
 
 fn rect_contains(outer: Rect, inner: Rect) -> bool {

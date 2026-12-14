@@ -463,8 +463,17 @@ pub struct TextEngine {
     path_mask: GlyphAtlas,
     ramps: ramp::RampAtlas,
     frame_gen: u64,
+    /// Unique per-engine and per-font-database epoch so retained measure
+    /// caches invalidate automatically when fonts are upgraded.
+    font_epoch: u64,
     /// Reused per-run glyph staging buffer (avoids a per-text allocation).
     physical_scratch: Vec<(PhysicalGlyph, f32, Option<cosmic_text::Color>)>,
+}
+
+static NEXT_FONT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_font_epoch() -> u64 {
+    NEXT_FONT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for TextEngine {
@@ -512,6 +521,11 @@ impl TextEngine {
         self.blank_glyphs.clear();
         self.mask.reset();
         self.bitmap.reset();
+        self.font_epoch = next_font_epoch();
+    }
+
+    pub(crate) fn font_epoch(&self) -> u64 {
+        self.font_epoch
     }
 
     fn with_font_system(font_system: FontSystem) -> Self {
@@ -526,6 +540,7 @@ impl TextEngine {
             path_mask: GlyphAtlas::new(PATH_ATLAS_SIZE, 1),
             ramps: ramp::RampAtlas::new(),
             frame_gen: 1,
+            font_epoch: next_font_epoch(),
             physical_scratch: Vec::new(),
         }
     }
