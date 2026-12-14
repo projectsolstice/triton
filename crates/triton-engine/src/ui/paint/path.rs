@@ -108,6 +108,7 @@ fn cut_out(
         let mut mask = zeno::Mask::new(&cmds[..]);
         mask.transform(Some(zeno::Transform::scale(scale, scale)))
             .offset([offset.0, offset.1])
+            .render_offset([offset.0, offset.1])
             .style(style);
         let (cover, over) = mask.render();
         for y in 0..at.height {
@@ -148,6 +149,8 @@ fn emit_path_mask(
 ) {
     use std::hash::Hasher;
 
+    // Zeno offsets bounds and pixels separately. Apply the same phase to
+    // both (including cutouts) or the mask can clip the first row or column.
     // Quantize scale (1/64) and subpixel phase (1/4 px) so animated moves
     // and springs reuse cached masks instead of re-rasterizing every frame.
     let s = (job.units_to_px * 64.0).round() / 64.0;
@@ -199,7 +202,8 @@ fn emit_path_mask(
         geometry.emit(&mut cmds);
         let mut mask = zeno::Mask::new(&cmds[..]);
         mask.transform(Some(zeno::Transform::scale(rs, rs)))
-            .offset([sub.0, sub.1]);
+            .offset([sub.0, sub.1])
+            .render_offset([sub.0, sub.1]);
         match style {
             MaskStyle::Fill => {
                 mask.style(zeno::Fill::NonZero);

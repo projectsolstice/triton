@@ -2,7 +2,7 @@
 
 use super::*;
 use triton_design::shape::{CORNER_SMOOTHING, SPACE};
-use triton_engine::{Edges, Rgba, box_};
+use triton_engine::{Edges, Path, Rgba, box_, path};
 use triton_kit::{SegmentedItem, SegmentedStyle, segmented_animated};
 use triton_services::{Tailscale, TailscalePeer, TailscaleState};
 
@@ -39,29 +39,35 @@ pub(crate) fn tailscale_mark<M: 'static>(
     size: f32,
     color: Rgba,
 ) -> Element<M> {
-    let dot = (size * 0.26).round().max(2.0);
-    let gap = ((size - 3.0 * dot) * 0.5).max(1.0);
+    // SVG paths share a 24×24 view box. Only the center and the three
+    // remaining dots of the T change brightness with connection state.
+    const BACKGROUND: &str = "
+        M1 4a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z
+        M9 4a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z
+        M17 4a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z
+        M1 20a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z
+        M17 20a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z";
+    const CENTER: &str = "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z";
+    const ARMS_AND_STEM: &str = "
+        M1 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z
+        M17 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z
+        M9 20a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z";
+
     let dim = color.with_alpha(color.a * 0.35);
-    let lit = |col_idx: usize, row_idx: usize| match state {
-        TailscaleMark::Off => false,
-        TailscaleMark::Connecting => col_idx == 1 && row_idx == 1,
-        TailscaleMark::Connected => row_idx == 1 || (row_idx == 2 && col_idx == 1),
+    let layer = |data, lit| {
+        path(Path::svg(data))
+            .view_box(24.0, 24.0)
+            .absolute()
+            .inset_xy(0.0, 0.0)
+            .size(size, size)
+            .fill(if lit { color } else { dim })
     };
-    let rows = (0..3).map(|r| {
-        row().gap(gap).items_center().children((0..3).map(|c| {
-            box_()
-                .size(dot, dot)
-                .pill(dot)
-                .bg(if lit(c, r) { color } else { dim })
-        }))
-    });
-    col()
+    box_()
         .size(size, size)
         .flex_shrink(0.0)
-        .gap(gap)
-        .items_center()
-        .justify_center()
-        .children(rows)
+        .child(layer(BACKGROUND, false))
+        .child(layer(CENTER, state != TailscaleMark::Off))
+        .child(layer(ARMS_AND_STEM, state == TailscaleMark::Connected))
 }
 
 pub(crate) fn tailscale(
