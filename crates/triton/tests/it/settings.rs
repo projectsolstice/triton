@@ -610,3 +610,102 @@ fn a_power_profile_row_is_picked_by_a_click_anywhere_on_it() {
         ))]
     );
 }
+
+#[test]
+fn bar_widget_sections_reorder_move_remove_add_reset_and_open_qs_edit() {
+    use triton::surfaces::bar_layout::{BarItem, BarLayout, Section, SectionDir};
+    use triton::testing::PanelView;
+    let mut rig = Rig::new();
+    rig.open(Some("bar"));
+
+    // Move Launcher down within Left section, then move Clock to Right section.
+    rig.msg(SettingsMsg::BarLower(BarItem::Launcher));
+    assert_eq!(
+        rig.shell.state().prefs.bar_layout.section(Section::Left)[..2],
+        [BarItem::Workspaces, BarItem::Launcher]
+    );
+    rig.msg(SettingsMsg::BarMoveSection(
+        BarItem::Clock,
+        SectionDir::Right,
+    ));
+    assert_eq!(
+        rig.shell
+            .state()
+            .prefs
+            .bar_layout
+            .section_of(BarItem::Clock),
+        Some(Section::Right)
+    );
+
+    // Remove Title from the bar, open Left's Add widget picker, and place it back.
+    rig.msg(SettingsMsg::BarPlace(BarItem::Title, None));
+    assert_eq!(
+        rig.shell
+            .state()
+            .prefs
+            .bar_layout
+            .section_of(BarItem::Title),
+        None
+    );
+    rig.msg(SettingsMsg::Toggle(OpenList::BarAdd(Section::Left)));
+    assert_eq!(
+        rig.shell.state().settings.as_ref().expect("open").list,
+        Some(OpenList::BarAdd(Section::Left))
+    );
+    rig.msg(SettingsMsg::BarPlace(BarItem::Title, Some(Section::Left)));
+    assert_eq!(
+        rig.shell
+            .state()
+            .prefs
+            .bar_layout
+            .section_of(BarItem::Title),
+        Some(Section::Left)
+    );
+    assert_eq!(
+        rig.shell.state().settings.as_ref().expect("open").list,
+        None,
+        "picker closes after adding a widget"
+    );
+
+    // Cancelled drag restores the pre-drag bar layout.
+    let before_cancel = rig.shell.state().prefs.bar_layout;
+    rig.msg(SettingsMsg::BarDragStart(BarItem::Launcher, 22.0));
+    rig.msg(SettingsMsg::BarDragMove(Section::Right, 0));
+    assert_eq!(
+        rig.shell
+            .state()
+            .prefs
+            .bar_layout
+            .section_of(BarItem::Launcher),
+        Some(Section::Right)
+    );
+    rig.msg(SettingsMsg::BarDragCancel);
+    assert_eq!(rig.shell.state().prefs.bar_layout, before_cancel);
+
+    // Cross-section drag commits on BarDragEnd.
+    rig.msg(SettingsMsg::BarDragStart(BarItem::Launcher, 22.0));
+    rig.msg(SettingsMsg::BarDragMove(Section::Right, 0));
+    rig.msg(SettingsMsg::BarDragEnd);
+    assert_eq!(
+        rig.shell.state().prefs.bar_layout.section(Section::Right)[0],
+        BarItem::Launcher
+    );
+
+    // Reset restores the default bar layout.
+    rig.msg(SettingsMsg::BarReset);
+    assert_eq!(rig.shell.state().prefs.bar_layout, BarLayout::default());
+
+    // QsEdit opens Quick Settings directly in edit mode.
+    rig.msg(SettingsMsg::QsEdit);
+    match &rig
+        .shell
+        .state()
+        .panel
+        .as_ref()
+        .expect("qs panel open")
+        .view
+    {
+        PanelView::QuickSettings(view) => assert!(view.edit_draft.is_some()),
+        other => panic!("expected QuickSettings panel, got {other:?}"),
+    }
+}

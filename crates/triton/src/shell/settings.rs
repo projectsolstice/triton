@@ -116,6 +116,7 @@ impl TritonShell {
         open.browsing = false;
         // A list left open stays behind with its page.
         open.list = None;
+        open.bar_drag = None;
         open.window_rules.close_modal();
         open.shortcuts.leave_subpage();
         open.query = triton_kit::TextInputState::new("");
@@ -234,6 +235,80 @@ impl TritonShell {
             }
             SettingsMsg::BarPlace(item, section) => {
                 self.state.prefs.bar_layout.place(item, section);
+                if section.is_some() {
+                    self.close_list();
+                }
+                self.remember_prefs();
+                let mut cmds = self.follow_monitor(now);
+                cmds.push(AppCommand::RedrawAll);
+                cmds
+            }
+            SettingsMsg::BarRaise(item) => {
+                self.state.prefs.bar_layout.raise(item);
+                self.remember_prefs();
+                vec![AppCommand::RedrawAll]
+            }
+            SettingsMsg::BarLower(item) => {
+                self.state.prefs.bar_layout.lower(item);
+                self.remember_prefs();
+                vec![AppCommand::RedrawAll]
+            }
+            SettingsMsg::BarMoveSection(item, dir) => {
+                self.state.prefs.bar_layout.move_section(item, dir);
+                self.remember_prefs();
+                vec![AppCommand::RedrawAll]
+            }
+            SettingsMsg::BarDragStart(item, origin_y) => {
+                let before = self.state.prefs.bar_layout;
+                if let Some(open) = &mut self.state.settings {
+                    open.bar_drag = Some(settings::BarDrag {
+                        item,
+                        origin_y,
+                        before,
+                    });
+                }
+                vec![AppCommand::RedrawAll]
+            }
+            SettingsMsg::BarDragMove(section, target) => {
+                let drag = self.state.settings.as_ref().and_then(|open| open.bar_drag);
+                if let Some(drag) = drag {
+                    self.state
+                        .prefs
+                        .bar_layout
+                        .move_to(drag.item, section, target);
+                }
+                vec![AppCommand::RedrawAll]
+            }
+            SettingsMsg::BarDragEnd => {
+                let drag = self
+                    .state
+                    .settings
+                    .as_mut()
+                    .and_then(|open| open.bar_drag.take());
+                if let Some(drag) = drag
+                    && self.state.prefs.bar_layout != drag.before
+                {
+                    self.remember_prefs();
+                    let mut cmds = self.follow_monitor(now);
+                    cmds.push(AppCommand::RedrawAll);
+                    return cmds;
+                }
+                vec![AppCommand::RedrawAll]
+            }
+            SettingsMsg::BarDragCancel => {
+                let drag = self
+                    .state
+                    .settings
+                    .as_mut()
+                    .and_then(|open| open.bar_drag.take());
+                if let Some(drag) = drag {
+                    self.state.prefs.bar_layout = drag.before;
+                }
+                vec![AppCommand::RedrawAll]
+            }
+            SettingsMsg::BarReset => {
+                self.state.prefs.bar_layout = crate::surfaces::bar_layout::BarLayout::default();
+                self.close_list();
                 self.remember_prefs();
                 let mut cmds = self.follow_monitor(now);
                 cmds.push(AppCommand::RedrawAll);
@@ -251,10 +326,24 @@ impl TritonShell {
                 self.remember_prefs();
                 vec![AppCommand::RedrawAll]
             }
-            SettingsMsg::BarRaise(item) => {
-                self.state.prefs.bar_layout.raise(item);
+            SettingsMsg::QsEdit => {
+                let mut cmds = self.open_panel(PanelKind::QuickSettings, None, now);
+                if let Some(crate::surfaces::panel::Panel {
+                    view: crate::surfaces::panel::PanelView::QuickSettings(view),
+                    ..
+                }) = self.state.panel.as_mut()
+                {
+                    view.begin_edit(self.state.prefs.qs_tiles);
+                }
+                cmds.push(AppCommand::RedrawAll);
+                cmds
+            }
+            SettingsMsg::QsReset => {
+                self.state.prefs.qs_tiles = quick_settings::Tiles::default();
                 self.remember_prefs();
-                vec![AppCommand::RedrawAll]
+                let mut cmds = self.follow_monitor(now);
+                cmds.push(AppCommand::RedrawAll);
+                cmds
             }
             SettingsMsg::BarStats(shown) => {
                 self.state.prefs.bar_stats = shown;

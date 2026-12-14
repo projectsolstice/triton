@@ -1,7 +1,10 @@
 use super::*;
 pub(crate) fn card(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Card {
     let body = match view.page {
-        Page::Main => main_page(state, ctx),
+        Page::Main => match view.edit_draft {
+            Some(draft) => edit_page(draft, view.dragging, state, ctx),
+            None => main_page(state, ctx),
+        },
         Page::Wifi => pages::wifi(view, state, ctx),
         Page::Bluetooth => pages::bluetooth(view, state, ctx),
         Page::Tailscale => pages::tailscale(view, state, ctx),
@@ -129,6 +132,7 @@ fn header(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage
                 .on_click(message(msg)),
         )
     };
+    let edit = button("qs-edit", Icon::Edit, QsMessage::StartEdit);
     let settings = button("qs-settings", Icon::Settings, QsMessage::Settings);
     let power = button("qs-power", Icon::PowerSettingsNew, QsMessage::Power);
     row()
@@ -140,8 +144,274 @@ fn header(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage
             TypeStyle::TITLE_L,
             theme.scheme.on_surface,
         )))
+        .child(edit)
         .child(settings)
         .child(power)
+}
+
+/// Whether `id` has matching hardware or service on this machine.
+fn tile_available(id: TileId, system: &SystemState) -> bool {
+    match id {
+        TileId::Wifi => system.network.wifi_present,
+        TileId::Bluetooth => system.bluetooth.present,
+        TileId::Tailscale => system.tailscale.is_some(),
+        TileId::Sound => system.audio.available,
+        TileId::Vpn => !system.network.vpns.is_empty(),
+        TileId::NightLight => system.night_light.is_some(),
+        TileId::DarkMode | TileId::Caffeinate | TileId::Reading(_) => true,
+        TileId::Power => system.power.active_profile.is_some(),
+        TileId::AutoRotate => system.orientation.is_some(),
+        TileId::Airplane => system.airplane.is_some(),
+    }
+}
+
+/// Arrange `cells` into a two-column grid with `m::TILE_GAP`.
+fn two_column_grid(mut cells: Vec<Element<ShellMessage>>) -> Element<ShellMessage> {
+    let mut grid = col().gap(m::TILE_GAP);
+    while !cells.is_empty() {
+        let rest = cells.split_off(cells.len().min(2));
+        grid = grid.child(row().gap(m::TILE_GAP).children(cells));
+        cells = rest;
+    }
+    grid
+}
+
+fn edit_page(
+    draft: Tiles,
+    dragging: Option<TileDrag>,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Element<ShellMessage> {
+    let theme = &state.theme;
+    let scheme = &theme.scheme;
+    let width = (m::WIDTH - 2.0 * m::PAD - m::TILE_GAP) / 2.0;
+
+    let reset = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new("qs-edit-reset", Icon::RestartAlt)
+            .tone(ButtonTone::Veil)
+            .size(ButtonSize::M)
+            .disabled(draft == Tiles::default())
+            .on_click(message(QsMessage::ResetTiles)),
+    );
+    let cancel = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new("qs-edit-cancel", Icon::Close)
+            .tone(ButtonTone::Veil)
+            .size(ButtonSize::M)
+            .on_click(message(QsMessage::CancelEdit)),
+    );
+    let done = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new("qs-edit-done", Icon::Check)
+            .tone(ButtonTone::Filled)
+            .size(ButtonSize::M)
+            .on_click(message(QsMessage::FinishEdit)),
+    );
+    let head = row()
+        .h(SIZE.control_m)
+        .gap(m::TILE_GAP)
+        .items_center()
+        .child(
+            row()
+                .flex_1()
+                .child(text("Edit tiles", TypeStyle::TITLE_L, scheme.on_surface)),
+        )
+        .child(reset)
+        .child(cancel)
+        .child(done);
+
+    let hint = text(
+        "Drag tiles or use arrows to reorder",
+        TypeStyle::BODY_S,
+        scheme.on_surface_variant,
+    );
+
+    let active_ids = draft.shown();
+    let active_len = active_ids.len();
+    let active_grid = if active_ids.is_empty() {
+        empty_state(
+            Some(Icon::GridView),
+            "No tiles",
+            Some("Tap a tile below to add it"),
+            theme,
+        )
+    } else {
+        let cells: Vec<Element<ShellMessage>> = active_ids
+            .into_iter()
+            .enumerate()
+            .map(|(at, id)| edit_tile_cell(id, at, active_len, width, dragging, state, ctx))
+            .collect();
+        col()
+            .id(NodeKey::named("qs-edit-grid"))
+            .max_h(m::EDIT_GRID_MAX)
+            .scroll_y()
+            .child(two_column_grid(cells))
+    };
+
+    let mut page = col().gap(m::GAP).child(head).child(hint).child(active_grid);
+
+    let hidden: Vec<TileId> = TileId::ALL
+        .into_iter()
+        .filter(|id| !draft.is_shown(*id))
+        .collect();
+    if !hidden.is_empty() {
+        let add_cells: Vec<Element<ShellMessage>> = hidden
+            .into_iter()
+            .map(|id| {
+                row().w(width).child(
+                    button(
+                        theme,
+                        ctx.widgets(),
+                        Button::new(format!("qs-edit-add-{}", id.name()), id.title())
+                            .tone(ButtonTone::Veil)
+                            .size(ButtonSize::S)
+                            .lead_icon(id.icon())
+                            .on_click(message(QsMessage::SetTile(id, true))),
+                    )
+                    .w_full(),
+                )
+            })
+            .collect();
+        page = page.child(
+            col()
+                .gap(m::TILE_GAP)
+                .child(text(
+                    "Add tiles",
+                    TypeStyle::LABEL_M,
+                    scheme.on_surface_variant,
+                ))
+                .child(
+                    col()
+                        .id(NodeKey::named("qs-edit-library"))
+                        .max_h(m::EDIT_LIBRARY_MAX)
+                        .scroll_y()
+                        .child(two_column_grid(add_cells)),
+                ),
+        );
+    }
+
+    page
+}
+
+fn edit_tile_cell(
+    id: TileId,
+    at: usize,
+    active_len: usize,
+    width: f32,
+    dragging: Option<TileDrag>,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Element<ShellMessage> {
+    let theme = &state.theme;
+    let scheme = &theme.scheme;
+    let available = tile_available(id, &state.system);
+    let is_dragging = dragging.is_some_and(|d| d.tile == id);
+    let (bg, fg, border) = if is_dragging {
+        (
+            scheme.primary_container,
+            scheme.on_primary_container,
+            scheme.primary,
+        )
+    } else if available {
+        (theme.veil(), scheme.on_surface, scheme.outline_variant)
+    } else {
+        (
+            theme.veil(),
+            scheme.on_surface_variant,
+            scheme.outline_variant,
+        )
+    };
+    let origin = dragging
+        .filter(|d| d.tile == id)
+        .map_or(at, |d| d.origin_index);
+    let col_step = (width + m::TILE_GAP).max(1.0);
+    let row_step = (m::EDIT_TILE_H + m::TILE_GAP).max(1.0);
+    let name = id.name();
+
+    let prev = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new(format!("qs-edit-prev-{name}"), Icon::ChevronLeft)
+            .tone(ButtonTone::Veil)
+            .size(ButtonSize::S)
+            .disabled(at == 0)
+            .on_click(message(QsMessage::RaiseTile(id))),
+    );
+    let next = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new(format!("qs-edit-next-{name}"), Icon::ChevronRight)
+            .tone(ButtonTone::Veil)
+            .size(ButtonSize::S)
+            .disabled(at + 1 >= active_len)
+            .on_click(message(QsMessage::LowerTile(id))),
+    );
+    let remove = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new(format!("qs-edit-remove-{name}"), Icon::Remove)
+            .tone(ButtonTone::Veil)
+            .size(ButtonSize::S)
+            .on_click(message(QsMessage::SetTile(id, false))),
+    );
+
+    let title_row = row()
+        .w_full()
+        .gap(m::TILE_GAP)
+        .items_center()
+        .child(icon(id.icon(), IconStyle::Outlined, SIZE.icon_s, fg))
+        .child(
+            col()
+                .flex_1()
+                .min_w(0.0)
+                .child(text(id.title(), TypeStyle::LABEL_M, fg).truncate())
+                .child_opt((!available).then(|| {
+                    text("Unavailable", TypeStyle::BODY_S, scheme.on_surface_variant).truncate()
+                })),
+        );
+
+    let actions = row()
+        .w_full()
+        .gap(m::TILE_GAP)
+        .items_center()
+        .child(prev)
+        .child(next)
+        .child(box_().flex_1())
+        .child(remove);
+
+    col()
+        .id(NodeKey::named(&format!("qs-edit-tile-{name}")))
+        .w(width)
+        .min_h(m::EDIT_TILE_H)
+        .p(Edges::all(m::EDIT_TILE_PAD))
+        .gap(m::TILE_GAP)
+        .justify_between()
+        .rounded(RADII.md)
+        .smoothing(CORNER_SMOOTHING)
+        .bg(bg)
+        .border(1.0, border)
+        .state_layers(bg, fg)
+        .on_drag_gesture(move |ev| match ev.phase {
+            DragPhase::Start => Some(qs(QsMessage::TileDragStart(id, at))),
+            DragPhase::Move => {
+                let target = triton_engine::ui::reorder::grid_target(
+                    origin,
+                    active_len,
+                    2,
+                    ev.delta(),
+                    (col_step, row_step),
+                );
+                Some(qs(QsMessage::TileDragMove(target)))
+            }
+            DragPhase::End => Some(qs(QsMessage::TileDragEnd)),
+            DragPhase::Cancel => Some(qs(QsMessage::TileDragCancel)),
+        })
+        .child(title_row)
+        .child(actions)
 }
 
 struct Tile {
@@ -458,7 +728,7 @@ pub(crate) fn profile_icon(profile: PowerProfile) -> Icon {
 /// The two-column toggle grid, or nothing without any toggle.
 fn tiles(state: &ShellState, ctx: &mut ViewContext<'_>) -> Option<Element<ShellMessage>> {
     let width = (m::WIDTH - 2.0 * m::PAD - m::TILE_GAP) / 2.0;
-    let mut cells: Vec<Element<ShellMessage>> = tile_list(state)
+    let cells: Vec<Element<ShellMessage>> = tile_list(state)
         .into_iter()
         .map(|tile| {
             let spec = ToggleTile {
@@ -485,13 +755,7 @@ fn tiles(state: &ShellState, ctx: &mut ViewContext<'_>) -> Option<Element<ShellM
     if cells.is_empty() {
         return None;
     }
-    let mut grid = col().gap(m::TILE_GAP);
-    while !cells.is_empty() {
-        let rest = cells.split_off(cells.len().min(2));
-        grid = grid.child(row().gap(m::TILE_GAP).children(cells));
-        cells = rest;
-    }
-    Some(grid)
+    Some(two_column_grid(cells))
 }
 
 /// The square a slider's leading glyph sits in.

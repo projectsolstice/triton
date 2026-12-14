@@ -13,6 +13,7 @@ mod input;
 mod interaction;
 mod layout;
 mod paint;
+pub mod reorder;
 
 pub use element::{
     BlurRect, ClickHandler, DragGestureHandler, Element, ElementContent, Handlers, HoverHandler,

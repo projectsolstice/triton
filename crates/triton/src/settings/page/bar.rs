@@ -2,17 +2,22 @@
 
 use crate::metric::settings as m;
 use crate::prefs::REVEAL_DELAYS;
-use crate::settings::SettingsMsg;
 use crate::settings::blocks::{Elements, Setting, choice, group, send, toggle};
+use crate::settings::{OpenList, SettingsMsg};
 use crate::shell::ShellMessage;
 use crate::state::{BarMode, DockMode, ShellState};
+use crate::surfaces::bar_layout::{BarItem, BarLayout, Section, SectionDir};
+use crate::surfaces::panel::quick_settings::Tiles;
 use std::time::Duration;
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::shape::SIZE;
+use triton_design::shape::{RADII, SIZE};
 use triton_design::typography::TypeStyle;
 
+use triton_engine::ui::DragPhase;
 use triton_engine::{Edges, Element, NodeKey, ViewContext, box_, col, icon, row, text};
-use triton_kit::{ButtonSize, ButtonTone, StateLayerExt};
+use triton_kit::{
+    Button, ButtonSize, ButtonTone, IconButton, StateLayerExt, button, empty_state, icon_button,
+};
 
 pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
     let choices = [
@@ -38,115 +43,389 @@ pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
         page.push(group("", [reveal_delay(state)], state));
     }
     page.push(dock_section(state, ctx));
-    page.push(bar_items(state, ctx));
+    page.push(bar_items_overview(state, ctx));
+    for section in Section::ALL {
+        page.push(bar_section_group(section, state, ctx));
+    }
     page.push(readings(state, ctx));
     page.push(qs_tiles(state, ctx));
     page
 }
 
-/// What the bar holds and where: each item in a corner, the centre or off,
-/// and its place among its neighbours.
-fn bar_items(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage> {
-    use crate::surfaces::bar_layout::{BarItem, Section};
-    let layout = &state.prefs.bar_layout;
-    let placed = Section::ALL.into_iter().flat_map(|section| {
-        layout
-            .section(section)
-            .into_iter()
-            .enumerate()
-            .map(move |(at, item)| (item, Some(section), at))
-    });
-    let off = BarItem::ALL
-        .into_iter()
-        .filter(|item| layout.section_of(*item).is_none())
-        .map(|item| (item, None, 0));
-    let rows: Vec<(BarItem, Option<Section>, usize)> = placed.chain(off).collect();
-    let items = rows.into_iter().map(|(item, section, at)| {
-        let mut places: Vec<(String, bool, SettingsMsg)> = Section::ALL
-            .into_iter()
-            .map(|s| {
-                let to = SettingsMsg::BarPlace(item, Some(s));
-                (s.title().to_owned(), section == Some(s), to)
-            })
-            .collect();
-        places.push((
-            "Off".to_owned(),
-            section.is_none(),
-            SettingsMsg::BarPlace(item, None),
-        ));
-        let [a, b, c, d]: [(String, bool, SettingsMsg); 4] = places
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("four places"));
-        let picker = choice(
-            &format!("settings-bar-item-{}", item.name()),
-            [a, b, c, d],
-            state,
-        );
-        let raise = (section.is_some() && at > 0).then(|| {
-            triton_kit::icon_button(
-                &state.theme,
-                ctx.widgets(),
-                triton_kit::IconButton::new(
-                    format!("settings-bar-raise-{}", item.name()),
-                    Icon::ExpandLess,
-                )
-                .tone(ButtonTone::Text)
-                .size(ButtonSize::S)
-                .on_click(send(SettingsMsg::BarRaise(item))),
-            )
-        });
-        let control = row()
-            .gap(m::HEADING_GAP)
-            .items_center()
-            .child_opt(raise)
-            .child(picker);
-        Setting::new(item.title()).control(control).build(state)
-    });
-    group("Items", items, state)
+fn section_meta(section: Section) -> (&'static str, &'static str) {
+    match section {
+        Section::Left => ("left", "Left section"),
+        Section::Centre => ("center", "Center section"),
+        Section::Right => ("right", "Right section"),
+    }
 }
 
-/// Which tiles Quick Settings shows, in order, then the ones it does not.
-fn qs_tiles(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage> {
-    use crate::surfaces::panel::quick_settings::TileId;
-    let tiles = &state.prefs.qs_tiles;
-    let shown = tiles.shown();
-    let hidden = TileId::ALL.into_iter().filter(|t| !tiles.is_shown(*t));
-    let rows: Vec<(usize, TileId, bool)> = shown
+/// Vertical drop slots `(section, index, center_y)` across Left, Center, and
+/// Right sections for cross-section drag-to-reorder.
+fn bar_drop_slots(layout: &BarLayout) -> Vec<(Section, usize, f32)> {
+    let has_off = BarItem::ALL
         .iter()
-        .copied()
-        .enumerate()
-        .map(|(at, t)| (at, t, true))
-        .chain(hidden.map(|t| (0, t, false)))
-        .collect();
-    let items = rows.into_iter().map(|(at, tile, on)| {
-        let raise = (on && at > 0).then(|| {
-            triton_kit::icon_button(
-                &state.theme,
-                ctx.widgets(),
-                triton_kit::IconButton::new(
-                    format!("settings-qs-raise-{}", tile.name()),
-                    Icon::ExpandLess,
-                )
-                .tone(ButtonTone::Text)
-                .size(ButtonSize::S)
-                .on_click(send(SettingsMsg::QsTileRaise(tile))),
+        .any(|item| layout.section_of(*item).is_none());
+    let mut slots = Vec::new();
+    let mut y = 0.0_f32;
+    for section in Section::ALL {
+        let items = layout.section(section);
+        if items.is_empty() {
+            slots.push((section, 0, y + m::ROW_HEIGHT * 0.5));
+            y += m::ROW_HEIGHT;
+        } else {
+            for i in 0..items.len() {
+                slots.push((section, i, y + (i as f32 + 0.5) * m::ROW_HEIGHT));
+            }
+            y += items.len() as f32 * m::ROW_HEIGHT;
+        }
+        if has_off {
+            y += m::ROW_HEIGHT;
+        }
+        y += m::ROW_GAP + m::HEADING_GAP + m::ROW_HEIGHT * 0.5;
+    }
+    slots
+}
+
+/// Live mini-preview of the three bar sections, plus a reset action.
+fn bar_items_overview(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage> {
+    let theme = &state.theme;
+    let scheme = &theme.scheme;
+    let layout = &state.prefs.bar_layout;
+
+    let island = |items: Vec<BarItem>| {
+        let icons = items.into_iter().map(|item| {
+            icon(
+                item.icon(),
+                IconStyle::Outlined,
+                SIZE.icon_s,
+                scheme.on_surface,
             )
         });
-        let flip = toggle(
-            &format!("settings-qs-tile-{}", tile.name()),
-            on,
-            send(SettingsMsg::QsTile(tile, !on)),
-            state,
-            ctx,
-        );
-        let control = row()
+        row()
+            .h(SIZE.control_s)
+            .px(m::HEADING_GAP)
             .gap(m::HEADING_GAP)
             .items_center()
-            .child_opt(raise)
-            .child(flip);
-        Setting::new(tile.title()).control(control).build(state)
+            .rounded(SIZE.control_s * 0.5)
+            .bg(scheme.surface_container_highest)
+            .children(icons)
+    };
+    let left_items = layout.section(Section::Left);
+    let centre_items = layout.section(Section::Centre);
+    let right_items = layout.section(Section::Right);
+
+    let left_slot = row()
+        .flex_1()
+        .min_w(0.0)
+        .items_center()
+        .child_opt((!left_items.is_empty()).then(|| island(left_items)));
+    let centre_slot =
+        row()
+            .gap(m::HEADING_GAP * 0.5)
+            .items_center()
+            .children(centre_items.into_iter().map(|item| {
+                box_()
+                    .h(SIZE.control_s)
+                    .px(m::HEADING_GAP)
+                    .items_center()
+                    .justify_center()
+                    .rounded(SIZE.control_s * 0.5)
+                    .bg(scheme.surface_container_highest)
+                    .child(icon(
+                        item.icon(),
+                        IconStyle::Outlined,
+                        SIZE.icon_s,
+                        scheme.on_surface,
+                    ))
+            }));
+    let right_slot = row()
+        .flex_1()
+        .min_w(0.0)
+        .justify_end()
+        .items_center()
+        .child_opt((!right_items.is_empty()).then(|| island(right_items)));
+
+    let preview = row()
+        .w_full()
+        .p(Edges::all(m::HEADING_GAP))
+        .gap(m::HEADING_GAP)
+        .items_center()
+        .rounded(RADII.md)
+        .bg(scheme.surface_container_high)
+        .child(left_slot)
+        .child(centre_slot)
+        .child(right_slot);
+
+    let reset = (*layout != BarLayout::default()).then(|| {
+        button(
+            theme,
+            ctx.widgets(),
+            Button::new("settings-bar-reset", "Reset")
+                .tone(ButtonTone::Text)
+                .size(ButtonSize::S)
+                .lead_icon(Icon::RestartAlt)
+                .on_click(send(SettingsMsg::BarReset)),
+        )
     });
-    group("Quick Settings tiles", items, state)
+    let footer = row()
+        .w_full()
+        .gap(m::HEADING_GAP)
+        .items_center()
+        .child(
+            row().flex_1().min_w(0.0).child(
+                text(
+                    "Drag rows to reorder, use arrows to move between sections, or remove with ×.",
+                    TypeStyle::BODY_S,
+                    scheme.on_surface_variant,
+                )
+                .text_wrap(),
+            ),
+        )
+        .child_opt(reset);
+
+    group(
+        "Bar items",
+        [col()
+            .p(Edges::all(m::ROW_PAD))
+            .gap(m::ROW_GAP)
+            .child(preview)
+            .child(footer)],
+        state,
+    )
+}
+
+/// One bar section (Left, Center, or Right): its widgets in order, plus an
+/// inline "+ Add widget" picker for hidden items.
+fn bar_section_group(
+    section: Section,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Element<ShellMessage> {
+    let theme = &state.theme;
+    let layout = &state.prefs.bar_layout;
+    let items = layout.section(section);
+    let len = items.len();
+    let drag = state.settings.as_ref().and_then(|s| s.bar_drag);
+    let (sec_key, sec_heading) = section_meta(section);
+    let slot_layout = drag.map_or(*layout, |d| d.before);
+    let slots = bar_drop_slots(&slot_layout);
+
+    let mut rows: Vec<Element<ShellMessage>> = if items.is_empty() {
+        vec![empty_state(
+            Some(Icon::Toolbar),
+            "No items",
+            Some("Drag a widget here or use Add widget"),
+            theme,
+        )]
+    } else {
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(at, item)| bar_item_row(item, (section, at, len), drag, &slots, state, ctx))
+            .collect()
+    };
+
+    let off: Vec<BarItem> = BarItem::ALL
+        .into_iter()
+        .filter(|item| layout.section_of(*item).is_none())
+        .collect();
+    if !off.is_empty() {
+        let picker_open = state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.list == Some(OpenList::BarAdd(section)));
+        let add_btn = button(
+            theme,
+            ctx.widgets(),
+            Button::new(
+                format!("settings-bar-add-{sec_key}"),
+                if picker_open { "Cancel" } else { "Add widget" },
+            )
+            .tone(ButtonTone::Tonal)
+            .size(ButtonSize::S)
+            .lead_icon(if picker_open { Icon::Close } else { Icon::Add })
+            .on_click(send(SettingsMsg::Toggle(OpenList::BarAdd(section)))),
+        );
+        rows.push(
+            row()
+                .p(Edges::all(m::HEADING_GAP))
+                .justify_center()
+                .items_center()
+                .child(add_btn),
+        );
+        if picker_open {
+            for item in off {
+                rows.push(
+                    Setting::new(item.title())
+                        .glyph(item.icon())
+                        .on_click(
+                            NodeKey::named(&format!("settings-bar-pick-{sec_key}-{}", item.name())),
+                            SettingsMsg::BarPlace(item, Some(section)),
+                        )
+                        .build(state),
+                );
+            }
+        }
+    }
+
+    group(sec_heading, rows, state)
+}
+
+fn bar_item_row(
+    item: BarItem,
+    (section, at, len): (Section, usize, usize),
+    drag: Option<crate::settings::BarDrag>,
+    slots: &[(Section, usize, f32)],
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Element<ShellMessage> {
+    let theme = &state.theme;
+    let scheme = &theme.scheme;
+    let is_dragging = drag.is_some_and(|d| d.item == item);
+    let (bg, fg) = if is_dragging {
+        (scheme.secondary_container, scheme.on_secondary_container)
+    } else {
+        (scheme.surface_container, scheme.on_surface)
+    };
+    let item_y = slots
+        .iter()
+        .find(|&&(s, i, _)| s == section && i == at)
+        .map_or(0.0, |&(_, _, y)| y);
+    let origin_y = drag
+        .filter(|d| d.item == item)
+        .map_or(item_y, |d| d.origin_y);
+    let slots_owned = slots.to_vec();
+
+    let name = item.name();
+    let up = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new(format!("settings-bar-raise-{name}"), Icon::ExpandLess)
+            .tone(ButtonTone::Text)
+            .size(ButtonSize::S)
+            .disabled(at == 0)
+            .on_click(send(SettingsMsg::BarRaise(item))),
+    );
+    let down = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new(format!("settings-bar-lower-{name}"), Icon::ExpandMore)
+            .tone(ButtonTone::Text)
+            .size(ButtonSize::S)
+            .disabled(at + 1 >= len)
+            .on_click(send(SettingsMsg::BarLower(item))),
+    );
+    let move_left = section.step(SectionDir::Left).map(|_| {
+        icon_button(
+            theme,
+            ctx.widgets(),
+            IconButton::new(format!("settings-bar-left-{name}"), Icon::ChevronLeft)
+                .tone(ButtonTone::Text)
+                .size(ButtonSize::S)
+                .on_click(send(SettingsMsg::BarMoveSection(item, SectionDir::Left))),
+        )
+    });
+    let move_right = section.step(SectionDir::Right).map(|_| {
+        icon_button(
+            theme,
+            ctx.widgets(),
+            IconButton::new(format!("settings-bar-right-{name}"), Icon::ChevronRight)
+                .tone(ButtonTone::Text)
+                .size(ButtonSize::S)
+                .on_click(send(SettingsMsg::BarMoveSection(item, SectionDir::Right))),
+        )
+    });
+    let remove = icon_button(
+        theme,
+        ctx.widgets(),
+        IconButton::new(format!("settings-bar-remove-{name}"), Icon::Close)
+            .tone(ButtonTone::Text)
+            .size(ButtonSize::S)
+            .on_click(send(SettingsMsg::BarPlace(item, None))),
+    );
+
+    row()
+        .id(NodeKey::named(&format!("settings-bar-item-{name}")))
+        .min_h(m::ROW_HEIGHT)
+        .px(m::ROW_PAD)
+        .gap(m::HEADING_GAP)
+        .items_center()
+        .bg(bg)
+        .state_layers(bg, fg)
+        .on_drag_gesture(move |ev| match ev.phase {
+            DragPhase::Start => Some(ShellMessage::Settings(SettingsMsg::BarDragStart(
+                item, item_y,
+            ))),
+            DragPhase::Move => {
+                triton_engine::ui::reorder::sectioned_target(origin_y, ev.delta().1, &slots_owned)
+                    .map(|(target_section, target_index)| {
+                        ShellMessage::Settings(SettingsMsg::BarDragMove(
+                            target_section,
+                            target_index,
+                        ))
+                    })
+            }
+            DragPhase::End => Some(ShellMessage::Settings(SettingsMsg::BarDragEnd)),
+            DragPhase::Cancel => Some(ShellMessage::Settings(SettingsMsg::BarDragCancel)),
+        })
+        .child(icon(item.icon(), IconStyle::Outlined, SIZE.icon_m, fg))
+        .child(
+            row()
+                .flex_1()
+                .min_w(0.0)
+                .child(text(item.title(), TypeStyle::BODY_L, fg).truncate()),
+        )
+        .child(up)
+        .child(down)
+        .child_opt(move_left)
+        .child_opt(move_right)
+        .child(remove)
+}
+
+/// Entry point into Quick Settings' in-place tile editor, with a reset action.
+fn qs_tiles(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage> {
+    let theme = &state.theme;
+    let tiles = &state.prefs.qs_tiles;
+    let count = tiles.shown().len();
+    let subtitle = if count == 1 {
+        "1 tile configured · Drag to reorder in Quick Settings".to_owned()
+    } else {
+        format!("{count} tiles configured · Drag to reorder in Quick Settings")
+    };
+    let reset = (*tiles != Tiles::default()).then(|| {
+        button(
+            theme,
+            ctx.widgets(),
+            Button::new("settings-qs-reset", "Reset")
+                .tone(ButtonTone::Text)
+                .size(ButtonSize::S)
+                .lead_icon(Icon::RestartAlt)
+                .on_click(send(SettingsMsg::QsReset)),
+        )
+    });
+    let customize = button(
+        theme,
+        ctx.widgets(),
+        Button::new("settings-qs-customize", "Customize")
+            .tone(ButtonTone::Tonal)
+            .size(ButtonSize::S)
+            .lead_icon(Icon::Edit)
+            .on_click(send(SettingsMsg::QsEdit)),
+    );
+    let control = row()
+        .gap(m::HEADING_GAP)
+        .items_center()
+        .child_opt(reset)
+        .child(customize);
+    group(
+        "Quick Settings tiles",
+        [Setting::new("Customize tiles")
+            .subtitle(subtitle)
+            .control(control)
+            .build(state)],
+        state,
+    )
 }
 
 /// Which of the machine's readings the bar shows, each its own pill.

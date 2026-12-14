@@ -3,6 +3,7 @@
 //! `bar { layout "launcher workspaces title | media clock weather | …" }`.
 
 use crate::surfaces::panel::PanelKind;
+use triton_design::icon::Icon;
 
 /// Something the bar can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -84,6 +85,24 @@ impl BarItem {
         Self::ALL.into_iter().find(|item| item.name() == name)
     }
 
+    /// Icon representing this item in Settings and the bar preview.
+    pub const fn icon(self) -> Icon {
+        match self {
+            Self::Launcher => Icon::Apps,
+            Self::Workspaces => Icon::GridView,
+            Self::Title => Icon::WebAsset,
+            Self::Media => Icon::MusicNote,
+            Self::Clock => Icon::Schedule,
+            Self::Weather => Icon::PartlyCloudyDay,
+            Self::Privacy => Icon::Visibility,
+            Self::Readings => Icon::MonitorHeart,
+            Self::Tray => Icon::Stacks,
+            Self::Layout => Icon::Keyboard,
+            Self::Status => Icon::Tune,
+            Self::Notifications => Icon::Notifications,
+        }
+    }
+
     /// The popout this item opens, if any.
     pub const fn opens(self) -> Option<PanelKind> {
         match self {
@@ -107,6 +126,13 @@ pub enum Section {
     Right,
 }
 
+/// Direction to move a bar item across sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SectionDir {
+    Left,
+    Right,
+}
+
 impl Section {
     pub const ALL: [Self; 3] = [Self::Left, Self::Centre, Self::Right];
 
@@ -115,6 +141,15 @@ impl Section {
             Self::Left => "Left",
             Self::Centre => "Center",
             Self::Right => "Right",
+        }
+    }
+
+    pub const fn step(self, dir: SectionDir) -> Option<Self> {
+        match (self, dir) {
+            (Self::Left, SectionDir::Right) | (Self::Right, SectionDir::Left) => Some(Self::Centre),
+            (Self::Centre, SectionDir::Left) => Some(Self::Left),
+            (Self::Centre, SectionDir::Right) => Some(Self::Right),
+            _ => None,
         }
     }
 }
@@ -186,6 +221,41 @@ impl BarLayout {
         };
         items.swap(at, at - 1);
         self.set_order(section, &items);
+    }
+
+    /// Swap `item` with the one after it in its section.
+    pub fn lower(&mut self, item: BarItem) {
+        let Some(section) = self.section_of(item) else {
+            return;
+        };
+        let mut items = self.section(section);
+        let Some(at) = items
+            .iter()
+            .position(|i| *i == item)
+            .filter(|at| *at + 1 < items.len())
+        else {
+            return;
+        };
+        items.swap(at, at + 1);
+        self.set_order(section, &items);
+    }
+
+    /// Move `item` into `section` at `target` (clamped to the section's length).
+    pub fn move_to(&mut self, item: BarItem, section: Section, target: usize) {
+        self.places[index(item)] = None;
+        self.renumber();
+        let mut items = self.section(section);
+        let at = target.min(items.len());
+        items.insert(at, item);
+        self.set_order(section, &items);
+    }
+
+    /// Move `item` one section left or right.
+    pub fn move_section(&mut self, item: BarItem, dir: SectionDir) {
+        let Some(next) = self.section_of(item).and_then(|s| s.step(dir)) else {
+            return;
+        };
+        self.place(item, Some(next));
     }
 
     fn set_order(&mut self, section: Section, items: &[BarItem]) {
@@ -276,6 +346,18 @@ mod tests {
             layout.section(Section::Left),
             [BarItem::Launcher, BarItem::Workspaces]
         );
+        layout.lower(BarItem::Launcher);
+        assert_eq!(
+            layout.section(Section::Left),
+            [BarItem::Workspaces, BarItem::Launcher]
+        );
+        layout.move_to(BarItem::Clock, Section::Left, 0);
+        assert_eq!(
+            layout.section(Section::Left),
+            [BarItem::Clock, BarItem::Workspaces, BarItem::Launcher]
+        );
+        layout.move_section(BarItem::Clock, SectionDir::Right);
+        assert_eq!(layout.section_of(BarItem::Clock), Some(Section::Centre));
     }
 
     #[test]
