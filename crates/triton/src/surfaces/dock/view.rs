@@ -420,7 +420,6 @@ fn dock_slot(
         let origin = dragging
             .filter(|d| d.app_id == entry.id)
             .map_or(pin_idx, |d| d.origin_index);
-        let max_idx = pinned_count.saturating_sub(1);
         let step = (fit.slot + fit.gap).max(1.0);
         button_box = button_box.on_drag_gesture(move |ev| match ev.phase {
             DragPhase::Start => Some(ShellMessage::Dock(DockMsg::DragStart {
@@ -428,8 +427,12 @@ fn dock_slot(
                 origin_index: pin_idx,
             })),
             DragPhase::Move => {
-                let offset = (ev.delta().0 / step).round() as isize;
-                let target = (origin as isize + offset).clamp(0, max_idx as isize) as usize;
+                let target = triton_engine::ui::reorder::linear_target(
+                    origin,
+                    pinned_count,
+                    ev.delta().0,
+                    step,
+                );
                 Some(ShellMessage::Dock(DockMsg::DragMove(target)))
             }
             DragPhase::End | DragPhase::Cancel => Some(ShellMessage::Dock(DockMsg::DragEnd)),

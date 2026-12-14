@@ -3,6 +3,7 @@
 //! machine lacks still hides itself.
 
 use crate::monitor::Device;
+use triton_design::icon::Icon;
 
 /// A tile Quick Settings can hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,6 +86,23 @@ impl TileId {
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|tile| tile.name() == name)
+    }
+
+    pub const fn icon(self) -> Icon {
+        match self {
+            Self::Wifi => Icon::Wifi,
+            Self::Bluetooth => Icon::Bluetooth,
+            Self::Tailscale => Icon::VpnKey,
+            Self::Sound => Icon::VolumeUp,
+            Self::Vpn => Icon::VpnKey,
+            Self::NightLight => Icon::Nightlight,
+            Self::DarkMode => Icon::DarkMode,
+            Self::Power => Icon::Bolt,
+            Self::Caffeinate => Icon::Coffee,
+            Self::AutoRotate => Icon::ScreenRotation,
+            Self::Airplane => Icon::AirplanemodeActive,
+            Self::Reading(device) => device.icon(),
+        }
     }
 }
 
@@ -177,6 +195,35 @@ impl Tiles {
         self.set_order(&tiles);
     }
 
+    /// Swap `tile` with the one after it.
+    pub fn lower(&mut self, tile: TileId) {
+        let mut tiles = self.shown();
+        let Some(at) = tiles
+            .iter()
+            .position(|t| *t == tile)
+            .filter(|at| *at + 1 < tiles.len())
+        else {
+            return;
+        };
+        tiles.swap(at, at + 1);
+        self.set_order(&tiles);
+    }
+
+    /// Move a shown `tile` to `target` in the shown order.
+    pub fn move_to(&mut self, tile: TileId, target: usize) {
+        let mut tiles = self.shown();
+        let Some(from) = tiles.iter().position(|t| *t == tile) else {
+            return;
+        };
+        let to = target.min(tiles.len().saturating_sub(1));
+        if from == to {
+            return;
+        }
+        tiles.remove(from);
+        tiles.insert(to, tile);
+        self.set_order(&tiles);
+    }
+
     fn set_order(&mut self, tiles: &[TileId]) {
         for (at, tile) in tiles.iter().enumerate() {
             self.places[index(*tile)] = u8::try_from(at).ok();
@@ -221,6 +268,10 @@ mod tests {
         tiles.raise(TileId::Reading(Device::Cpu));
         assert_eq!(tiles.shown()[10], TileId::Reading(Device::Cpu));
         tiles.show(TileId::Wifi, false);
+        assert_eq!(tiles.shown()[0], TileId::Bluetooth);
+        tiles.lower(TileId::Bluetooth);
+        assert_eq!(tiles.shown()[1], TileId::Bluetooth);
+        tiles.move_to(TileId::Bluetooth, 0);
         assert_eq!(tiles.shown()[0], TileId::Bluetooth);
         assert_eq!(Tiles::parse("sundial dark-mode"), {
             let mut t = Tiles::parse("");

@@ -641,7 +641,6 @@ mod tests {
         ("Natural scrolling and speed", "Natural scrolling"),
         ("Keyboard shortcuts", "Shortcuts"),
         ("Dark style schedule", "Schedule"),
-        ("Bar items", "Items"),
         // Each application that has notified gets its own group.
         ("App notifications", "Notifications"),
         (
@@ -776,6 +775,9 @@ mod tests {
         "Pointing & clicking",
         "Trash & temporary files",
         "Sign-in",
+        "Left section",
+        "Center section",
+        "Right section",
     ];
 
     /// The other direction: a group added to a page is found by search, by

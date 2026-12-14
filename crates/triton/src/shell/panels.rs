@@ -727,6 +727,36 @@ impl TritonShell {
         if msg == QsMessage::Settings {
             return self.open_settings(None, now);
         }
+        if msg == QsMessage::StartEdit {
+            if let Some(Panel {
+                view: PanelView::QuickSettings(view),
+                ..
+            }) = self.state.panel.as_mut()
+            {
+                view.begin_edit(self.state.prefs.qs_tiles);
+            }
+            return vec![AppCommand::RedrawAll];
+        }
+        if msg == QsMessage::FinishEdit {
+            let committed = if let Some(Panel {
+                view: PanelView::QuickSettings(view),
+                ..
+            }) = self.state.panel.as_mut()
+            {
+                view.dragging = None;
+                view.edit_draft.take()
+            } else {
+                None
+            };
+            if let Some(tiles) = committed {
+                self.state.prefs.qs_tiles = tiles;
+                self.remember_prefs();
+                let mut cmds = self.follow_monitor(now);
+                cmds.push(AppCommand::RedrawAll);
+                return cmds;
+            }
+            return vec![AppCommand::RedrawAll];
+        }
         match msg {
             QsMessage::ToggleKeepAwake => return self.toggle_keep_awake(now),
             QsMessage::KeepAwakeFor(minutes) => return self.keep_awake_for(minutes, now),

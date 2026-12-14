@@ -199,6 +199,10 @@ pub mod quick_settings {
     pub const LIST_MAX: f32 = 320.0;
     pub const PAD: f32 = 14.0;
     pub const TILE_GAP: f32 = 6.0;
+    pub const EDIT_TILE_H: f32 = 68.0;
+    pub const EDIT_TILE_PAD: f32 = 8.0;
+    pub const EDIT_GRID_MAX: f32 = 340.0;
+    pub const EDIT_LIBRARY_MAX: f32 = 132.0;
 }
 
 pub mod screenshot {

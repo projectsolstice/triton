@@ -27,9 +27,21 @@ pub struct Join {
     pub failures: u64,
 }
 
+/// An in-progress tile drag in Quick Settings edit mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileDrag {
+    pub tile: TileId,
+    pub origin_index: usize,
+    pub before: Tiles,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub page: Page,
+    /// Draft tile layout while in-place edit mode is open (`None` at rest).
+    pub edit_draft: Option<Tiles>,
+    /// Active drag-to-reorder gesture in edit mode.
+    pub dragging: Option<TileDrag>,
     pub join: Option<Join>,
     /// The Bluetooth device shown at length.
     pub device: Option<String>,
@@ -55,6 +67,28 @@ pub enum QsMessage {
     Power,
     /// Open the Settings window.
     Settings,
+    /// Enter in-place tile edit mode.
+    StartEdit,
+    /// Keep tile edits and leave edit mode.
+    FinishEdit,
+    /// Discard tile edits and leave edit mode.
+    CancelEdit,
+    /// Restore the default tile set while in edit mode.
+    ResetTiles,
+    /// Add or remove a tile in edit mode.
+    SetTile(TileId, bool),
+    /// Move a tile one place earlier in edit mode.
+    RaiseTile(TileId),
+    /// Move a tile one place later in edit mode.
+    LowerTile(TileId),
+    /// Begin dragging a tile from its grid index.
+    TileDragStart(TileId, usize),
+    /// Move the actively dragged tile to this grid index.
+    TileDragMove(usize),
+    /// Commit the tile drag gesture.
+    TileDragEnd,
+    /// Cancel the tile drag gesture and restore its pre-drag order.
+    TileDragCancel,
     ToggleWifi,
     ToggleBluetooth,
     ToggleMute,
@@ -135,6 +169,12 @@ fn service(command: Command) -> Effect {
 }
 
 impl State {
+    /// Enter in-place tile edit mode seeded from `tiles`.
+    pub(crate) fn begin_edit(&mut self, tiles: Tiles) {
+        self.edit_draft = Some(tiles);
+        self.dragging = None;
+    }
+
     /// Apply `message` and say what the shell must do about it.
     pub(crate) fn update(&mut self, message: QsMessage, system: &SystemState) -> Vec<Effect> {
         match message {
@@ -142,11 +182,72 @@ impl State {
             // The shell handles these before this page sees them.
             QsMessage::Power
             | QsMessage::Settings
+            | QsMessage::StartEdit
+            | QsMessage::FinishEdit
             | QsMessage::ToggleKeepAwake
             | QsMessage::KeepAwakeFor(_)
             | QsMessage::KeepAwakeLid(_)
             | QsMessage::ToggleAutoRotate
             | QsMessage::ToggleDarkMode => Vec::new(),
+            QsMessage::CancelEdit => {
+                self.edit_draft = None;
+                self.dragging = None;
+                Vec::new()
+            }
+            QsMessage::ResetTiles => {
+                if let Some(draft) = &mut self.edit_draft {
+                    *draft = Tiles::default();
+                    self.dragging = None;
+                }
+                Vec::new()
+            }
+            QsMessage::SetTile(tile, on) => {
+                if let Some(draft) = &mut self.edit_draft {
+                    draft.show(tile, on);
+                    if !on && self.dragging.is_some_and(|d| d.tile == tile) {
+                        self.dragging = None;
+                    }
+                }
+                Vec::new()
+            }
+            QsMessage::RaiseTile(tile) => {
+                if let Some(draft) = &mut self.edit_draft {
+                    draft.raise(tile);
+                }
+                Vec::new()
+            }
+            QsMessage::LowerTile(tile) => {
+                if let Some(draft) = &mut self.edit_draft {
+                    draft.lower(tile);
+                }
+                Vec::new()
+            }
+            QsMessage::TileDragStart(tile, origin_index) => {
+                if let Some(draft) = self.edit_draft {
+                    self.dragging = Some(TileDrag {
+                        tile,
+                        origin_index,
+                        before: draft,
+                    });
+                }
+                Vec::new()
+            }
+            QsMessage::TileDragMove(target_index) => {
+                if let (Some(drag), Some(draft)) = (self.dragging, &mut self.edit_draft) {
+                    draft.move_to(drag.tile, target_index);
+                }
+                Vec::new()
+            }
+            QsMessage::TileDragEnd => {
+                self.dragging = None;
+                Vec::new()
+            }
+            QsMessage::TileDragCancel => {
+                if let (Some(drag), Some(draft)) = (self.dragging.take(), &mut self.edit_draft) {
+                    *draft = drag.before;
+                }
+                Vec::new()
+            }
             QsMessage::ToggleWifi => {
                 self.join = None;
                 vec![service(Command::SetWifi(!system.network.wifi_enabled))]
@@ -353,6 +454,10 @@ impl State {
     /// `Esc`: put away a prompt, a QR code or a device, then go back to the
     /// tiles. `None` on the tiles, where `Esc` closes the panel.
     pub(crate) fn back(&mut self, system: &SystemState) -> Option<Vec<Effect>> {
+        if self.edit_draft.take().is_some() {
+            self.dragging = None;
+            return Some(Vec::new());
+        }
         if self.join.take().is_some()
             || self.device.take().is_some()
             || self.tailscale_peer_menu.take().is_some()
@@ -370,6 +475,8 @@ impl State {
 
     /// Undo what the current page started, as it is left or the panel closes.
     pub(crate) fn leave(&mut self) -> Vec<Effect> {
+        self.edit_draft = None;
+        self.dragging = None;
         self.join = None;
         self.device = None;
         self.tailscale_exit_picker = false;

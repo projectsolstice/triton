@@ -106,10 +106,31 @@ pub enum SettingsMsg {
     ),
     /// Move an item one place towards the start of its section.
     BarRaise(crate::surfaces::bar_layout::BarItem),
+    /// Move an item one place towards the end of its section.
+    BarLower(crate::surfaces::bar_layout::BarItem),
+    /// Move an item one section left or right.
+    BarMoveSection(
+        crate::surfaces::bar_layout::BarItem,
+        crate::surfaces::bar_layout::SectionDir,
+    ),
+    /// Begin dragging a bar item row from its vertical center `origin_y`.
+    BarDragStart(crate::surfaces::bar_layout::BarItem, f32),
+    /// Move the actively dragged bar item to `(section, index)`.
+    BarDragMove(crate::surfaces::bar_layout::Section, usize),
+    /// Commit the bar item drag gesture and persist if changed.
+    BarDragEnd,
+    /// Cancel the bar item drag gesture and restore the pre-drag layout.
+    BarDragCancel,
+    /// Restore the default bar layout.
+    BarReset,
     /// Show a Quick Settings tile, last, or hide it.
     QsTile(crate::surfaces::panel::quick_settings::TileId, bool),
     /// Move a Quick Settings tile one place towards the start.
     QsTileRaise(crate::surfaces::panel::quick_settings::TileId),
+    /// Open Quick Settings directly in tile edit mode.
+    QsEdit,
+    /// Restore the default Quick Settings tile set.
+    QsReset,
     SuspendAfter(SuspendAfter),
     DoNotDisturb(bool),
     PowerProfile(PowerProfile),
@@ -179,6 +200,8 @@ pub enum OpenList {
     Keyboard(KeyboardPart),
     /// Time zone, language or formats.
     System(SystemField),
+    /// Add a hidden widget to this bar section.
+    BarAdd(crate::surfaces::bar_layout::Section),
 }
 
 impl OpenList {
@@ -201,6 +224,14 @@ pub enum Picking {
     ColorProfile,
 }
 
+/// Active drag-to-reorder gesture for a bar widget row in Settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarDrag {
+    pub item: crate::surfaces::bar_layout::BarItem,
+    pub origin_y: f32,
+    pub before: crate::surfaces::bar_layout::BarLayout,
+}
+
 /// The open window.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -216,6 +247,8 @@ pub struct State {
     pub keyboard: KeyboardDraft,
     /// The one inline list open, on whichever page.
     pub list: Option<OpenList>,
+    /// Active drag-to-reorder gesture on the Bar & Shell page.
+    pub bar_drag: Option<BarDrag>,
     pub network: NetworkDraft,
     pub system: SystemDraft,
     pub calendar: page::calendar::links::Draft,
@@ -239,6 +272,7 @@ impl State {
             shortcuts: ShortcutDraft::default(),
             keyboard: KeyboardDraft::default(),
             list: None,
+            bar_drag: None,
             network: NetworkDraft::default(),
             system: SystemDraft::default(),
             calendar: page::calendar::links::Draft::default(),

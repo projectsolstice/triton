@@ -823,3 +823,65 @@ fn tailscale_logged_out_and_not_operator_states() {
         "panel closes once the auth URL opens in the browser"
     );
 }
+
+#[test]
+fn quick_settings_edit_mode_adds_removes_reorders_cancels_and_commits() {
+    use triton::surfaces::panel::quick_settings::{TileId, Tiles};
+    let mut rig = Rig::open();
+    let original = rig.shell.state().prefs.qs_tiles;
+
+    // Enter edit mode from the Quick Settings header.
+    rig.tap("qs-edit");
+    assert!(rig.tree().contains("Edit tiles"));
+    assert!(rig.session.hit_rect("qs-edit-remove-wifi").is_some());
+    assert!(rig.session.hit_rect("qs-edit-add-processor").is_some());
+
+    // Button-based reorder moves Bluetooth before Wi-Fi, then cancel via Esc.
+    rig.tap("qs-edit-prev-bluetooth");
+    rig.tap("qs-edit-remove-wifi");
+    assert!(rig.session.hit_rect("qs-edit-add-wifi").is_some());
+    rig.tap("qs-edit-add-processor");
+    assert!(rig.session.hit_rect("qs-edit-add-processor").is_none());
+    rig.press(Key::Escape, None);
+    assert!(rig.is_open(), "Esc leaves edit mode without closing panel");
+    assert_eq!(rig.shell.state().prefs.qs_tiles, original);
+    assert!(rig.session.hit_rect("qs-wifi").is_some());
+
+    // Re-enter edit mode, reorder with arrow button, remove Wi-Fi, add Processor, and commit.
+    rig.tap("qs-edit");
+    rig.tap("qs-edit-next-wifi");
+    rig.tap("qs-edit-remove-wifi");
+    rig.tap("qs-edit-add-processor");
+    rig.tap("qs-edit-done");
+    assert!(rig.tree().contains("Quick settings"));
+    assert!(!rig.shell.state().prefs.qs_tiles.is_shown(TileId::Wifi));
+    assert!(
+        rig.shell
+            .state()
+            .prefs
+            .qs_tiles
+            .shown()
+            .contains(&TileId::from_name("processor").expect("processor tile"))
+    );
+    assert!(rig.session.hit_rect("qs-wifi").is_none());
+    assert!(rig.session.hit_rect("qs-reading-cpu").is_some());
+
+    // Reset in edit mode restores defaults when committed.
+    rig.tap("qs-edit");
+    rig.tap("qs-edit-reset");
+    rig.tap("qs-edit-done");
+    assert_eq!(rig.shell.state().prefs.qs_tiles, Tiles::default());
+
+    // Unavailable tiles remain customizable in edit mode with an availability indicator.
+    rig.shell.state_mut().system.network.vpns.clear();
+    rig.render();
+    rig.tap("qs-edit");
+    assert!(
+        rig.session.hit_rect("qs-edit-remove-vpn").is_some(),
+        "unavailable configured tile is still removable in edit mode"
+    );
+    assert!(rig.tree().contains("Unavailable"));
+    rig.tap("qs-edit-remove-vpn");
+    rig.tap("qs-edit-done");
+    assert!(!rig.shell.state().prefs.qs_tiles.is_shown(TileId::Vpn));
+}
