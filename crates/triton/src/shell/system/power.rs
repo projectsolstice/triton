@@ -8,11 +8,6 @@ pub(in crate::shell) struct PowerWatch {
     pub(in crate::shell) saver_asked: Option<bool>,
     /// The brightness to go back to after idle dimming.
     pub(in crate::shell) dimmed_from: Option<u8>,
-    /// Last `Brightness Down` press time, used to ignore held key-repeat when
-    /// stepping off the 1% floor into `PowerOffMonitors`.
-    pub(in crate::shell) brightness_down_at: Option<Instant>,
-    /// Cooldown after `PowerOffMonitors` so trailing repeats never bounce.
-    pub(in crate::shell) monitors_off_at: Option<Instant>,
 }
 
 impl TritonShell {
