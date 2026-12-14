@@ -728,10 +728,13 @@ impl BarController {
                 state,
                 fit.date,
                 ctx.now,
+                ctx.anim,
             )],
             BarItem::Weather if fit.weather => {
                 let at = state.clock.timestamp(ctx.now);
-                view_weather(output_name, state, at).into_iter().collect()
+                view_weather(output_name, state, at, ctx.anim)
+                    .into_iter()
+                    .collect()
             }
             BarItem::Weather => Vec::new(),
             BarItem::Privacy => {

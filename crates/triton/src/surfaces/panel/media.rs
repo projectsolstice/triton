@@ -130,40 +130,17 @@ fn progress(
     let quiet = theme.scheme.on_surface_variant;
     let position = state.media.position_us(player, ctx.now);
     let fraction = (position as f64 / player.length_us.max(1) as f64) as f32;
-    let seek = NodeKey::named("media-seek");
-    // Still while paused, and while the handle is held.
-    let waving = player.playing && !ctx.interaction.is_pressed(seek);
-    let wave = wavy_slider(
-        triton_kit::WavySlider {
-            key: NodeKey::named("media-wave"),
-            width,
-            stroke: metric::toast::PROGRESS_STROKE,
-            value: fraction,
-            waving,
-        },
+    let id = player.id.clone();
+    let bar = wavy_slider(
+        triton_kit::WavySlider::new(NodeKey::named("media-seek"), fraction, width)
+            .stroke(metric::toast::PROGRESS_STROKE)
+            .waving(player.playing)
+            .surface(SliderSurface::OnGlass)
+            .seekable(player.can_seek),
         theme,
-        ctx.anim,
+        ctx.widgets(),
+        move |at| ShellMessage::Media(MediaMsg::Seek(id.clone(), (at * 1000.0).round() as u16)),
     );
-    let mut bar = box_()
-        .id(seek)
-        .w(width)
-        .h(SIZE.icon_m)
-        .justify_center()
-        .child(wave);
-    if player.can_seek {
-        let id = player.id.clone();
-        bar = bar.on_drag_gesture(move |event| {
-            matches!(
-                event.phase,
-                triton_engine::DragPhase::Start | triton_engine::DragPhase::Move
-            )
-            .then(|| {
-                let (x, rect) = (event.pos.0, event.rect);
-                let at = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
-                ShellMessage::Media(MediaMsg::Seek(id.clone(), (at * 1000.0).round() as u16))
-            })
-        });
-    }
     col().child(bar).child(
         row()
             .w_full()
@@ -215,7 +192,11 @@ fn control(
 }
 
 /// Play, as a wave bigger than its neighbours.
-fn play_button(player: &MediaPlayer, state: &ShellState) -> Element<ShellMessage> {
+fn play_button(
+    player: &MediaPlayer,
+    state: &ShellState,
+    anim: &mut triton_engine::Animator,
+) -> Element<ShellMessage> {
     let scheme = &state.theme.scheme;
     let fill = scheme.primary;
     let ink = scheme.on_primary;
@@ -224,8 +205,25 @@ fn play_button(player: &MediaPlayer, state: &ShellState) -> Element<ShellMessage
     } else {
         Icon::PlayArrow
     };
+    let key = NodeKey::named("media-play");
+    // Subtle sculptural twist of the Wave shell when toggling play/pause;
+    // counter-rotate the inner glyph so it stays upright.
+    let twist = if anim.reduce_motion() {
+        0.0
+    } else {
+        let target = if player.playing {
+            20.0_f32.to_radians()
+        } else {
+            0.0
+        };
+        anim.spring(
+            key.child("twist"),
+            target,
+            triton_design::motion::Spring::SPATIAL_EXPRESSIVE,
+        )
+    };
     box_()
-        .id(NodeKey::named("media-play"))
+        .id(key)
         .size(m::PLAY, m::PLAY)
         .flex_shrink(0.0)
         .items_center()
@@ -233,12 +231,16 @@ fn play_button(player: &MediaPlayer, state: &ShellState) -> Element<ShellMessage
         .bg(fill)
         .state_layers(fill, ink)
         .wave()
+        .transform(triton_engine::SubtreeTransform::rotation(twist))
         .press_scale(triton_design::motion::PRESS_SCALE)
         .on_click(send(MediaMsg::Act(
             player.id.clone(),
             MediaAction::PlayPause,
         )))
-        .child(icon(glyph, IconStyle::Filled, SIZE.icon_l, ink))
+        .child(
+            icon(glyph, IconStyle::Filled, SIZE.icon_l, ink)
+                .transform(triton_engine::SubtreeTransform::rotation(-twist)),
+        )
 }
 
 fn transport(
@@ -265,7 +267,7 @@ fn transport(
         let message = MediaMsg::Act(id(), MediaAction::Previous);
         controls = controls.child(control(spec, message, state, ctx));
     }
-    controls = controls.child(play_button(player, state));
+    controls = controls.child(play_button(player, state, ctx.anim));
     if player.can_next {
         let spec = Control {
             key: "media-next",

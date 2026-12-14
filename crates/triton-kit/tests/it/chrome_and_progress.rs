@@ -21,9 +21,9 @@ use triton_engine::ui::{
 use triton_kit::Theme;
 use triton_kit::metric;
 use triton_kit::{
-    Badge, CapPart, KeyHint, PillStatus, Progress, TagSize, badge, badged, hint_strip, keycap,
-    level_meter, overflow_pill, status_pill, tag, wave_avatar, wave_avatar_image, wavy_progress,
-    wavy_ring,
+    Badge, CapPart, KeyHint, PillStatus, Progress, TagSize, WavySlider, badge, badged, hint_strip,
+    keycap, level_meter, overflow_pill, status_pill, tag, wave_avatar, wave_avatar_image,
+    wavy_progress, wavy_ring, wavy_slider,
 };
 
 const EPS: f32 = 1e-3;
@@ -31,6 +31,7 @@ const EPS: f32 = 1e-3;
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
     Open,
+    Seek(f32),
 }
 
 fn fill_is(q: &QuadInstance, color: [f32; 4]) -> bool {
@@ -970,4 +971,194 @@ fn a_tag_is_a_pill_in_its_tone_at_either_size() {
         );
         assert!(glyph_count(&dl) > 0);
     }
+}
+
+// ── wavy_slider ──────────────────────────────────────────────────────────────
+
+struct WavySliderFixture {
+    key: &'static str,
+    width: f32,
+    stroke: f32,
+    text: TextEngine,
+    anim: Animator,
+    interaction: InteractionState,
+    theme: Theme,
+    t0: Instant,
+}
+
+impl WavySliderFixture {
+    fn new(key: &'static str, width: f32) -> Self {
+        Self {
+            key,
+            width,
+            stroke: metric::toast::PROGRESS_STROKE,
+            text: TextEngine::new(),
+            anim: Animator::new(),
+            interaction: InteractionState::default(),
+            theme: Theme::dark(),
+            t0: Instant::now(),
+        }
+    }
+
+    fn handle_height(&self) -> f32 {
+        (self.stroke * 4.5).min(SIZE.hit_min.max(self.stroke * 4.5))
+    }
+
+    fn handle_cx(&self, value: f32) -> f32 {
+        let min_cx = self.stroke * 0.5;
+        let max_cx = self.width - self.stroke * 0.5;
+        min_cx + (max_cx - min_cx) * value.clamp(0.0, 1.0)
+    }
+
+    fn step(
+        &mut self,
+        ms: u64,
+        reduce_motion: bool,
+        value: f32,
+        waving: bool,
+    ) -> (BuiltFrame<Msg>, DrawList) {
+        let mut dl = DrawList::default();
+        self.anim
+            .begin_frame(self.t0 + Duration::from_millis(ms), reduce_motion);
+        let frame = paint(
+            wavy_slider(
+                WavySlider::new(self.key, value, self.width)
+                    .stroke(self.stroke)
+                    .waving(waving),
+                &self.theme,
+                triton_engine::WidgetContext {
+                    interaction: &self.interaction,
+                    anim: &mut self.anim,
+                },
+                Msg::Seek,
+            ),
+            (self.width + SIZE.hit_min, SIZE.hit_min * 2.0),
+            1.0,
+            &self.interaction,
+            &mut self.text,
+            &mut dl,
+        );
+        self.anim.end_frame();
+        (frame, dl)
+    }
+
+    fn active_capsules(&self, dl: &DrawList, value: f32) -> Vec<QuadInstance> {
+        let primary = self.theme.scheme.primary.to_array();
+        let cutoff = self.handle_cx(value);
+        capsules(dl)
+            .into_iter()
+            .filter(|q| fill_is(q, primary) && q.dst[0] < cutoff)
+            .collect()
+    }
+}
+
+#[test]
+fn wavy_slider_waves_when_playing_and_flattens_at_rest_when_paused() {
+    let mut fx = WavySliderFixture::new("ws", 200.0);
+
+    // Playing: active track tessellates into a travelling wave and keeps animating.
+    let (_, dl) = fx.step(0, false, 0.5, true);
+    let played_playing = fx.active_capsules(&dl, 0.5);
+    assert!(
+        played_playing.len() > 20,
+        "playing slider draws a tessellated wave, got {}",
+        played_playing.len()
+    );
+    assert!(fx.anim.is_animating(), "playing slider requests frames");
+
+    // Pause: wave flattens smoothly to a single flat capsule and settles to 0 fps.
+    let mut dl = DrawList::default();
+    for ms in [100u64, 400, 1200, 2000] {
+        (_, dl) = fx.step(ms, false, 0.5, false);
+    }
+    let played_paused = fx.active_capsules(&dl, 0.5);
+    assert_eq!(
+        played_paused.len(),
+        1,
+        "paused slider settles to a single flat capsule"
+    );
+    assert!(
+        !fx.anim.is_animating(),
+        "settled paused slider consumes 0 fps"
+    );
+}
+
+#[test]
+fn wavy_slider_drag_seeks_narrows_handle_and_flattens_wave() {
+    let mut fx = WavySliderFixture::new("ws-drag", 200.0);
+    let primary = fx.theme.scheme.primary.to_array();
+    let mid_y = SIZE.hit_min * 0.5;
+
+    let (frame, _) = fx.step(0, false, 0.5, true);
+
+    // Grabbing the resting handle at either endpoint preserves its exact value.
+    let (at_zero, _) = frame.dispatch_event(
+        &InputEvent::PointerDown {
+            x: fx.handle_cx(0.0),
+            y: mid_y,
+            button: 272,
+        },
+        &mut fx.interaction,
+    );
+    assert!(
+        matches!(at_zero.as_slice(), [Msg::Seek(v)] if v.abs() < EPS),
+        "grabbing 0.0 endpoint emits 0.0, got {at_zero:?}"
+    );
+    frame.dispatch_event(
+        &InputEvent::PointerUp {
+            x: fx.handle_cx(0.0),
+            y: mid_y,
+            button: 272,
+        },
+        &mut fx.interaction,
+    );
+
+    // Pointer down at 75% starts drag and emits exact inverse value.
+    let target = 0.75;
+    let (msgs, _) = frame.dispatch_event(
+        &InputEvent::PointerDown {
+            x: fx.handle_cx(target),
+            y: mid_y,
+            button: 272,
+        },
+        &mut fx.interaction,
+    );
+    assert!(
+        matches!(msgs.as_slice(), [Msg::Seek(v)] if (*v - target).abs() < EPS),
+        "pointer down seeks to {target}, got {msgs:?}"
+    );
+
+    // While held/dragging, handle narrows toward stroke/2 and wave flattens.
+    let mut dl = DrawList::default();
+    for ms in [50u64, 200, 1200] {
+        (_, dl) = fx.step(ms, false, target, true);
+    }
+    let handle_h = fx.handle_height();
+    let handle = quads(&dl)
+        .into_iter()
+        .find(|q| {
+            q.misc[0] == KIND_FILL && fill_is(q, primary) && (q.dst[3] - handle_h).abs() < 1.0
+        })
+        .expect("handle quad present");
+    assert!(
+        handle.dst[2] < fx.stroke * 0.75,
+        "handle narrows on press/drag ({}px -> {}px), got {}px",
+        fx.stroke,
+        fx.stroke * 0.5,
+        handle.dst[2]
+    );
+    let played = fx.active_capsules(&dl, target);
+    assert_eq!(played.len(), 1, "wave flattens while scrubbing");
+}
+
+#[test]
+fn wavy_slider_under_reduce_motion_never_requests_continuous_frames() {
+    let mut fx = WavySliderFixture::new("ws-rm", 200.0);
+    for ms in [0u64, 200, 500] {
+        fx.step(ms, true, 0.5, true);
+    }
+    assert!(
+        !fx.anim.is_animating(),
+        "reduce_motion settles wavy_slider to 0 fps even while playing"
+    );
 }

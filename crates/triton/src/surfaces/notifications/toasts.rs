@@ -62,9 +62,11 @@ pub fn view(state: &ShellState, top: f32, ctx: &mut ViewContext<'_>) -> Element<
             continue;
         };
         let opacity = progress.clamp(0.0, 1.0);
-        // Slides in from the edge; leaves by fading.
-        let slide = if leaving || state.prefs.reduce_motion {
+        // Slides in from the edge; leaves gently back toward the same edge.
+        let slide = if state.prefs.reduce_motion {
             0.0
+        } else if leaving {
+            (1.0 - progress) * metric::toast::SLIDE * 0.5
         } else {
             (1.0 - progress) * metric::toast::SLIDE
         };

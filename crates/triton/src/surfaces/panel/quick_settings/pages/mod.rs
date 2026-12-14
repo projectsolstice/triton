@@ -25,7 +25,7 @@ use crate::shell::ShellMessage;
 use crate::state::ShellState;
 
 /// How far a sub-page slides in from the right.
-const SLIDE: f32 = 24.0;
+const SLIDE: f32 = 14.0;
 
 type Rows = Vec<Element<ShellMessage>>;
 
@@ -54,9 +54,15 @@ fn page(
     theme: &Theme,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
-    let offset = ctx
+    let page_key = NodeKey::named(key);
+    let enter = ctx
         .anim
-        .animate_from(NodeKey::named(key), SLIDE, 0.0, Motion::ENTER);
+        .animate_from(page_key.child("enter"), 0.0_f32, 1.0, Motion::ENTER);
+    let offset = if ctx.anim.reduce_motion() {
+        0.0
+    } else {
+        SLIDE * (1.0 - enter)
+    };
     let back = icon_action(
         "qs-back",
         Icon::ArrowBack,
@@ -76,10 +82,11 @@ fn page(
         )))
         .children(trailing);
     col()
-        .id(NodeKey::named(key))
+        .id(page_key)
         .gap(m::GAP)
         .transform(SubtreeTransform {
             translate_x: offset,
+            opacity: enter.clamp(0.0, 1.0),
             ..SubtreeTransform::IDENTITY
         })
         .child(header)
