@@ -277,7 +277,7 @@ fn calendar(
     let weeks = col().children(days.chunks(7).map(|week| {
         row().children(
             week.iter()
-                .map(|&day| day_cell(view, day, marked.get(&day), cell, state)),
+                .map(|&day| day_cell(view, day, marked.get(&day), cell, state, ctx.anim)),
         )
     }));
 
@@ -314,13 +314,14 @@ fn day_cell(
     events: Option<&Vec<usize>>,
     width: f32,
     state: &ShellState,
+    anim: &mut triton_engine::Animator,
 ) -> Element<ShellMessage> {
     let s = &state.theme.scheme;
     let on = s.on_surface;
     let today = day == view.today;
     let picked = day == view.picked;
     let inside = day.month() == view.picked.month();
-    let (fill, ink) = if today {
+    let (target_fill, target_ink) = if today {
         (s.primary, s.on_primary)
     } else if picked {
         (s.secondary_container, s.on_secondary_container)
@@ -332,11 +333,29 @@ fn day_cell(
             on.with_alpha(STATE_LAYER.disabled_content),
         )
     };
-    let radius = if picked && !today {
+    let target_radius = if picked && !today {
         m::PICKED_RADIUS
     } else {
         m::DAY * 0.5
     };
+    let key = NodeKey::named(&format!("calendar-day-{day}"));
+    let fill = anim.animate(
+        key.child("bg"),
+        target_fill,
+        triton_design::motion::Spring::EFFECTS_FAST,
+    );
+    let ink = anim.animate(
+        key.child("fg"),
+        target_ink,
+        triton_design::motion::Spring::EFFECTS_FAST,
+    );
+    let radius = anim
+        .spring(
+            key.child("r"),
+            target_radius,
+            triton_design::motion::Spring::SPATIAL_EXPRESSIVE_FAST,
+        )
+        .clamp(m::PICKED_RADIUS * 0.5, m::DAY * 0.5);
     let dots = events.filter(|e| !e.is_empty()).map(|events| {
         // On today's fill every dot takes the ink, to be seen.
         let paint = |calendar: usize| {
@@ -381,7 +400,7 @@ fn day_cell(
         ))
         .child_opt(dots);
     row()
-        .id(NodeKey::named(&format!("calendar-day-{day}")))
+        .id(key)
         .size(width, m::CELL)
         .items_center()
         .justify_center()

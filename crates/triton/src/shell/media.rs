@@ -118,9 +118,10 @@ impl TritonShell {
             }
             MediaMsg::Act(player, action) => Some(Command::Media(player, action)),
             MediaMsg::Seek(player, permille) => {
-                let length = self.player(&player).map(|p| p.length_us);
-                length.map(|length| {
-                    let position = length / 1000 * u64::from(permille);
+                let found = self.player(&player).cloned();
+                found.map(|found| {
+                    let position = found.length_us / 1000 * u64::from(permille);
+                    self.state.media.record_seek(&found, position, now);
                     Command::SeekMedia(player, position)
                 })
             }

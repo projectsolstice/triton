@@ -24,6 +24,9 @@ use crate::surfaces::panel::centre::CentreView;
 
 /// A paused player leaves the bar after this long, and returns when it plays.
 pub const PAUSE_FADE: Duration = Duration::from_mins(2);
+/// How long a local scrub target is held while waiting for the player to
+/// report its updated position.
+const SEEK_HOLD: Duration = Duration::from_millis(1200);
 
 /// What the user asked of a player.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +68,19 @@ struct Mark {
     at: Instant,
 }
 
+/// A locally scrubbed position held until the player confirms the seek.
+#[derive(Debug, Clone)]
+struct SeekHold {
+    title: String,
+    position_us: u64,
+    at: Instant,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Media {
     chosen: Option<String>,
     marks: HashMap<String, Mark>,
+    seeks: HashMap<String, SeekHold>,
     /// Paused for too long to keep a place on the bar.
     pub faded: bool,
 }
@@ -102,6 +114,10 @@ impl Media {
                     || m.position_us != player.position_us
                     || m.title != player.title
             });
+            if mark.is_some_and(|m| m.position_us != player.position_us || m.title != player.title)
+            {
+                self.seeks.remove(&player.id);
+            }
             if moved {
                 let mark = Mark {
                     title: player.title.clone(),
@@ -114,6 +130,7 @@ impl Media {
         }
         let here: HashSet<&str> = players.iter().map(|p| p.id.as_str()).collect();
         self.marks.retain(|id, _| here.contains(id.as_str()));
+        self.seeks.retain(|id, _| here.contains(id.as_str()));
         if self.chosen.as_deref().is_some_and(|id| !here.contains(id)) {
             self.chosen = None;
         }
@@ -127,8 +144,32 @@ impl Media {
         self.faded = false;
     }
 
+    /// Record a local scrub target so the scrubber and time readout track the
+    /// pointer 1:1 while the player processes the seek.
+    pub(crate) fn record_seek(&mut self, player: &MediaPlayer, position_us: u64, now: Instant) {
+        let clamped = if player.length_us > 0 {
+            position_us.min(player.length_us)
+        } else {
+            position_us
+        };
+        self.seeks.insert(
+            player.id.clone(),
+            SeekHold {
+                title: player.title.clone(),
+                position_us: clamped,
+                at: now,
+            },
+        );
+    }
+
     /// Players do not report their position unasked, so it is worked out.
     pub(crate) fn position_us(&self, player: &MediaPlayer, now: Instant) -> u64 {
+        if let Some(hold) = self.seeks.get(&player.id)
+            && hold.title == player.title
+            && now.saturating_duration_since(hold.at) < SEEK_HOLD
+        {
+            return hold.position_us;
+        }
         let since = self.marks.get(&player.id).filter(|m| m.playing);
         let moved = since.map_or(0, |m| {
             u64::try_from(now.saturating_duration_since(m.at).as_micros()).unwrap_or(u64::MAX)
@@ -366,6 +407,37 @@ mod tests {
             media.current(&players).map(|p| p.app.as_str()),
             Some("Firefox"),
             "pausing does not hand it back"
+        );
+    }
+
+    #[test]
+    fn local_seek_holds_until_player_reports_updated_position() {
+        let t = Instant::now();
+        let mut players = triton_services::fake::state().media;
+        let mut media = Media::default();
+        media.sync(&players, t);
+
+        let target = 90_000_000;
+        media.record_seek(&players[0], target, t);
+        assert_eq!(
+            media.position_us(&players[0], t + Duration::from_millis(200)),
+            target,
+            "local scrub position is returned immediately without player latency"
+        );
+
+        // Stale sync with the old position keeps holding the scrubbed target.
+        media.sync(&players, t + Duration::from_millis(300));
+        assert_eq!(
+            media.position_us(&players[0], t + Duration::from_millis(300)),
+            target
+        );
+
+        // Once the player reports its new position, reconciliation drops the hold.
+        players[0].position_us = target + 500_000;
+        media.sync(&players, t + Duration::from_millis(500));
+        assert_eq!(
+            media.position_us(&players[0], t + Duration::from_millis(500)),
+            target + 500_000
         );
     }
 }

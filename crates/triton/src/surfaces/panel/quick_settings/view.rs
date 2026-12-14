@@ -38,7 +38,18 @@ fn main_page(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMess
     }
     let mut sliders = col().gap(m::TILE_GAP);
     if let Some(percent) = system.brightness {
-        let lead = level_icon(Icon::BrightnessHigh, theme);
+        let angle = if ctx.anim.reduce_motion() {
+            0.0
+        } else {
+            let target = (f32::from(percent) / 100.0) * std::f32::consts::FRAC_PI_2;
+            ctx.anim.spring(
+                NodeKey::named("qs-brightness-sun"),
+                target,
+                triton_design::motion::Spring::SPATIAL_FAST,
+            )
+        };
+        let lead = level_icon(Icon::BrightnessHigh, theme)
+            .transform(triton_engine::SubtreeTransform::rotation(angle));
         sliders = sliders.child(level_row(
             "qs-brightness",
             lead,

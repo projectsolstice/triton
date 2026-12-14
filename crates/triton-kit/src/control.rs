@@ -46,13 +46,12 @@ fn checked_progress(key: NodeKey, on: bool, anim: &mut Animator) -> f32 {
     anim.spring(
         key.child("checked"),
         f32::from(u8::from(on)),
-        Spring::SPATIAL_FAST,
+        Spring::SPATIAL_EXPRESSIVE_FAST,
     )
-    .clamp(0.0, 1.0)
 }
 
 /// Alpha of the hover/press/drag state layer for `key`, faded via `Animator`.
-fn state_layer_alpha(
+pub(crate) fn state_layer_alpha(
     key: NodeKey,
     disabled: bool,
     interaction: &InteractionState,
@@ -70,6 +69,28 @@ fn state_layer_alpha(
         0.0
     };
     anim.spring(key.child("layer"), target, Spring::EFFECTS_FAST)
+}
+
+/// 1:1 pointer tracking while dragging, reseeding the spring channel every
+/// drag frame so release hands off cleanly to `Spring::SPATIAL` with no jump.
+pub(crate) fn drag_handoff_px(
+    key: NodeKey,
+    dragging: bool,
+    target_cx: f32,
+    anim: &mut Animator,
+) -> f32 {
+    if dragging {
+        anim.spring_with_velocity(
+            key.child("handle"),
+            target_cx,
+            target_cx,
+            0.0,
+            Spring::SPATIAL,
+            0.5,
+        )
+    } else {
+        anim.spring_px(key.child("handle"), target_cx, Spring::SPATIAL)
+    }
 }
 
 // ── Switch ───────────────────────────────────────────────────────────────────
@@ -101,8 +122,24 @@ pub fn switch<M: 'static>(
         disabled,
     } = spec;
     let (track_w, track_h) = SIZE.switch;
-    let t = checked_progress(key, checked, anim);
+    let raw_t = checked_progress(key, checked, anim);
+    let shape_t = raw_t.clamp(0.0, 1.0);
+    // Color and opacity use a critically damped EFFECTS channel (HIG Foundations §5).
+    let color_t = anim
+        .spring(
+            key.child("checked-color"),
+            f32::from(u8::from(checked)),
+            Spring::EFFECTS_FAST,
+        )
+        .clamp(0.0, 1.0);
     let halo_a = state_layer_alpha(key, disabled, interaction, anim);
+    let press_t = anim
+        .spring(
+            key.child("press"),
+            f32::from(!disabled && interaction.is_pressed(key)),
+            Spring::SPATIAL_EXPRESSIVE_FAST,
+        )
+        .clamp(0.0, 1.0);
 
     let on_surface = theme.scheme.on_surface;
     let (off_bg, on_bg, off_border, off_thumb, on_thumb) = if disabled {
@@ -124,20 +161,23 @@ pub fn switch<M: 'static>(
         )
     };
     let on_border = on_bg;
-    let track_bg = off_bg.lerp(on_bg, t);
-    let border_col = off_border.lerp(on_border, t);
-    let thumb_col = off_thumb.lerp(on_thumb, t);
+    let track_bg = off_bg.lerp(on_bg, color_t);
+    let border_col = off_border.lerp(on_border, color_t);
+    let thumb_col = off_thumb.lerp(on_thumb, color_t);
 
-    let thumb_d =
-        metric::switch::THUMB_OFF + (metric::switch::THUMB_ON - metric::switch::THUMB_OFF) * t;
-    // The center travels between the two endcap centers.
-    let thumb_cx = track_h * 0.5 + (track_w - track_h) * t;
+    let thumb_d = metric::switch::THUMB_OFF
+        + (metric::switch::THUMB_ON - metric::switch::THUMB_OFF) * shape_t;
+    // M3 Expressive press-stretch: thumb widens subtly while held.
+    let thumb_w = thumb_d + 2.5 * press_t;
+    // The center travels between the two endcap centers with subtle expressive overshoot.
+    let thumb_cx = (track_h * 0.5 + (track_w - track_h) * raw_t)
+        .clamp(thumb_w * 0.5 + 1.0, track_w - thumb_w * 0.5 - 1.0);
     let thumb_cy = track_h * 0.5;
-    let thumb_x = thumb_cx - thumb_d * 0.5;
+    let thumb_x = thumb_cx - thumb_w * 0.5;
     let thumb_y = thumb_cy - thumb_d * 0.5;
 
-    let layer_col = on_surface.lerp(theme.scheme.primary, t);
-    let check_alpha = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+    let layer_col = on_surface.lerp(theme.scheme.primary, color_t);
+    let check_alpha = ((color_t - 0.55) / 0.45).clamp(0.0, 1.0);
     let check_col = if disabled {
         on_surface.with_alpha(STATE_LAYER.disabled_content)
     } else {
@@ -147,7 +187,7 @@ pub fn switch<M: 'static>(
     let mut thumb = box_()
         .absolute()
         .inset_xy(thumb_x, thumb_y)
-        .size(thumb_d, thumb_d)
+        .size(thumb_w, thumb_d)
         .items_center()
         .justify_center()
         .pill(thumb_d)
@@ -308,30 +348,30 @@ pub fn slider<M: 'static>(
     } = spec;
     let t = value.clamp(0.0, 1.0);
     let track_h = SIZE.slider_track;
-    let (handle_w, handle_h) = SIZE.slider_handle;
+    let (handle_rest_w, handle_rest_h) = SIZE.slider_handle;
     let total_w = width.max(SIZE.hit_min);
-    let height = handle_h.max(track_h);
-    // From the handle centre; the token is the clear space beside the handle.
-    let gap = handle_w * 0.5 + metric::slider::GAP;
+    let height = handle_rest_h.max(track_h);
     let outer = track_h * 0.5;
     let inner = metric::slider::INNER_RADIUS;
 
     let dragging = interaction.is_dragging(key);
-    let target_cx = t * total_w;
-    // Reseed the channel at the pointer position every drag frame so the
-    // handle tracks 1:1 and hands off to the spring with no jump on release.
-    let handle_cx = if dragging {
-        anim.spring_with_velocity(
-            key.child("handle"),
-            target_cx,
-            target_cx,
-            0.0,
-            Spring::SPATIAL,
-            0.5,
+    let active_press = dragging || interaction.is_pressed(key);
+    // M3 Expressive handle pinch: narrows 4px → 2px with a subtle 2px stretch
+    // while pressed or dragged.
+    let pinch = anim
+        .spring(
+            key.child("pinch"),
+            f32::from(active_press),
+            Spring::SPATIAL_EXPRESSIVE_FAST,
         )
-    } else {
-        anim.spring_px(key.child("handle"), target_cx, Spring::SPATIAL)
-    };
+        .clamp(0.0, 1.15);
+    let handle_w = (handle_rest_w - (handle_rest_w * 0.5) * pinch).max(2.0);
+    let handle_h = handle_rest_h + 2.0 * pinch.clamp(0.0, 1.0);
+    // From the handle centre; the token is the clear space beside the handle.
+    let gap = handle_w * 0.5 + metric::slider::GAP;
+
+    let target_cx = t * total_w;
+    let handle_cx = drag_handoff_px(key, dragging, target_cx, anim);
     let halo_a = state_layer_alpha(key, false, interaction, anim);
 
     let on_surface = theme.scheme.on_surface;

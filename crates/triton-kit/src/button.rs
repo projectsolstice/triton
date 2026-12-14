@@ -30,6 +30,7 @@ pub(crate) fn close_button<M: 'static>(
         .justify_center()
         .pill(size)
         .state_layers(Rgba::TRANSPARENT, ink)
+        .press_scale(PRESS_SCALE)
         .on_click(click)
         .child(icon(Icon::Close, IconStyle::Outlined, SIZE.icon_s, fg))
 }
@@ -382,15 +383,28 @@ pub fn icon_button<M: 'static>(
     );
     let morph = p.max(press);
 
+    // Color and outline opacity run on a critically damped EFFECTS channel
+    // (HIG Foundations §5) so they never inherit spatial timing.
+    let color_t = anim
+        .spring(
+            spec.key.child("toggle-color"),
+            f32::from(u8::from(spec.toggled)),
+            Spring::EFFECTS_FAST,
+        )
+        .clamp(0.0, 1.0);
     let (bg, fg, border) = if spec.disabled {
         let (container, content, outline) = disabled_colors(spec.tone, theme);
         (container.unwrap_or(Rgba::TRANSPARENT), content, outline)
-    } else if spec.toggled {
-        (theme.scheme.primary, theme.scheme.on_primary, None)
     } else {
-        let (bg, fg) = icon_tone_colors(spec.tone, theme);
-        let outline = (spec.tone == ButtonTone::Outlined).then_some(theme.scheme.outline);
-        (bg, fg, outline)
+        let (base_bg, base_fg) = icon_tone_colors(spec.tone, theme);
+        let outline_alpha = 1.0 - color_t;
+        let outline = (spec.tone == ButtonTone::Outlined && outline_alpha > 0.01)
+            .then_some(theme.scheme.outline.with_alpha(outline_alpha));
+        (
+            base_bg.lerp(theme.scheme.primary, color_t),
+            base_fg.lerp(theme.scheme.on_primary, color_t),
+            outline,
+        )
     };
 
     // r = d/2 at rest → a squircle when toggled; 0 → 0.6 smoothing.
@@ -589,7 +603,7 @@ pub fn toggle_tile<M: 'static>(
         } else {
             h * 0.5
         }),
-        Spring::SPATIAL,
+        Spring::SPATIAL_EXPRESSIVE_FAST,
     );
     let bg = anim.animate(spec.key.child("tile bg"), target_bg, Spring::EFFECTS);
     let fg = anim.animate(spec.key.child("tile fg"), target_fg, Spring::EFFECTS);

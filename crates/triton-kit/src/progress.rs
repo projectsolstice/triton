@@ -7,24 +7,27 @@
 //! from the [`Animator`] clock or an `Animator` spring, so `reduce_motion`
 //! degrades to the standard 120ms fades and static indicators globally.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::Theme;
+use crate::control::{SliderSurface, drag_handoff_px, state_layer_alpha};
 use crate::metric;
-use triton_design::motion::Spring;
-use triton_design::shape::Point;
+use triton_design::color::STATE_LAYER;
+use triton_design::motion::{Easing, Spring};
+use triton_design::shape::{Point, SIZE};
 use triton_design::wave::{
     self, CIRCULAR_AMPLITUDE_AT_34, INDETERMINATE_WAVELENGTH, LINEAR_AMPLITUDE, LINEAR_WAVELENGTH,
     TRACK_GAP,
 };
 use triton_engine::anim::Animator;
-use triton_engine::style::{Rgba, SubtreeTransform};
+use triton_engine::style::{Corners, Rgba, SubtreeTransform};
 use triton_engine::ui::{Element, NodeKey, box_, polyline, row};
 
 /// The wave travels one wavelength a second (rad/s).
 const PHASE_SPEED: f32 = TAU;
-/// Indeterminate window: 35% of the track, crossing it every 1.6s.
-const INDETERMINATE_WINDOW: f32 = 0.35;
+/// Indeterminate window: breathes between 26% and 40% of the track every 1.6s.
+const INDETERMINATE_WINDOW_MIN: f32 = 0.26;
+const INDETERMINATE_WINDOW_BREATH: f32 = 0.14;
 const INDETERMINATE_PERIOD: f32 = 1.6;
 
 /// Fill mode for [`wavy_progress`].
@@ -59,6 +62,11 @@ impl Line {
         }
     }
 
+    fn with_track(mut self, track: Rgba) -> Self {
+        self.track = track;
+        self
+    }
+
     fn root<M>(self) -> Element<M> {
         box_().w(self.width).h(self.height).clip()
     }
@@ -81,7 +89,8 @@ impl Line {
         Some(self.stroked(points, color))
     }
 
-    /// The same for the active part, as a wave.
+    /// The same for the active part, as a wave optionally tapered to the
+    /// centreline over `taper_end` px at its trailing edge.
     fn wave<M>(
         self,
         from: f32,
@@ -89,18 +98,20 @@ impl Line {
         amplitude: f32,
         wavelength: f32,
         phase: f32,
+        taper_end: f32,
     ) -> Option<Element<M>> {
         if amplitude <= 0.01 {
             return self.flat(from, to, self.active);
         }
         let (a, b) = self.centres(from, to)?;
         // The phase is tied to the box, so a moving start does not slide the wave.
-        let points = wave::wavy_line(
+        let points = wave::wavy_line_tapered(
             Point::new(a, self.height * 0.5),
             b - a,
             amplitude,
             wavelength,
             phase + TAU * a / wavelength,
+            taper_end,
         );
         Some(self.stroked(points, self.active))
     }
@@ -139,14 +150,13 @@ fn phase(anim: &Animator) -> f32 {
 }
 
 /// Spring the wave amplitude up or down. Does not request continuous frames on
-/// its own: determinate bars and paused sliders hold a sculptural static wave
-/// at rest (0fps), and only active playback or indeterminate loading drives a
-/// continuous clock.
-fn amplitude(key: NodeKey, visible: bool, anim: &mut Animator) -> f32 {
+/// its own: determinate bars and flattened paused sliders rest at 0fps, and
+/// only active playback or indeterminate loading drives a continuous clock.
+fn amplitude(key: NodeKey, visible: bool, spring: Spring, anim: &mut Animator) -> f32 {
     let share = anim.spring(
         key.child("amplitude"),
         if visible { 1.0 } else { 0.0 },
-        Spring::EFFECTS,
+        spring,
     );
     LINEAR_AMPLITUDE * share.clamp(0.0, 1.0)
 }
@@ -166,8 +176,8 @@ fn value_phase(value: f32, anim: &Animator) -> f32 {
 /// stop dot at its end. The two never overlap.
 ///
 /// Determinate progress is spring-smoothed through `anim` (`key`-derived
-/// channel). [`Progress::Indeterminate`] travels a 35% window along the track,
-/// or holds a still centred wave under `reduce_motion`.
+/// channel). [`Progress::Indeterminate`] travels an eased breathing window along
+/// the track, or holds a still centred wave under `reduce_motion`.
 pub fn wavy_progress<M>(
     key: impl Into<NodeKey>,
     width: f32,
@@ -188,12 +198,17 @@ pub fn wavy_progress<M>(
                 )
                 .clamp(0.0, 1.0);
             let waving = target > 0.1 && target < 0.95;
-            let amp = amplitude(key, waving, anim);
+            let amp = amplitude(key, waving, Spring::SPATIAL, anim);
             let head = width * p;
             let angle = value_phase(p, anim);
-            let root = line
-                .root()
-                .child_opt(line.wave(0.0, head, amp, LINEAR_WAVELENGTH, angle));
+            let root = line.root().child_opt(line.wave(
+                0.0,
+                head,
+                amp,
+                LINEAR_WAVELENGTH,
+                angle,
+                LINEAR_WAVELENGTH * 0.5,
+            ));
             if p >= 1.0 - f32::EPSILON {
                 root
             } else {
@@ -208,12 +223,15 @@ pub fn wavy_progress<M>(
         }
         Progress::Indeterminate => {
             anim.request_continuous_frame();
-            let window = width * INDETERMINATE_WINDOW;
-            let x = if anim.reduce_motion() {
-                (width - window) * 0.5
+            let (window, x) = if anim.reduce_motion() {
+                let w = width * (INDETERMINATE_WINDOW_MIN + INDETERMINATE_WINDOW_BREATH * 0.5);
+                (w, (width - w) * 0.5)
             } else {
-                let frac = (anim.elapsed_secs() / INDETERMINATE_PERIOD).fract();
-                (width + window).mul_add(frac, -window)
+                let raw = (anim.elapsed_secs() / INDETERMINATE_PERIOD).fract();
+                let eased = Easing::STANDARD.eval(raw);
+                let breath = (PI * raw).sin();
+                let w = width * (INDETERMINATE_WINDOW_MIN + INDETERMINATE_WINDOW_BREATH * breath);
+                (w, (width + w).mul_add(eased, -w))
             };
             let (from, to) = (x.max(0.0), (x + window).min(width));
             line.root()
@@ -224,58 +242,188 @@ pub fn wavy_progress<M>(
                     LINEAR_AMPLITUDE,
                     INDETERMINATE_WAVELENGTH,
                     phase(anim),
+                    0.0,
                 ))
                 .child_opt(line.flat(to + TRACK_GAP, width, line.track))
         }
     }
 }
 
+/// Configuration for [`wavy_slider`].
 #[derive(Debug, Clone, Copy)]
 pub struct WavySlider {
     pub key: NodeKey,
     pub width: f32,
     pub stroke: f32,
     pub value: f32,
+    /// Active playback / live progress: true raises a travelling wave; false
+    /// smoothly flattens the active track to a straight line (M3E rule).
     pub waving: bool,
+    /// Inactive-track tone (`Standard` or `OnGlass`).
+    pub surface: SliderSurface,
+    /// When `false`, renders as a read-only scrubber with no drag or hover halo.
+    pub seekable: bool,
 }
 
-/// The wavy slider, for a position that can be dragged: the wave, a gap, an
-/// upright handle, a gap and the flat track.
+impl WavySlider {
+    pub fn new(key: impl Into<NodeKey>, value: f32, width: f32) -> Self {
+        Self {
+            key: key.into(),
+            width,
+            stroke: metric::toast::PROGRESS_STROKE,
+            value,
+            waving: false,
+            surface: SliderSurface::Standard,
+            seekable: true,
+        }
+    }
+
+    pub fn stroke(mut self, stroke: f32) -> Self {
+        self.stroke = stroke;
+        self
+    }
+
+    pub fn waving(mut self, waving: bool) -> Self {
+        self.waving = waving;
+        self
+    }
+
+    pub fn surface(mut self, surface: SliderSurface) -> Self {
+        self.surface = surface;
+        self
+    }
+
+    pub fn seekable(mut self, seekable: bool) -> Self {
+        self.seekable = seekable;
+        self
+    }
+}
+
+/// Material 3 Expressive wavy slider (Android `SquigglyProgress` + M3E handle):
 ///
-/// Material 3 Futura wave rule: the wave stays as a sculptural static wave at
-/// rest (0fps) when `waving` is false (paused or held) and ripples with `value`
-/// while scrubbed; when `waving` is true (actively playing media), it travels
-/// smoothly along the track.
-pub fn wavy_slider<M>(spec: WavySlider, theme: &Theme, anim: &mut Animator) -> Element<M> {
+/// - **Playing (`waving` and not held):** the active track is a travelling
+///   softened wave (`power = 0.8`) that tapers cleanly to the centreline before
+///   the handle gap.
+/// - **Paused or actively scrubbed:** the wave smoothly flattens into a crisp
+///   straight line with zero phase jump and rests at **0 fps** once settled.
+/// - **Handle:** upright pill that narrows from `stroke` to `stroke * 0.5` on
+///   press/drag (`Spring::SPATIAL_EXPRESSIVE_FAST`) with a soft state-layer
+///   halo, 1:1 pointer tracking during drag, and spring handoff on release.
+pub fn wavy_slider<M: 'static>(
+    spec: WavySlider,
+    theme: &Theme,
+    ctx: triton_engine::WidgetContext<'_>,
+    on_change: impl Fn(f32) -> M + 'static,
+) -> Element<M> {
+    let triton_engine::WidgetContext { interaction, anim } = ctx;
     let WavySlider {
         key,
         width,
         stroke,
         value,
         waving,
+        surface,
+        seekable,
     } = spec;
-    let tall = stroke * 4.0;
-    let line = Line::new(width, stroke, tall, theme);
+    let total_w = width.max(SIZE.hit_min);
+    let height = SIZE.hit_min.max(stroke * 4.5);
+    let handle_h = (stroke * 4.5).min(height);
+    let handle_rest_w = stroke;
+
+    let inactive_col = match surface {
+        SliderSurface::Standard => theme.scheme.secondary_container,
+        SliderSurface::OnGlass => theme.scheme.on_surface.with_alpha(STATE_LAYER.drag),
+    };
+    let line = Line::new(total_w, stroke, height, theme).with_track(inactive_col);
+
     let clamped = value.clamp(0.0, 1.0);
-    let amp = amplitude(key, clamped > 0.02, anim);
-    let angle = if waving && !anim.reduce_motion() {
+    let pressed = seekable && interaction.is_pressed(key);
+    let dragging = seekable && interaction.is_dragging(key);
+    let active_press = pressed || dragging;
+
+    let min_cx = handle_rest_w * 0.5;
+    let max_cx = (total_w - handle_rest_w * 0.5).max(min_cx);
+    let target_cx = (min_cx + (max_cx - min_cx) * clamped).clamp(min_cx, max_cx);
+
+    let handle_cx = drag_handoff_px(key, dragging, target_cx, anim);
+
+    // M3E handle pinch: narrows 4px → 2px on press/drag.
+    let target_hw = if active_press {
+        (handle_rest_w * 0.5).max(2.0)
+    } else {
+        handle_rest_w
+    };
+    let handle_w = anim
+        .spring(
+            key.child("handle-w"),
+            target_hw,
+            Spring::SPATIAL_EXPRESSIVE_FAST,
+        )
+        .clamp(1.5, handle_rest_w * 1.25);
+
+    // M3E wave rule: wavy only while actively playing and not being scrubbed.
+    // Amplitude is a shape property, so it uses a critically damped SPATIAL
+    // spring (HIG Foundations §5). While flattening (amp > 0.01), keep
+    // advancing phase smoothly so pausing or grabbing never causes a phase
+    // jump; once flat, settle to 0 fps.
+    let active_wave = waving && !active_press && clamped > 0.02;
+    let amp = amplitude(key, active_wave, Spring::SPATIAL_SLOW, anim);
+    let angle = if (active_wave || amp > 0.01) && !anim.reduce_motion() {
         anim.request_continuous_frame();
         phase(anim)
     } else {
-        value_phase(clamped, anim)
+        0.0
     };
-    let handle = stroke;
-    let x = (width * clamped - handle * 0.5).clamp(0.0, (width - handle).max(0.0));
-    let root = line
-        .root()
-        .child_opt(line.wave(0.0, x - TRACK_GAP, amp, LINEAR_WAVELENGTH, angle));
-    line.rest(x + handle + TRACK_GAP, root).child(
+
+    let halo_a = state_layer_alpha(key, !seekable, interaction, anim);
+    let halo = (halo_a > 0.004).then(|| {
         box_()
-            .size(handle, tall)
-            .pill(handle)
+            .absolute()
+            .inset_xy(
+                handle_cx - SIZE.hit_min * 0.5,
+                (line.height - SIZE.hit_min) * 0.5,
+            )
+            .size(SIZE.hit_min, SIZE.hit_min)
+            .rounded(Corners::all(SIZE.hit_min * 0.5))
+            .smoothing(0.0)
+            .bg(line.active.with_alpha(halo_a))
+    });
+
+    let left_end = handle_cx - handle_w * 0.5 - TRACK_GAP;
+    let right_start = handle_cx + handle_w * 0.5 + TRACK_GAP;
+
+    let mut root = box_().id(key).size(total_w, line.height);
+    if seekable {
+        root = root.on_drag_gesture(move |event| {
+            matches!(
+                event.phase,
+                triton_engine::DragPhase::Start | triton_engine::DragPhase::Move
+            )
+            .then(|| {
+                let (px, rect) = (event.pos.0, event.rect);
+                // Exact inverse of the inset handle centre range [min_cx, max_cx].
+                let inset = handle_rest_w * 0.5;
+                let span = (rect.w - handle_rest_w).max(1.0);
+                on_change(((px - (rect.x + inset)) / span).clamp(0.0, 1.0))
+            })
+        });
+    }
+
+    let root = root.child_opt(halo).child_opt(line.wave(
+        0.0,
+        left_end,
+        amp,
+        LINEAR_WAVELENGTH,
+        angle,
+        LINEAR_WAVELENGTH * 0.5,
+    ));
+    line.rest(right_start, root).child(
+        box_()
+            .size(handle_w, handle_h)
+            .pill(handle_w)
             .bg(line.active)
             .absolute()
-            .inset_xy(x, (line.height - tall) * 0.5),
+            .inset_xy(handle_cx - handle_w * 0.5, (line.height - handle_h) * 0.5),
     )
 }
 

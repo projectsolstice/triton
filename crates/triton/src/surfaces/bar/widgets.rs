@@ -114,12 +114,12 @@ pub(super) fn view_workspaces(
         let ind_x = ctx.anim.spring_px(
             ws_strip_key.child("active-x"),
             target_x,
-            Spring::SPATIAL_FAST,
+            Spring::SPATIAL_EXPRESSIVE_FAST,
         );
         let ind_w = ctx.anim.spring_px(
             ws_strip_key.child("active-w"),
             target_w,
-            Spring::SPATIAL_FAST,
+            Spring::SPATIAL_EXPRESSIVE_FAST,
         );
         box_()
             .id(NodeKey::named(&format!("bar-ws-indicator-{output_name}")))
@@ -157,25 +157,29 @@ pub(super) fn view_weather(
     output_name: &str,
     state: &ShellState,
     at: Timestamp,
+    anim: &mut triton_engine::Animator,
 ) -> Option<Element<ShellMessage>> {
     if !state.weather.show {
         return None;
     }
     let theme = &state.theme;
     let scheme = &theme.scheme;
+    let key = NodeKey::named(&format!("bar-weather-{output_name}"));
     let lit = centre_shows(state, output_name, CentreView::Weather);
-    let (fill, ink) = if lit {
+    let (target_fill, target_ink) = if lit {
         (scheme.secondary_container, scheme.on_secondary_container)
     } else {
         (Rgba::TRANSPARENT, scheme.on_surface)
     };
+    let fill = anim.animate(key.child("bg"), target_fill, Spring::EFFECTS_FAST);
+    let ink = anim.animate(key.child("fg"), target_ink, Spring::EFFECTS_FAST);
     let hover = if lit {
         fill.over(ink, STATE_LAYER.hover)
     } else {
         theme.veil()
     };
     let item = anchors(row(), PanelKind::Centre, output_name)
-        .id(NodeKey::named(&format!("bar-weather-{output_name}")))
+        .id(key)
         .pill(metric::bar::ITEM)
         .bg(fill)
         .hover_bg(hover)
@@ -236,11 +240,13 @@ pub(super) fn view_clock(
     state: &ShellState,
     date: bool,
     now: Instant,
+    anim: &mut triton_engine::Animator,
 ) -> Element<ShellMessage> {
     let theme = &state.theme;
     let scheme = &theme.scheme;
+    let key = NodeKey::named(&format!("bar-clock-{output_name}"));
     let lit = centre_shows(state, output_name, CentreView::Calendar);
-    let (fill, on, quiet) = if lit {
+    let (target_fill, target_on, target_quiet) = if lit {
         let ink = scheme.on_secondary_container;
         (scheme.secondary_container, ink, ink)
     } else {
@@ -250,13 +256,16 @@ pub(super) fn view_clock(
             scheme.on_surface_variant,
         )
     };
+    let fill = anim.animate(key.child("bg"), target_fill, Spring::EFFECTS_FAST);
+    let on = anim.animate(key.child("fg"), target_on, Spring::EFFECTS_FAST);
+    let quiet = anim.animate(key.child("sub"), target_quiet, Spring::EFFECTS_FAST);
     let hover = if lit {
         fill.over(on, STATE_LAYER.hover)
     } else {
         theme.veil()
     };
     anchors(row(), PanelKind::Centre, output_name)
-        .id(NodeKey::named(&format!("bar-clock-{output_name}")))
+        .id(key)
         .pill(metric::bar::ITEM)
         .bg(fill)
         .hover_bg(hover)

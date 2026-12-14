@@ -96,8 +96,17 @@ pub fn power_menu<M: 'static>(
         let progress = anim.spring(
             cell_key.child("power progress"),
             f32::from(u8::from(on)),
-            Spring::SPATIAL,
+            Spring::SPATIAL_EXPRESSIVE,
         );
+        let shape_t = progress.clamp(0.0, 1.0);
+        // Content crossfade opacity uses a critically damped EFFECTS channel (HIG Foundations §5).
+        let fade = anim
+            .spring(
+                cell_key.child("power fade"),
+                f32::from(u8::from(on)),
+                Spring::EFFECTS,
+            )
+            .clamp(0.0, 1.0);
         let (rest_bg, rest_fg) = power_tone_colors(item.tone, theme);
         // Only a destructive choice changes colour under focus.
         let strong = on && item.tone == PowerCellTone::Tertiary;
@@ -112,14 +121,14 @@ pub fn power_menu<M: 'static>(
             Spring::EFFECTS,
         );
 
-        let width = POWER_CELL + (POWER_EXPANDED - POWER_CELL) * progress;
+        let width = (POWER_CELL + (POWER_EXPANDED - POWER_CELL) * progress).max(POWER_CELL * 0.9);
         let half = POWER_CELL * 0.5;
         let rest_l = if i == 0 { half } else { POWER_INNER };
         let rest_r = if i + 1 == count { half } else { POWER_INNER };
-        let left = rest_l + (half - rest_l) * progress;
-        let right = rest_r + (half - rest_r) * progress;
+        let left = rest_l + (half - rest_l) * shape_t;
+        let right = rest_r + (half - rest_r) * shape_t;
         let corners = Corners::each(left, right, right, left).clamped(width, POWER_CELL);
-        let smoothing = CORNER_SMOOTHING * (1.0 - progress.clamp(0.0, 1.0));
+        let smoothing = CORNER_SMOOTHING * (1.0 - shape_t);
 
         // Compact content: icon over caption (`.btn` column layout).
         let compact = col()
@@ -127,7 +136,7 @@ pub fn power_menu<M: 'static>(
             .items_center()
             .justify_center()
             .gap(metric::power::TEXT_GAP)
-            .opacity(1.0 - progress)
+            .opacity(1.0 - fade)
             .child(icon(
                 item.icon,
                 IconStyle::Outlined,
@@ -149,7 +158,7 @@ pub fn power_menu<M: 'static>(
             .items_center()
             .justify_center()
             .gap(metric::power::CONTENT_GAP)
-            .opacity(progress)
+            .opacity(fade)
             .child(icon(
                 item.icon,
                 IconStyle::Filled,
