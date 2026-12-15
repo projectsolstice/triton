@@ -294,17 +294,19 @@ impl Gpu {
         let gl = &self.gl;
         let w = data.width.max(1);
         let h = data.height.max(1);
+        // Allocate a fresh GL texture for each new DMA-BUF scanout and swap
+        // atomically on success. Rebinding an existing `GL_TEXTURE_2D` across
+        // resolution/format/modifier changes can leave stale driver state or
+        // corrupt the previous frame if import fails; normal per-frame damage
+        // (`UpdateDMABUF`) never enters this path.
         // SAFETY: Caller holds a current GLES3 context belonging to `importer.display`.
         unsafe {
-            let (tex, newly_created) = match self.image_textures.get(&id) {
-                Some(&ImageTexture { tex, .. }) => (tex, false),
-                None => match gl.create_texture() {
-                    Ok(tex) => (tex, true),
-                    Err(e) => {
-                        tracing::error!(%e, "create DMA-BUF texture failed");
-                        return;
-                    }
-                },
+            let tex = match gl.create_texture() {
+                Ok(tex) => tex,
+                Err(e) => {
+                    tracing::error!(%e, "create DMA-BUF texture failed");
+                    return;
+                }
             };
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             gl.tex_parameter_i32(
@@ -342,7 +344,7 @@ impl Gpu {
             gl.bind_texture(glow::TEXTURE_2D, None);
             match res {
                 Ok(()) => {
-                    self.image_textures.insert(
+                    if let Some(old) = self.image_textures.insert(
                         id,
                         ImageTexture {
                             tex,
@@ -350,13 +352,13 @@ impl Gpu {
                             height: h,
                             is_dmabuf: true,
                         },
-                    );
+                    ) {
+                        gl.delete_texture(old.tex);
+                    }
                 }
                 Err(err) => {
                     tracing::error!(?id, %err, "DMA-BUF EGLImage import failed");
-                    if newly_created {
-                        gl.delete_texture(tex);
-                    }
+                    gl.delete_texture(tex);
                 }
             }
         }

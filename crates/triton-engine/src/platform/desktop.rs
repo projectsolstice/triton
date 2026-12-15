@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::error::EngineError;
 use crate::image::ImageStore;
-use crate::ui::{Chord, Element, Modifiers, RawInputEvent};
+use crate::ui::{BuiltFrame, Chord, Element, Modifiers, RawInputEvent};
 
 use super::app::{
     AppCommand, EventReceiver, FileDropEvent, ShellApp, SurfaceMetrics, SurfaceSpec, ViewContext,
@@ -131,6 +131,10 @@ pub trait DesktopApp: 'static {
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
         Vec::new()
     }
+
+    /// Optional callback invoked right after layout completes for the window,
+    /// providing the resolved frame geometry and current HiDPI scale factor.
+    fn on_layout(&mut self, _frame: &BuiltFrame<Self::Message>, _scale: f32, _now: Instant) {}
 
     /// Optional hook to sync images in the engine's [`ImageStore`].
     fn sync_images(&mut self, _images: &mut ImageStore) {}
@@ -268,6 +272,16 @@ impl<A: DesktopApp> ShellApp for DesktopShell<A> {
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
         self.0.on_raw_input(event, now)
+    }
+
+    fn on_layout(
+        &mut self,
+        _id: DesktopWindow,
+        frame: &BuiltFrame<Self::Message>,
+        scale: f32,
+        now: Instant,
+    ) {
+        self.0.on_layout(frame, scale, now);
     }
 
     fn sync_images(&mut self, images: &mut ImageStore) {

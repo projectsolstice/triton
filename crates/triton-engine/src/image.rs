@@ -355,10 +355,14 @@ impl ImageStore {
         let id = ImageId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.dimensions.insert(id, data.visible_dimensions());
+        // In Triton's UI shader, `v = 0` maps to the top of the screen quad.
+        // Matching QEMU's `gtk-gl-area.c` convention (`y0_top == false` maps
+        // texture `v = 0` to the top of the screen; `y0_top == true` requires
+        // flipping V), we invert V iff `data.y0_top` is true.
         if data.y0_top {
-            self.y_flipped.remove(&id);
-        } else {
             self.y_flipped.insert(id);
+        } else {
+            self.y_flipped.remove(&id);
         }
         if let Some(crop) = data.normalized_crop() {
             self.crops.insert(id, crop);
@@ -382,10 +386,14 @@ impl ImageStore {
             self.cache_bytes = self.cache_bytes.saturating_sub(entry.bytes);
         }
         *dims = data.visible_dimensions();
+        // In Triton's UI shader, `v = 0` maps to the top of the screen quad.
+        // Matching QEMU's `gtk-gl-area.c` convention (`y0_top == false` maps
+        // texture `v = 0` to the top of the screen; `y0_top == true` requires
+        // flipping V), we invert V iff `data.y0_top` is true.
         if data.y0_top {
-            self.y_flipped.remove(&id);
-        } else {
             self.y_flipped.insert(id);
+        } else {
+            self.y_flipped.remove(&id);
         }
         if let Some(crop) = data.normalized_crop() {
             self.crops.insert(id, crop);
@@ -818,7 +826,7 @@ mod tests {
         .unwrap();
         let id = store.insert_dmabuf(buf1);
         assert_eq!(store.dimensions(id), Some((1280, 720)));
-        assert!(store.is_y_flipped(id));
+        assert!(!store.is_y_flipped(id));
         assert!(store.has_pending_changes());
         let rev1 = store.revision(id);
 
@@ -838,7 +846,7 @@ mod tests {
         .unwrap();
         assert!(store.update_dmabuf(id, buf2));
         assert_eq!(store.dimensions(id), Some((1920, 1080)));
-        assert!(!store.is_y_flipped(id));
+        assert!(store.is_y_flipped(id));
         assert!(store.revision(id) > rev1);
 
         let drained = store.drain_dmabufs();

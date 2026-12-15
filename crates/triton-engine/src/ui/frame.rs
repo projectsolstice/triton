@@ -225,6 +225,22 @@ impl<M> Default for BuiltFrame<M> {
 }
 
 impl<M> BuiltFrame<M> {
+    /// Resolved logical rectangle of the topmost laid-out element keyed `key`.
+    pub fn rect_of(&self, key: NodeKey) -> Option<Rect> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|hit| hit.key == Some(key))
+            .map(|hit| hit.rect)
+            .or_else(|| {
+                self.nodes
+                    .iter()
+                    .rev()
+                    .find(|n| n.key == Some(key))
+                    .map(|n| n.rect)
+            })
+    }
+
     /// Anchor to the topmost matching trigger in this surface.
     pub fn popover(&self, trigger: NodeKey, size: (f32, f32), viewport: Rect) -> Option<Rect> {
         self.hits

@@ -13,7 +13,7 @@ use crate::anim::Animator;
 use crate::error::EngineError;
 use crate::image::ImageStore;
 use crate::text::TextEngine;
-use crate::ui::{Chord, Element, InteractionState, Modifiers, RawInputEvent};
+use crate::ui::{BuiltFrame, Chord, Element, InteractionState, Modifiers, RawInputEvent};
 
 /// Surface sizing policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -538,6 +538,17 @@ pub trait ShellApp: 'static {
         _now: Instant,
     ) -> Vec<AppCommand<Self::SurfaceId, Self::Timer>> {
         Vec::new()
+    }
+
+    /// Optional callback invoked right after layout completes for surface `id`,
+    /// providing the resolved frame geometry and current HiDPI scale factor.
+    fn on_layout(
+        &mut self,
+        _id: Self::SurfaceId,
+        _frame: &BuiltFrame<Self::Message>,
+        _scale: f32,
+        _now: Instant,
+    ) {
     }
 
     /// Optional hook to insert, update, or remove images in the engine's
