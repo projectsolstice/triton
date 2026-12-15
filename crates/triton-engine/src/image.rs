@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+use sha2::{Digest as _, Sha256};
+
 /// Opaque handle to a managed image/texture in [`ImageStore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageId(pub u64);
@@ -107,10 +109,10 @@ pub struct ImageStore {
     next_revision: u64,
     pending_uploads: Vec<(ImageId, ImageData)>,
     pending_deletions: Vec<ImageId>,
-    /// Content hash -> cached texture entry for deduplication & LRU eviction.
-    cache_by_hash: HashMap<u64, CacheEntry>,
-    /// Reverse index (`ImageId` -> content hash) for O(1) `touch` and `remove`.
-    hash_by_id: HashMap<ImageId, u64>,
+    /// SHA-256 content digest -> cached texture entry for deduplication & LRU eviction.
+    cache_by_hash: HashMap<[u8; 32], CacheEntry>,
+    /// Reverse index (`ImageId` -> content digest) for O(1) `touch`, `update`, and `remove`.
+    hash_by_id: HashMap<ImageId, [u8; 32]>,
     cache_bytes: usize,
     cache_budget_bytes: usize,
     cache_tick: u64,
@@ -160,14 +162,23 @@ impl ImageStore {
         self.cache_by_hash.len()
     }
 
-    /// Insert (or reuse) a texture addressed by its content hash.
+    /// Insert (or reuse) a texture addressed by its SHA-256 content digest.
     ///
     /// Identical `(width, height, rgba)` payloads return the existing [`ImageId`]
     /// without queuing another GPU upload. When the cache exceeds its byte
     /// budget (default 64 MiB, see [`Self::set_cache_budget`]), the least
     /// recently used cached textures are evicted and queued for GPU deletion.
-    /// Manually inserted textures from [`Self::insert`] are never evicted.
+    ///
+    /// If a single image is larger than the configured budget (including when
+    /// the budget is `0`), it is inserted as an uncached image so the strict
+    /// `cache_bytes() <= budget` invariant always holds. Manually inserted
+    /// textures from [`Self::insert`] are never evicted.
     pub fn insert_cached(&mut self, data: ImageData) -> ImageId {
+        let bytes = data.rgba.len();
+        if bytes > self.cache_budget_bytes {
+            return self.insert(data);
+        }
+
         let hash = content_hash(data.width, data.height, &data.rgba);
         self.cache_tick = self.cache_tick.wrapping_add(1);
         let tick = self.cache_tick;
@@ -177,7 +188,6 @@ impl ImageStore {
             return entry.id;
         }
 
-        let bytes = data.rgba.len();
         let id = self.insert(data);
         self.cache_by_hash.insert(
             hash,
@@ -242,11 +252,19 @@ impl ImageStore {
 
     /// Replace pixel data for an existing image without reallocating its [`ImageId`].
     ///
-    /// Intended for live screencopy frames. Returns `false` if `id` is unknown.
+    /// Intended for live screencopy frames. If `id` was previously tracked in
+    /// the content-addressed cache, it is detached from the cache first so
+    /// subsequent [`Self::insert_cached`] calls for the original pixels never
+    /// alias the mutated texture. Returns `false` if `id` is unknown.
     pub fn update(&mut self, id: ImageId, data: ImageData) -> bool {
         let Some(dims) = self.dimensions.get_mut(&id) else {
             return false;
         };
+        if let Some(hash) = self.hash_by_id.remove(&id)
+            && let Some(entry) = self.cache_by_hash.remove(&hash)
+        {
+            self.cache_bytes = self.cache_bytes.saturating_sub(entry.bytes);
+        }
         *dims = (data.width, data.height);
         self.bump(id);
         if let Some((_, queued)) = self
@@ -308,19 +326,13 @@ impl ImageStore {
     }
 }
 
-/// Fast 64-bit FNV-1a content hash for deduplicating thumbnails and icons.
-fn content_hash(width: u32, height: u32, rgba: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mix = |h: &mut u64, bytes: &[u8]| {
-        for &b in bytes {
-            *h ^= u64::from(b);
-            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-    mix(&mut h, &width.to_le_bytes());
-    mix(&mut h, &height.to_le_bytes());
-    mix(&mut h, rgba);
-    h
+/// SHA-256 content digest for collision-free deduplication of thumbnails and icons.
+fn content_hash(width: u32, height: u32, rgba: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(width.to_le_bytes());
+    hasher.update(height.to_le_bytes());
+    hasher.update(rgba);
+    hasher.finalize().into()
 }
 
 /// Compute normalized `[u0, v0, uw, vh]` texture coordinates in `0.0..=1.0`.
@@ -515,5 +527,34 @@ mod tests {
         assert!(store.dimensions(c).is_some());
         assert!(store.dimensions(b).is_none(), "LRU entry `b` was evicted");
         assert_eq!(store.drain_deletions(), vec![b]);
+    }
+
+    #[test]
+    fn updating_cached_image_detaches_it_and_oversized_bypasses_budget() {
+        let mut store = ImageStore::new();
+        let orig = ImageData::from_rgba(2, 2, vec![7; 16]).unwrap();
+        let id = store.insert_cached(orig.clone());
+        assert_eq!(store.cached_count(), 1);
+        assert_eq!(store.cache_bytes(), 16);
+
+        // Mutating `id` invalidates its content-addressed cache entry.
+        assert!(store.update(id, ImageData::from_rgba(1, 1, vec![9; 4]).unwrap()));
+        assert_eq!(store.cached_count(), 0);
+        assert_eq!(store.cache_bytes(), 0);
+
+        // Reinserting the original pixels allocates a fresh ID instead of aliasing mutated `id`.
+        let id2 = store.insert_cached(orig);
+        assert_ne!(id, id2);
+        assert_eq!(store.dimensions(id), Some((1, 1)));
+        assert_eq!(store.dimensions(id2), Some((2, 2)));
+
+        // Zero budget never retains cached entries.
+        store.set_cache_budget(0);
+        assert_eq!(store.cached_count(), 0);
+        assert_eq!(store.cache_bytes(), 0);
+        let uncached = store.insert_cached(ImageData::from_rgba(1, 1, vec![5; 4]).unwrap());
+        assert!(store.dimensions(uncached).is_some());
+        assert_eq!(store.cached_count(), 0);
+        assert_eq!(store.cache_bytes(), 0);
     }
 }

@@ -214,10 +214,11 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
         if self.seat.is_none() {
             self.seat = Some(seat.clone());
         }
-        if self.data_device.is_none()
-            && let Some(mgr) = &self.data_device_manager
+        if let Some(mgr) = &self.data_device_manager
+            && !self.data_devices.iter().any(|(s, _)| s == &seat)
         {
-            self.data_device = Some(mgr.get_data_device(qh, &seat));
+            let dd = mgr.get_data_device(qh, &seat);
+            self.data_devices.push((seat, dd));
         }
     }
 
@@ -228,6 +229,12 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if let Some(mgr) = &self.data_device_manager
+            && !self.data_devices.iter().any(|(s, _)| s == &seat)
+        {
+            let dd = mgr.get_data_device(qh, &seat);
+            self.data_devices.push((seat.clone(), dd));
+        }
         match capability {
             Capability::Keyboard if self.keyboard.is_none() => {
                 self.seat = Some(seat.clone());
@@ -299,7 +306,25 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+    fn remove_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if let Some(pos) = self.data_devices.iter().position(|(s, _)| s == &seat) {
+            let (_, dd) = self.data_devices.swap_remove(pos);
+            let dd_id = dd.inner().id();
+            if self
+                .dnd_active
+                .as_ref()
+                .is_some_and(|(active_dd, _, _)| *active_dd == dd_id)
+                && let Some((_, id, _)) = self.dnd_active.take()
+            {
+                let cmds = self
+                    .app
+                    .on_file_drop(id, FileDropEvent::Left, Instant::now());
+                self.flush_app_commands(cmds, qh, "file drag seat removed");
+            }
+            if dd.inner().version() >= 2 {
+                dd.inner().release();
+            }
+        }
         if self.seat.as_ref() == Some(&seat) {
             if let Some((_, Some(inhibitor))) = self.recording.take() {
                 inhibitor.destroy();
@@ -796,12 +821,13 @@ impl<A: ShellApp> DataDeviceHandler for Runtime<A> {
         let Some(id) = self.surface_id_for_wl(wl_surface) else {
             return;
         };
-        let Some(dd) = &self.data_device else {
+        let Some((_, dd)) = self
+            .data_devices
+            .iter()
+            .find(|(_, dd)| dd.inner() == data_device)
+        else {
             return;
         };
-        if dd.inner() != data_device {
-            return;
-        }
         let Some(offer) = dd.data().drag_offer() else {
             return;
         };
@@ -810,7 +836,7 @@ impl<A: ShellApp> DataDeviceHandler for Runtime<A> {
             offer.accept_mime_type(offer.serial, Some(URI_LIST_MIME.to_owned()));
             offer.set_actions(DndAction::Copy, DndAction::Copy);
             let pos = (x as f32, y as f32);
-            self.dnd_active = Some((id, pos));
+            self.dnd_active = Some((data_device.id(), id, pos));
             let cmds = self
                 .app
                 .on_file_drop(id, FileDropEvent::Entered { pos }, Instant::now());
@@ -818,7 +844,13 @@ impl<A: ShellApp> DataDeviceHandler for Runtime<A> {
         } else {
             offer.accept_mime_type(offer.serial, None);
             offer.set_actions(DndAction::None, DndAction::None);
-            self.dnd_active = None;
+            if self
+                .dnd_active
+                .as_ref()
+                .is_some_and(|(active_dd, _, _)| *active_dd == data_device.id())
+            {
+                self.dnd_active = None;
+            }
         }
     }
 
@@ -826,9 +858,14 @@ impl<A: ShellApp> DataDeviceHandler for Runtime<A> {
         &mut self,
         _conn: &Connection,
         qh: &QueueHandle<Self>,
-        _data_device: &wl_data_device::WlDataDevice,
+        data_device: &wl_data_device::WlDataDevice,
     ) {
-        if let Some((id, _)) = self.dnd_active.take() {
+        if self
+            .dnd_active
+            .as_ref()
+            .is_some_and(|(active_dd, _, _)| *active_dd == data_device.id())
+            && let Some((_, id, _)) = self.dnd_active.take()
+        {
             let cmds = self
                 .app
                 .on_file_drop(id, FileDropEvent::Left, Instant::now());
@@ -840,11 +877,13 @@ impl<A: ShellApp> DataDeviceHandler for Runtime<A> {
         &mut self,
         _conn: &Connection,
         qh: &QueueHandle<Self>,
-        _data_device: &wl_data_device::WlDataDevice,
+        data_device: &wl_data_device::WlDataDevice,
         x: f64,
         y: f64,
     ) {
-        if let Some((id, ref mut pos)) = self.dnd_active {
+        if let Some((ref active_dd, id, ref mut pos)) = self.dnd_active
+            && *active_dd == data_device.id()
+        {
             *pos = (x as f32, y as f32);
             let moved_pos = *pos;
             let cmds =
@@ -865,47 +904,67 @@ impl<A: ShellApp> DataDeviceHandler for Runtime<A> {
     fn drop_performed(
         &mut self,
         conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         data_device: &wl_data_device::WlDataDevice,
     ) {
-        let Some((id, pos)) = self.dnd_active.take() else {
+        let Some((active_dd, id, pos)) = self.dnd_active.take() else {
             return;
         };
-        let Some(dd) = &self.data_device else {
-            return;
-        };
-        if dd.inner() != data_device {
+        if active_dd != data_device.id() {
+            self.dnd_active = Some((active_dd, id, pos));
             return;
         }
+        let Some((_, dd)) = self
+            .data_devices
+            .iter()
+            .find(|(_, dd)| dd.inner() == data_device)
+        else {
+            let cmds = self
+                .app
+                .on_file_drop(id, FileDropEvent::Left, Instant::now());
+            self.flush_app_commands(cmds, qh, "file drop missing data device");
+            return;
+        };
         let Some(offer) = dd.data().drag_offer() else {
+            let cmds = self
+                .app
+                .on_file_drop(id, FileDropEvent::Left, Instant::now());
+            self.flush_app_commands(cmds, qh, "file drop missing offer");
             return;
         };
-        if let Some(prev) = self.dnd_pending_offer.take() {
-            prev.destroy();
-        }
         match offer.receive(URI_LIST_MIME.to_owned()) {
             Ok(pipe) => {
                 // Flush the `wl_data_offer.receive` request immediately so the
                 // source client writes to the pipe without waiting for the next frame.
                 let _ = conn.flush();
-                self.dnd_pending_offer = Some(offer);
+                let transfer_id = self.next_dnd_transfer_id;
+                self.next_dnd_transfer_id = self.next_dnd_transfer_id.wrapping_add(1).max(1);
+                self.dnd_pending_offers.insert(transfer_id, offer);
                 let tx = self.dnd_tx.clone();
                 if let Err(err) = std::thread::Builder::new()
                     .name("triton-dnd-read".into())
                     .spawn(move || {
-                        let paths = read_uri_list(pipe);
-                        let _ = tx.send((id, pos, paths));
+                        let result = read_uri_list(pipe);
+                        let _ = tx.send((transfer_id, id, pos, result));
                     })
                 {
                     tracing::warn!(%err, "failed to spawn DnD reader thread");
-                    if let Some(o) = self.dnd_pending_offer.take() {
+                    if let Some(o) = self.dnd_pending_offers.remove(&transfer_id) {
                         o.destroy();
                     }
+                    let cmds = self
+                        .app
+                        .on_file_drop(id, FileDropEvent::Left, Instant::now());
+                    self.flush_app_commands(cmds, qh, "file drop spawn failed");
                 }
             }
             Err(err) => {
                 tracing::warn!(%err, "failed to receive text/uri-list drag offer");
                 offer.destroy();
+                let cmds = self
+                    .app
+                    .on_file_drop(id, FileDropEvent::Left, Instant::now());
+                self.flush_app_commands(cmds, qh, "file drop receive failed");
             }
         }
     }

@@ -3,28 +3,42 @@
 //! Parses RFC 2483 `text/uri-list` payloads into local [`PathBuf`]s so apps can
 //! accept dropped `.iso`, `.img`, `.qcow2`, or folder paths safely.
 
+use std::ffi::OsString;
 use std::io::Read as _;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
 
 /// MIME type negotiated for local file drag-and-drop.
 pub(crate) const URI_LIST_MIME: &str = "text/uri-list";
 
 /// Upper bound on bytes read from a single drag-and-drop pipe (1 MiB).
-const MAX_DND_BYTES: u64 = 1024 * 1024;
+const MAX_DND_BYTES: usize = 1024 * 1024;
 
 /// Read a `text/uri-list` payload from `reader` (bounded to 1 MiB) and parse
 /// local `file://` URIs into [`PathBuf`]s.
-pub(crate) fn read_uri_list(reader: impl std::io::Read) -> Vec<PathBuf> {
+///
+/// Returns `Err` on I/O error or when the payload exceeds `MAX_DND_BYTES` so
+/// callers never accept a truncated URI.
+pub(crate) fn read_uri_list(reader: impl std::io::Read) -> Result<Vec<PathBuf>, String> {
     let mut buf = Vec::new();
-    let _ = reader.take(MAX_DND_BYTES).read_to_end(&mut buf);
+    reader
+        .take((MAX_DND_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("DnD pipe read failed: {e}"))?;
+    if buf.len() > MAX_DND_BYTES {
+        return Err(format!(
+            "DnD payload exceeded {MAX_DND_BYTES}-byte safety limit"
+        ));
+    }
     let raw = String::from_utf8_lossy(&buf);
-    parse_uri_list(&raw)
+    Ok(parse_uri_list(&raw))
 }
 
 /// Parse an RFC 2483 `text/uri-list` string into local filesystem paths.
 ///
-/// Blank lines, `#` comments, and non-`file://` URIs are skipped. Percent-encoded
-/// UTF-8 sequences (e.g. `%20`) are decoded.
+/// Blank lines, `#` comments, non-`file://` URIs, malformed `%` escapes, and
+/// paths containing embedded NUL bytes are skipped. Percent-encoded bytes are
+/// decoded into raw Unix `OsString` bytes so non-UTF-8 Linux filenames survive.
 pub fn parse_uri_list(raw: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for line in raw.lines() {
@@ -51,22 +65,24 @@ fn parse_file_uri(uri: &str) -> Option<PathBuf> {
     } else {
         return None;
     };
-    let decoded = percent_decode(encoded_path)?;
-    if decoded.is_empty() {
+    let decoded = percent_decode_bytes(encoded_path)?;
+    if decoded.is_empty() || decoded.contains(&0) {
         return None;
     }
-    Some(PathBuf::from(decoded))
+    Some(PathBuf::from(OsString::from_vec(decoded)))
 }
 
-fn percent_decode(input: &str) -> Option<String> {
+fn percent_decode_bytes(input: &str) -> Option<Vec<u8>> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
             out.push((hi << 4) | lo);
             i += 3;
         } else {
@@ -74,7 +90,7 @@ fn percent_decode(input: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(out).ok()
+    Some(out)
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -89,6 +105,7 @@ fn hex_val(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt as _;
 
     #[test]
     fn parses_crlf_comments_and_percent_encoding() {
@@ -109,9 +126,23 @@ mod tests {
     }
 
     #[test]
-    fn parses_utf8_percent_encoded_paths() {
-        // café -> caf%C3%A9
-        let paths = parse_uri_list("file:///tmp/caf%C3%A9.img\r\n");
-        assert_eq!(paths, vec![PathBuf::from("/tmp/café.img")]);
+    fn parses_utf8_and_raw_unix_bytes_while_rejecting_malformed_and_nuls() {
+        let paths = parse_uri_list(
+            "file:///tmp/caf%C3%A9.img\r\n\
+             file:///tmp/bad%2.img\n\
+             file:///tmp/bad%ZZ.img\n\
+             file:///tmp/nul%00byte.img\n\
+             file:///tmp/raw%FFname.img\n",
+        );
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths[0], PathBuf::from("/tmp/café.img"));
+        assert_eq!(paths[1].as_os_str().as_bytes(), b"/tmp/raw\xffname.img");
+    }
+
+    #[test]
+    fn read_uri_list_rejects_oversized_payload() {
+        let oversized = vec![b'a'; MAX_DND_BYTES + 1];
+        let err = read_uri_list(oversized.as_slice()).unwrap_err();
+        assert!(err.contains("exceeded"));
     }
 }

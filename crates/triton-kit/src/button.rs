@@ -425,7 +425,6 @@ pub fn icon_button<M: 'static>(
     let mut el = box_()
         .id(spec.key)
         .semantic_role("button")
-        .semantic_checked(spec.toggled)
         .size(d, d)
         .items_center()
         .justify_center()
@@ -433,6 +432,9 @@ pub fn icon_button<M: 'static>(
         .smoothing(smoothing)
         .bg(bg)
         .child(icon(spec.icon, glyph_style, glyph_size, fg));
+    if spec.toggled {
+        el = el.semantic_checked(true);
+    }
 
     if let Some(outline) = border {
         el = el.border(1.0, outline);
@@ -847,6 +849,8 @@ fn segment_group<M: 'static>(
         };
         let mut cell = row()
             .id(cell_key)
+            .semantic_role("radio")
+            .semantic_checked(on)
             .h(h)
             .flex_1()
             .px(pad)
@@ -859,8 +863,12 @@ fn segment_group<M: 'static>(
             .child_opt(
                 item.icon
                     .map(|ic| icon(ic, IconStyle::Outlined, SIZE.icon_m, fg)),
-            )
-            .child_opt(item.label.map(|l| text(l, style.font(), fg)));
+            );
+        if let Some(label) = item.label {
+            cell = cell
+                .semantic_label(label.clone())
+                .child(text(label, style.font(), fg));
+        }
         if let Some(click) = item.on_click {
             cell = cell
                 .state_layers(bg, fg)
@@ -872,6 +880,7 @@ fn segment_group<M: 'static>(
 
     row()
         .id(group_key)
+        .semantic_role("radiogroup")
         .w_full()
         .gap(metric::segmented::GAP)
         .children(cells)

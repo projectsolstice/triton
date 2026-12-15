@@ -187,7 +187,7 @@ pub fn console_view<M>(spec: ConsoleView<'_>, theme: &Theme, ctx: WidgetContext<
         rows,
     );
 
-    col()
+    let mut outer = col()
         .id(spec.key)
         .semantic_role("log")
         .semantic_label("Console output")
@@ -202,7 +202,11 @@ pub fn console_view<M>(spec: ConsoleView<'_>, theme: &Theme, ctx: WidgetContext<
         )
         .rounded(metric::console::RADIUS)
         .smoothing(CORNER_SMOOTHING)
-        .child(body)
+        .child(body);
+    if matches!(spec.extent, ScrollExtent::Fill) {
+        outer = outer.flex_1().min_h(0.0);
+    }
+    outer
 }
 
 #[cfg(test)]
@@ -267,6 +271,54 @@ mod tests {
             !json.contains("Booting Linux"),
             "max_lines=2 keeps trailing 2 lines"
         );
+        assert!(
+            frame
+                .node_by_key(ConsoleView::tail_key(NodeKey::named("serial-console")))
+                .is_some(),
+            "tail sentinel is present for ScrollIntoView pinning"
+        );
+    }
+
+    #[test]
+    fn fill_extent_expands_outer_container_to_parent_drawer_height() {
+        let theme = Theme::dark();
+        let lines = vec![ConsoleLine::normal("boot ok")];
+        let mut anim = Animator::new();
+        let interaction = InteractionState::default();
+        let console_key = NodeKey::named("drawer-console");
+        let root: Element<()> = col().w(600.0).h(220.0).child(console_view(
+            ConsoleView {
+                key: console_key,
+                lines: &lines,
+                extent: ScrollExtent::Fill,
+                ..ConsoleView::default()
+            },
+            &theme,
+            WidgetContext {
+                interaction: &interaction,
+                anim: &mut anim,
+            },
+        ));
+        let mut layout = LayoutTree::new();
+        let mut text_engine = TextEngine::embedded_only();
+        let images = triton_engine::ImageStore::new();
+        let mut ctx = triton_engine::ViewContext {
+            now: Instant::now(),
+            logical_size: (600, 220),
+            scale: 1.0,
+            interaction: &interaction,
+            text: &mut text_engine,
+            anim: &mut anim,
+            images: &images,
+        };
+        let frame = layout.layout_and_paint(
+            root,
+            (Some(600.0), Some(220.0)),
+            &mut ctx,
+            &mut triton_engine::draw::DrawList::default(),
+        );
+        let node = frame.node_by_key(console_key).unwrap();
+        assert!((node.rect.h - 220.0).abs() < 1.0);
     }
 
     #[test]

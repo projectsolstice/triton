@@ -2053,6 +2053,7 @@ dependencies = [
  "khronos-egl",
  "libloading 0.9.1",
  "serde_json",
+ "sha2",
  "smithay-client-toolkit",
  "taffy",
  "thiserror 2.0.21",

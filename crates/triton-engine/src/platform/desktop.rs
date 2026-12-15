@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::error::EngineError;
 use crate::image::ImageStore;
-use crate::ui::Element;
+use crate::ui::{Chord, Element, Modifiers};
 
 use super::app::{
     AppCommand, EventReceiver, FileDropEvent, ShellApp, SurfaceMetrics, SurfaceSpec, ViewContext,
@@ -75,6 +75,48 @@ pub trait DesktopApp: 'static {
     fn on_file_drop(
         &mut self,
         _event: FileDropEvent,
+        _now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        Vec::new()
+    }
+
+    /// Optional callback invoked when the pointer enters the window.
+    fn on_pointer_enter(
+        &mut self,
+        _pos: (f32, f32),
+        _now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        Vec::new()
+    }
+
+    /// Optional callback invoked when the pointer leaves the window.
+    fn on_pointer_leave(&mut self, _now: Instant) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        Vec::new()
+    }
+
+    /// Optional callback invoked when keyboard modifiers change while focused.
+    fn on_modifiers(
+        &mut self,
+        _modifiers: Modifiers,
+        _now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        Vec::new()
+    }
+
+    /// Optional callback for [`AppCommand::RequestActivation`] replies.
+    fn on_activation_token(
+        &mut self,
+        _request: u64,
+        _token: Option<String>,
+        _now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        Vec::new()
+    }
+
+    /// Optional callback for [`AppCommand::RecordShortcut`] key chords.
+    fn on_chord(
+        &mut self,
+        _chord: &Chord,
         _now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
         Vec::new()
@@ -163,6 +205,50 @@ impl<A: DesktopApp> ShellApp for DesktopShell<A> {
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
         self.0.on_file_drop(event, now)
+    }
+
+    fn on_pointer_enter(
+        &mut self,
+        _id: DesktopWindow,
+        pos: (f32, f32),
+        now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        self.0.on_pointer_enter(pos, now)
+    }
+
+    fn on_pointer_leave(
+        &mut self,
+        _id: DesktopWindow,
+        now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        self.0.on_pointer_leave(now)
+    }
+
+    fn on_modifiers(
+        &mut self,
+        _id: DesktopWindow,
+        modifiers: Modifiers,
+        now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        self.0.on_modifiers(modifiers, now)
+    }
+
+    fn on_activation_token(
+        &mut self,
+        request: u64,
+        token: Option<String>,
+        now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        self.0.on_activation_token(request, token, now)
+    }
+
+    fn on_chord(
+        &mut self,
+        _id: DesktopWindow,
+        chord: &Chord,
+        now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        self.0.on_chord(chord, now)
     }
 
     fn sync_images(&mut self, images: &mut ImageStore) {

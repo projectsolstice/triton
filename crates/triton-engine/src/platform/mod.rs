@@ -62,6 +62,7 @@ use smithay_client_toolkit::reexports::calloop::{
     EventLoop, LoopHandle, LoopSignal, RegistrationToken,
 };
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::reexports::client::backend::ObjectId;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
     wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
@@ -278,7 +279,7 @@ impl<A: ShellApp> Drop for SurfaceHost<A> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SurfaceTag<Id>(Id);
 
-type DndPayload<Id> = (Id, (f32, f32), Vec<std::path::PathBuf>);
+type DndPayload<Id> = (u64, Id, (f32, f32), Result<Vec<std::path::PathBuf>, String>);
 
 struct Runtime<A: ShellApp> {
     app: A,
@@ -289,11 +290,13 @@ struct Runtime<A: ShellApp> {
     layer_shell: Option<LayerShell>,
     xdg_shell: Option<XdgShell>,
     data_device_manager: Option<DataDeviceManagerState>,
-    data_device: Option<DataDevice>,
-    /// Active file drag-and-drop `(surface_id, logical_pos)` accepting `text/uri-list`.
-    dnd_active: Option<(A::SurfaceId, (f32, f32))>,
-    /// Drag offer awaiting pipe EOF before sending `wl_data_offer.finish` + `destroy`.
-    dnd_pending_offer: Option<DragOffer>,
+    /// Per-seat `wl_data_device` instances.
+    data_devices: Vec<(wl_seat::WlSeat, DataDevice)>,
+    /// Active file drag-and-drop `(data_device_id, surface_id, logical_pos)` accepting `text/uri-list`.
+    dnd_active: Option<(ObjectId, A::SurfaceId, (f32, f32))>,
+    /// In-flight drop offers keyed by transfer ID so overlapping drops never finish the wrong offer.
+    dnd_pending_offers: HashMap<u64, DragOffer>,
+    next_dnd_transfer_id: u64,
     /// Channel delivering parsed dropped file paths from the pipe-reader thread.
     dnd_tx: calloop_channel::SyncSender<DndPayload<A::SurfaceId>>,
     lock_state: SessionLockState,
@@ -400,18 +403,36 @@ impl<A: ShellApp> Runtime<A> {
         let qh_dnd = qh.clone();
         loop_handle
             .insert_source(dnd_rx, move |event, (), rt: &mut Runtime<A>| {
-                if let calloop_channel::Event::Msg((id, pos, paths)) = event {
-                    if let Some(offer) = rt.dnd_pending_offer.take() {
-                        offer.finish();
-                        offer.destroy();
-                    }
-                    if !paths.is_empty() {
-                        let cmds = rt.app.on_file_drop(
-                            id,
-                            FileDropEvent::Dropped { pos, paths },
-                            Instant::now(),
-                        );
-                        rt.flush_app_commands(cmds, &qh_dnd, "file drop");
+                if let calloop_channel::Event::Msg((transfer_id, id, pos, result)) = event {
+                    let offer = rt.dnd_pending_offers.remove(&transfer_id);
+                    match result {
+                        Ok(paths) if !paths.is_empty() => {
+                            if let Some(offer) = offer {
+                                offer.finish();
+                                offer.destroy();
+                            }
+                            let cmds = rt.app.on_file_drop(
+                                id,
+                                FileDropEvent::Dropped { pos, paths },
+                                Instant::now(),
+                            );
+                            rt.flush_app_commands(cmds, &qh_dnd, "file drop");
+                        }
+                        Ok(_) => {
+                            if let Some(offer) = offer {
+                                offer.destroy();
+                            }
+                            let cmds = rt.app.on_file_drop(id, FileDropEvent::Left, Instant::now());
+                            rt.flush_app_commands(cmds, &qh_dnd, "file drop empty");
+                        }
+                        Err(err) => {
+                            tracing::warn!(%err, "file drag-and-drop transfer failed");
+                            if let Some(offer) = offer {
+                                offer.destroy();
+                            }
+                            let cmds = rt.app.on_file_drop(id, FileDropEvent::Left, Instant::now());
+                            rt.flush_app_commands(cmds, &qh_dnd, "file drop failed");
+                        }
                     }
                 }
             })
@@ -450,19 +471,29 @@ impl<A: ShellApp> Runtime<A> {
         let mut text = TextEngine::embedded_only();
         spawn_font_scan(&loop_handle, &mut text);
 
+        let seat_state = SeatState::new(globals, qh);
+        let mut data_devices = Vec::new();
+        if let Some(mgr) = &data_device_manager {
+            for seat in seat_state.seats() {
+                let dd = mgr.get_data_device(qh, &seat);
+                data_devices.push((seat, dd));
+            }
+        }
+
         Ok(Self {
             app,
             qh: qh.clone(),
             registry_state: RegistryState::new(globals),
             output_state: OutputState::new(globals, qh),
-            seat_state: SeatState::new(globals, qh),
+            seat_state,
             compositor,
             layer_shell,
             xdg_shell,
             data_device_manager,
-            data_device: None,
+            data_devices,
             dnd_active: None,
-            dnd_pending_offer: None,
+            dnd_pending_offers: HashMap::new(),
+            next_dnd_transfer_id: 1,
             dnd_tx,
             lock_state,
             lock: LockPhase::Unlocked,

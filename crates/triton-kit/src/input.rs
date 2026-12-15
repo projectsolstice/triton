@@ -389,6 +389,8 @@ pub fn text_input<M: 'static>(
 
     let mut field = row()
         .id(spec.key)
+        .semantic_role("textbox")
+        .semantic_label(spec.placeholder.clone())
         .w_full()
         .h(metric::field::HEIGHT)
         .px(metric::field::PAD)
@@ -507,6 +509,8 @@ pub fn search_field<M: 'static>(
 
     let mut field = row()
         .id(spec.key)
+        .semantic_role("searchbox")
+        .semantic_label(spec.placeholder.clone())
         .w_full()
         .h(SIZE.search_field)
         .p(Edges::new(
@@ -931,6 +935,8 @@ pub fn password_field<M: 'static>(
 
     let mut field = row()
         .id(spec.key)
+        .semantic_role("textbox")
+        .semantic_label(spec.placeholder.clone())
         .h(SIZE.control_xl)
         .p(Edges::new(
             0.0,

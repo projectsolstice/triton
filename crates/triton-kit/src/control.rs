@@ -429,7 +429,7 @@ pub fn slider<M: 'static>(
         root = root.children(stop_dots(steps, t, total_w, height * 0.5, dot_on, dot_off));
     }
 
-    root.child(quad_el(
+    root.semantic_role("slider").child(quad_el(
         handle_cx - handle_w * 0.5,
         (height - handle_h) * 0.5,
         handle_w,

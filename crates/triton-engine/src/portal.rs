@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use thiserror::Error;
@@ -135,14 +136,26 @@ where
     E: Send + 'static,
     F: FnOnce(Result<Vec<PathBuf>, PortalError>) -> E + Send + 'static,
 {
-    if let Err(err) = std::thread::Builder::new()
+    let err_sender = sender.clone();
+    let shared_map = Arc::new(Mutex::new(Some(map)));
+    let thread_map = Arc::clone(&shared_map);
+    let spawned = std::thread::Builder::new()
         .name("triton-file-chooser".into())
         .spawn(move || {
             let res = open_file_dialog(request);
-            let _ = sender.send(map(res));
-        })
-    {
+            if let Ok(mut guard) = thread_map.lock()
+                && let Some(f) = guard.take()
+            {
+                let _ = sender.send(f(res));
+            }
+        });
+    if let Err(err) = spawned {
         tracing::warn!(%err, "failed to spawn file chooser thread");
+        if let Ok(mut guard) = shared_map.lock()
+            && let Some(f) = guard.take()
+        {
+            let _ = err_sender.send(f(Err(PortalError::Runtime(err.to_string()))));
+        }
     }
 }
 
@@ -201,7 +214,7 @@ async fn open_file_dialog_async(request: FileDialogRequest) -> Result<Vec<PathBu
     let req_proxy = zbus::Proxy::new(&conn, PORTAL_BUS, expected_path.as_str(), REQUEST_IFACE)
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
-    let mut responses = req_proxy
+    let responses = req_proxy
         .receive_signal("Response")
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
@@ -210,23 +223,47 @@ async fn open_file_dialog_async(request: FileDialogRequest) -> Result<Vec<PathBu
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
     let options = build_portal_options(&request, &token);
-    let _handle: OwnedObjectPath = chooser_proxy
+    let actual_handle: OwnedObjectPath = chooser_proxy
         .call("OpenFile", &("", request.title.as_str(), options))
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
 
-    let signal = responses.next().await.ok_or(PortalError::Closed)?;
+    // If a non-standard portal implementation ignored `handle_token` and
+    // returned a different request object path, switch our listener to it.
+    let mut active_responses = if actual_handle.as_str() == expected_path {
+        responses
+    } else {
+        let actual_proxy =
+            zbus::Proxy::new(&conn, PORTAL_BUS, actual_handle.as_str(), REQUEST_IFACE)
+                .await
+                .map_err(|e| PortalError::Dbus(e.to_string()))?;
+        actual_proxy
+            .receive_signal("Response")
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))?
+    };
+
+    let signal = active_responses.next().await.ok_or(PortalError::Closed)?;
     let (code, results): (u32, HashMap<String, OwnedVariant>) = signal
         .body()
         .deserialize()
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
 
+    decode_portal_response(code, &results)
+}
+
+fn decode_portal_response(
+    code: u32,
+    results: &HashMap<String, OwnedVariant>,
+) -> Result<Vec<PathBuf>, PortalError> {
     match code {
         0 => {
-            let uris: Vec<String> = results
+            let uris_val = results
                 .get("uris")
-                .and_then(|v| <Vec<String>>::try_from(v.clone()).ok())
-                .unwrap_or_default();
+                .ok_or_else(|| PortalError::Dbus("portal response missing `uris`".into()))?;
+            let uris: Vec<String> = <Vec<String>>::try_from(uris_val.clone()).map_err(|e| {
+                PortalError::Dbus(format!("portal response `uris` has invalid type: {e}"))
+            })?;
             let joined = uris.join("\n");
             Ok(parse_uri_list(&joined))
         }
@@ -260,5 +297,31 @@ mod tests {
             .filter(FileFilter::new("Ignored", ["*.iso"]));
         let dir_opts = build_portal_options(&dir_req, "tok");
         assert!(!dir_opts.contains_key("filters"));
+    }
+
+    #[test]
+    fn decodes_success_cancel_closed_and_malformed_responses() {
+        let mut ok_map = HashMap::new();
+        let uris: OwnedVariant = Variant::from(vec!["file:///tmp/mercury.iso".to_owned()])
+            .try_to_owned()
+            .unwrap();
+        ok_map.insert("uris".to_owned(), uris);
+        assert_eq!(
+            decode_portal_response(0, &ok_map).unwrap(),
+            vec![PathBuf::from("/tmp/mercury.iso")]
+        );
+
+        assert_eq!(
+            decode_portal_response(1, &HashMap::new()),
+            Err(PortalError::Cancelled)
+        );
+        assert_eq!(
+            decode_portal_response(2, &HashMap::new()),
+            Err(PortalError::Closed)
+        );
+        assert!(matches!(
+            decode_portal_response(0, &HashMap::new()),
+            Err(PortalError::Dbus(_))
+        ));
     }
 }
