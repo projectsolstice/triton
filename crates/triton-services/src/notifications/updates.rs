@@ -21,14 +21,19 @@ struct Notice {
     critical: bool,
 }
 
-fn reminder(status: &Value, previous: &str, now: i64) -> Option<(String, Option<Notice>)> {
+fn reminder(
+    status: &Value,
+    previous: &str,
+    now: i64,
+    reboot_locked: bool,
+) -> Option<(String, Option<Notice>)> {
     if let Some(staged) = status.get("staged").filter(|v| !v.is_null()) {
         let id = staged["image"]["imageDigest"].as_str()?;
         let (last, since) = previous.split_once(' ').unwrap_or_default();
         if last != id {
             return Some((format!("{id} {now}"), None));
         }
-        if now - since.parse::<i64>().ok()? < 7 * DAY {
+        if reboot_locked || now - since.parse::<i64>().ok()? < 7 * DAY {
             return None;
         }
         return Some((
@@ -86,9 +91,13 @@ async fn check(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         other => other?,
     };
-    if let Some((state, notice)) =
-        reminder(&data["status"], &previous, Timestamp::now().as_second())
-    {
+    let reboot_locked = crate::session::reboot_lock().is_some();
+    if let Some((state, notice)) = reminder(
+        &data["status"],
+        &previous,
+        Timestamp::now().as_second(),
+        reboot_locked,
+    ) {
         if let Some(notice) = notice {
             let mut hints: HashMap<String, OwnedVariant> = HashMap::new();
             if notice.critical {
@@ -148,35 +157,45 @@ mod tests {
     #[test]
     fn staged_age_starts_at_first_observation() {
         let status = json!({"staged":{"image":{"imageDigest":"sha256:a"}}});
-        let (state, note) = reminder(&status, "", 100 * DAY).unwrap();
+        let (state, note) = reminder(&status, "", 100 * DAY, false).unwrap();
         assert!(note.is_none());
-        assert!(reminder(&status, &state, 106 * DAY).is_none());
-        let (sent, note) = reminder(&status, &state, 107 * DAY).unwrap();
+        assert!(reminder(&status, &state, 106 * DAY, false).is_none());
+        let (sent, note) = reminder(&status, &state, 107 * DAY, false).unwrap();
         let note = note.unwrap();
         assert_eq!(note.icon, "system-software-update");
         assert!(!note.critical);
-        assert!(reminder(&status, &sent, 108 * DAY).is_none());
+        assert!(reminder(&status, &sent, 108 * DAY, false).is_none());
+    }
+
+    #[test]
+    fn staged_reminder_waits_for_reboot_lock_to_clear() {
+        let status = json!({"staged":{"image":{"imageDigest":"sha256:a"}}});
+        let (state, note) = reminder(&status, "", 100 * DAY, true).unwrap();
+        assert!(note.is_none());
+        assert!(reminder(&status, &state, 107 * DAY, true).is_none());
+        let (_, note) = reminder(&status, &state, 107 * DAY, false).unwrap();
+        assert_eq!(note.unwrap().summary, "System update ready");
     }
 
     #[test]
     fn stale_warning_needs_a_timestamp_and_is_sent_once() {
         let mut status = json!({"booted":{"image":{"imageDigest":"sha256:a"}}});
-        assert!(reminder(&status, "", 15 * DAY).is_none());
+        assert!(reminder(&status, "", 15 * DAY, false).is_none());
         status["booted"]["image"]["timestamp"] = json!("1970-01-01T00:00:00Z");
-        let (sent, note) = reminder(&status, "", 15 * DAY).unwrap();
+        let (sent, note) = reminder(&status, "", 15 * DAY, false).unwrap();
         let note = note.unwrap();
         assert_eq!(note.icon, "dialog-warning");
         assert!(note.critical);
-        assert!(reminder(&status, &sent, 16 * DAY).is_none());
+        assert!(reminder(&status, &sent, 16 * DAY, false).is_none());
     }
 
     #[test]
     fn clears_staged_state_without_booted_timestamp() {
         let status = json!({"booted":{"image":{"imageDigest":"sha256:a"}}});
-        let (cleared, note) = reminder(&status, "sha512:old 100", 15 * DAY).unwrap();
+        let (cleared, note) = reminder(&status, "sha512:old 100", 15 * DAY, false).unwrap();
         assert!(cleared.is_empty());
         assert!(note.is_none());
-        assert!(reminder(&status, "booted sha256:a", 15 * DAY).is_none());
+        assert!(reminder(&status, "booted sha256:a", 15 * DAY, false).is_none());
     }
 
     #[test]

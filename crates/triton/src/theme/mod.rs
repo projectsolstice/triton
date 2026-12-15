@@ -4,6 +4,7 @@
 pub(crate) mod apps;
 pub(crate) mod backdrop;
 pub(crate) mod installed;
+pub(crate) mod palette;
 pub mod pipeline;
 pub(crate) mod terminal;
 pub(crate) mod wallpaper;

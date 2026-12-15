@@ -23,7 +23,7 @@ const CHROMA: f64 = 56.0;
 /// `palette` lines 0 to 15: the dark and light ends from the surface and
 /// text, the six hues at a readable tone over the background and a brighter
 /// one for their bright twins.
-fn palette(s: &Scheme, variant: Variant) -> [Color; 16] {
+pub(crate) fn palette(s: &Scheme, variant: Variant) -> [Color; 16] {
     let (normal, bright) = match variant {
         Variant::Dark => (72.0, 82.0),
         Variant::Light => (42.0, 34.0),

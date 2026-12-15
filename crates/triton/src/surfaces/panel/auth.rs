@@ -3,9 +3,10 @@
 
 use crate::metric::launcher;
 use triton_design::icon::Icon;
+use triton_design::shape::RADII;
 use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
-use triton_engine::{Element, NodeKey, ViewContext, box_, row, text};
+use triton_engine::{Element, NodeKey, ViewContext, box_, col, row, text};
 use triton_kit::{
     Button, ButtonTone, DialogCard, PasswordField, TextInputAction, TextInputState, button,
     dialog_card, password_field,
@@ -156,6 +157,44 @@ fn field(
     )
 }
 
+fn details_block(request: &AuthRequest, state: &ShellState) -> Option<Element<ShellMessage>> {
+    let context = request.context.as_deref()?;
+    if context.command_line.is_none() && context.details.is_empty() {
+        return None;
+    }
+    let s = &state.theme.scheme;
+    let mut block = col()
+        .w_full()
+        .gap(6.0)
+        .px(12.0)
+        .py(10.0)
+        .rounded(RADII.xs)
+        .bg(s.surface_container_low);
+    if let Some(cmd) = &context.command_line {
+        block = block.child(text(cmd.clone(), TypeStyle::MONO, s.on_surface).text_wrap());
+    }
+    for (label, value) in &context.details {
+        block = block.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_start()
+                .child(text(
+                    format!("{label}:"),
+                    TypeStyle::LABEL_S,
+                    s.on_surface_variant,
+                ))
+                .child(
+                    row()
+                        .flex_1()
+                        .min_w(0.0)
+                        .child(text(value.clone(), TypeStyle::BODY_S, s.on_surface).text_wrap()),
+                ),
+        );
+    }
+    Some(block)
+}
+
 fn dialog(
     view: &State,
     request: &AuthRequest,
@@ -226,6 +265,7 @@ fn dialog(
             },
         )
     });
+    let details = details_block(request, state);
     dialog_card(
         &state.theme,
         DialogCard {
@@ -234,7 +274,7 @@ fn dialog(
             title: title.to_owned(),
             subtitle: who,
             body: Some(request.message.clone()),
-            content: field.into_iter().chain(info).collect(),
+            content: details.into_iter().chain(field).chain(info).collect(),
             actions: std::iter::once(cancel).chain(confirm).collect(),
             ..DialogCard::default()
         },

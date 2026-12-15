@@ -14,14 +14,14 @@ use jiff::tz::TimeZone;
 use crate::history::{ClipContent, ClipEntry, History};
 use crate::model::{
     AccessPoint, Account, Asker, Audio, AudioCard, AudioDevice, AudioPort, AudioStream,
-    AuthRequest, Battery, Bluetooth, BluetoothDevice, Calendar, CalendarEvent, CalendarState,
-    CardProfile, ComboJack, Command, DayWeather, DeviceKind, EventTime, FoundPrinter, Host,
-    HourWeather, Inhibitor, KeyboardLight, Link, LinkSettings, LinkState, Locks, MediaAction,
-    MediaPlayer, Network, Notification, NotificationImage, NotificationTimeout, Orientation, Place,
-    Places, Power, PowerProfile, PrintJob, Printer, PrinterState, Printers, PromptId, PromptKind,
-    Proxy, Repeat, SessionCaps, SystemState, Tailscale, TailscalePeer, TailscalePrefs,
-    TailscaleState, TimeState, TrayEntry, TrayIcon, TrayItem, TrayMenu, Update, Urgency, Vpn,
-    Weather, WeatherNow, WifiSecurity,
+    AuthContext, AuthRequest, Battery, Bluetooth, BluetoothDevice, Calendar, CalendarEvent,
+    CalendarState, CardProfile, ComboJack, Command, DayWeather, DeviceKind, EventTime,
+    FoundPrinter, Host, HourWeather, Inhibitor, KeyboardLight, Link, LinkSettings, LinkState,
+    Locks, MediaAction, MediaPlayer, Network, Notification, NotificationImage, NotificationTimeout,
+    Orientation, Place, Places, Power, PowerProfile, PrintJob, Printer, PrinterState, Printers,
+    PromptId, PromptKind, Proxy, RebootState, Repeat, SessionCaps, SystemState, Tailscale,
+    TailscalePeer, TailscalePrefs, TailscaleState, TimeState, TrayEntry, TrayIcon, TrayItem,
+    TrayMenu, Update, Urgency, Vpn, Weather, WeatherNow, WifiSecurity,
 };
 use crate::web::link_host;
 
@@ -129,6 +129,16 @@ pub fn auth_request() -> AuthRequest {
         action_id: "org.freedesktop.systemd1.manage-units".to_owned(),
         title: None,
         message: "Authentication is required to restart the Bluetooth service.".to_owned(),
+        context: Some(Box::new(AuthContext {
+            command_line: None,
+            details: vec![
+                ("Unit".to_owned(), "bluetooth.service (restart)".to_owned()),
+                (
+                    "Action".to_owned(),
+                    "org.freedesktop.systemd1.manage-units".to_owned(),
+                ),
+            ],
+        })),
         user: "triton".to_owned(),
         prompt: "Password".to_owned(),
         echo: false,
@@ -169,6 +179,7 @@ pub fn state() -> SystemState {
         blockers: Vec::new(),
         others: Vec::new(),
         restart_targets: Vec::new(),
+        reboot: RebootState::default(),
         wifi_share: None,
         camera_in_use: false,
         location_in_use: false,

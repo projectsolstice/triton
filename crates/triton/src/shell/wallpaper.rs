@@ -444,10 +444,15 @@ impl TritonShell {
         }
         self.last_synced_theme = Some(snapshot);
         let root = cfg.config_root.clone();
+        let state_root = cfg.state_root.clone();
         let work = move || {
             pipeline::sync_config_files_for_bar(&root, &scheme, variant, bar_mode)
-                .map(drop)
-                .map_err(|err| err.to_string())
+                .map_err(|err| err.to_string())?;
+            if let Some(state_root) = state_root {
+                pipeline::write_palette(&state_root, &scheme, variant)
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(())
         };
         // One job for the lot: only the latest colours matter.
         let key = cfg

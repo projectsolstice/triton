@@ -917,6 +917,8 @@ system_state! {
     /// Where a restart can go besides the usual system, as of the last
     /// [`Command::ReadRestartTargets`].
     restart_targets: Vec<RestartTarget> => RestartTargets,
+    /// Staged OS update / `/run/reboot-required` and `/run/reboot-lock` state.
+    reboot: RebootState => Reboot,
     /// An application has the camera streaming.
     camera_in_use: bool => Camera,
     /// An application is being told where this machine is.
@@ -980,6 +982,26 @@ pub enum PromptKind {
     Show(String),
 }
 
+/// Staged update and reboot-lock state read from `bootc`,
+/// `/run/reboot-required`, and `/run/reboot-lock`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RebootState {
+    /// A `bootc` deployment is staged or `/run/reboot-required` is present.
+    pub required: Option<String>,
+    /// `/run/reboot-lock` is present (e.g. an active build or agent run).
+    pub lock: Option<String>,
+}
+
+/// Extra context attached to a polkit authentication prompt (requested command
+/// line and structured metadata such as target user, systemd unit, and action ID).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AuthContext {
+    /// The requested command line or program, when polkit reports one (e.g. `pkexec`).
+    pub command_line: Option<String>,
+    /// Structured metadata for the prompt (e.g. target user, systemd unit, action ID).
+    pub details: Vec<(String, String)>,
+}
+
 /// Something asking the user: polkit, `NetworkManager` or Bluetooth pairing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthRequest {
@@ -991,6 +1013,8 @@ pub struct AuthRequest {
     pub title: Option<String>,
     /// What needs the permission, in polkit's words.
     pub message: String,
+    /// Optional structured context (command line, unit, action ID) for polkit prompts.
+    pub context: Option<Box<AuthContext>>,
     /// Whose password is wanted.
     pub user: String,
     /// What to ask for; empty until the helper says.

@@ -173,6 +173,7 @@ impl Agent {
             action_id: String::new(),
             title: None,
             message,
+            context: None,
             user: String::new(),
             prompt: "Password".to_owned(),
             echo: false,
