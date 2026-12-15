@@ -7,9 +7,120 @@
 //! album art, user avatars, and live screencopy window previews without ever
 //! touching OpenGL.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::os::fd::OwnedFd;
 
 use sha2::{Digest as _, Sha256};
+
+/// Sentinel DRM format modifier (`DRM_FORMAT_MOD_INVALID`) indicating that no
+/// explicit modifier should be passed to `EGL_EXT_image_dma_buf_import_modifiers`.
+pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+
+/// One DMA-BUF memory plane for [`DmaBufData`].
+#[derive(Debug)]
+pub struct DmaBufPlane {
+    /// Linux DMA-BUF file descriptor (e.g. from QEMU `ScanoutDMABUF` / `ScanoutDMABUF2`).
+    pub fd: OwnedFd,
+    /// Byte offset to the start of this plane inside `fd`.
+    pub offset: u32,
+    /// Row stride (pitch) in bytes for this plane.
+    pub stride: u32,
+}
+
+/// Zero-copy external DMA-BUF texture payload imported via
+/// `EGL_EXT_image_dma_buf_import` → `GL_TEXTURE_2D`.
+#[derive(Debug)]
+pub struct DmaBufData {
+    /// Backing buffer width in pixels (always `> 0`).
+    pub width: u32,
+    /// Backing buffer height in pixels (always `> 0`).
+    pub height: u32,
+    /// Optional visible sub-rectangle `[x, y, w, h]` within the backing buffer
+    /// (for multi-plane `ScanoutDMABUF2` crop regions).
+    pub crop: Option<[u32; 4]>,
+    /// DRM fourcc pixel format code (e.g. `DRM_FORMAT_XRGB8888`, `DRM_FORMAT_ARGB8888`).
+    pub fourcc: u32,
+    /// DRM format modifier (use [`DRM_FORMAT_MOD_INVALID`] when implicit/unspecified).
+    pub modifier: u64,
+    /// Whether row 0 is at the top of the image (`false` flips V during sampling).
+    pub y0_top: bool,
+    /// Between 1 and 4 DMA-BUF planes.
+    pub planes: Vec<DmaBufPlane>,
+}
+
+impl DmaBufData {
+    /// Validate and construct a multi-plane [`DmaBufData`].
+    ///
+    /// Returns `None` if dimensions are zero, `planes` is empty or exceeds 4,
+    /// or any plane has a zero stride.
+    pub fn new(
+        width: u32,
+        height: u32,
+        fourcc: u32,
+        modifier: u64,
+        y0_top: bool,
+        planes: Vec<DmaBufPlane>,
+    ) -> Option<Self> {
+        if width == 0 || height == 0 || planes.is_empty() || planes.len() > 4 {
+            return None;
+        }
+        if planes.iter().any(|p| p.stride == 0) {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            crop: None,
+            fourcc,
+            modifier,
+            y0_top,
+            planes,
+        })
+    }
+
+    /// Attach a validated visible crop rectangle `[x, y, w, h]` within the
+    /// backing `(width, height)` buffer.
+    #[must_use]
+    pub fn with_crop(mut self, x: u32, y: u32, w: u32, h: u32) -> Self {
+        if w > 0
+            && h > 0
+            && x.saturating_add(w) <= self.width
+            && y.saturating_add(h) <= self.height
+            && (x != 0 || y != 0 || w != self.width || h != self.height)
+        {
+            self.crop = Some([x, y, w, h]);
+        }
+        self
+    }
+
+    /// Visible `(width, height)` of this DMA-BUF after applying any crop.
+    #[must_use]
+    pub fn visible_dimensions(&self) -> (u32, u32) {
+        self.crop
+            .map_or((self.width, self.height), |[_, _, w, h]| (w, h))
+    }
+
+    /// Normalized `[u0, v0, uw, vh]` crop rectangle in `0.0..=1.0`, if cropped.
+    #[must_use]
+    pub fn normalized_crop(&self) -> Option<[f32; 4]> {
+        let [x, y, w, h] = self.crop?;
+        let bw = self.width as f32;
+        let bh = self.height as f32;
+        Some([x as f32 / bw, y as f32 / bh, w as f32 / bw, h as f32 / bh])
+    }
+
+    /// Convenience constructor for a single-plane DMA-BUF (such as QEMU `ScanoutDMABUF`).
+    pub fn single_plane(
+        width: u32,
+        height: u32,
+        fourcc: u32,
+        modifier: u64,
+        y0_top: bool,
+        plane: DmaBufPlane,
+    ) -> Option<Self> {
+        Self::new(width, height, fourcc, modifier, y0_top, vec![plane])
+    }
+}
 
 /// Opaque handle to a managed image/texture in [`ImageStore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,7 +219,13 @@ pub struct ImageStore {
     revisions: HashMap<ImageId, u64>,
     next_revision: u64,
     pending_uploads: Vec<(ImageId, ImageData)>,
+    pending_dmabufs: Vec<(ImageId, DmaBufData)>,
     pending_deletions: Vec<ImageId>,
+    /// Images whose GPU texture has row 0 at the bottom (`y0_top == false`) and
+    /// therefore need vertical UV inversion when painted.
+    y_flipped: HashSet<ImageId>,
+    /// Optional normalized `[u0, v0, uw, vh]` crop region within a larger backing texture.
+    crops: HashMap<ImageId, [f32; 4]>,
     /// SHA-256 content digest -> cached texture entry for deduplication & LRU eviction.
     cache_by_hash: HashMap<[u8; 32], CacheEntry>,
     /// Reverse index (`ImageId` -> content digest) for O(1) `touch`, `update`, and `remove`.
@@ -133,7 +250,10 @@ impl ImageStore {
             revisions: HashMap::new(),
             next_revision: 1,
             pending_uploads: Vec::new(),
+            pending_dmabufs: Vec::new(),
             pending_deletions: Vec::new(),
+            y_flipped: HashSet::new(),
+            crops: HashMap::new(),
             cache_by_hash: HashMap::new(),
             hash_by_id: HashMap::new(),
             cache_bytes: 0,
@@ -229,6 +349,99 @@ impl ImageStore {
         }
     }
 
+    /// Insert a new external DMA-BUF image, allocating a fresh [`ImageId`] and
+    /// queuing zero-copy EGL import into a `GL_TEXTURE_2D`.
+    pub fn insert_dmabuf(&mut self, data: DmaBufData) -> ImageId {
+        let id = ImageId(self.next_id);
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.dimensions.insert(id, data.visible_dimensions());
+        // In Triton's UI shader, `v = 0` maps to the top of the screen quad.
+        // Matching QEMU's `gtk-gl-area.c` convention (`y0_top == false` maps
+        // texture `v = 0` to the top of the screen; `y0_top == true` requires
+        // flipping V), we invert V iff `data.y0_top` is true.
+        if data.y0_top {
+            self.y_flipped.insert(id);
+        } else {
+            self.y_flipped.remove(&id);
+        }
+        if let Some(crop) = data.normalized_crop() {
+            self.crops.insert(id, crop);
+        } else {
+            self.crops.remove(&id);
+        }
+        self.bump(id);
+        self.pending_dmabufs.push((id, data));
+        id
+    }
+
+    /// Replace an existing image with a new zero-copy DMA-BUF without reallocating
+    /// its [`ImageId`]. Returns `false` if `id` is unknown.
+    pub fn update_dmabuf(&mut self, id: ImageId, data: DmaBufData) -> bool {
+        let Some(dims) = self.dimensions.get_mut(&id) else {
+            return false;
+        };
+        if let Some(hash) = self.hash_by_id.remove(&id)
+            && let Some(entry) = self.cache_by_hash.remove(&hash)
+        {
+            self.cache_bytes = self.cache_bytes.saturating_sub(entry.bytes);
+        }
+        *dims = data.visible_dimensions();
+        // In Triton's UI shader, `v = 0` maps to the top of the screen quad.
+        // Matching QEMU's `gtk-gl-area.c` convention (`y0_top == false` maps
+        // texture `v = 0` to the top of the screen; `y0_top == true` requires
+        // flipping V), we invert V iff `data.y0_top` is true.
+        if data.y0_top {
+            self.y_flipped.insert(id);
+        } else {
+            self.y_flipped.remove(&id);
+        }
+        if let Some(crop) = data.normalized_crop() {
+            self.crops.insert(id, crop);
+        } else {
+            self.crops.remove(&id);
+        }
+        self.bump(id);
+        self.pending_uploads
+            .retain(|(queued_id, _)| *queued_id != id);
+        if let Some((_, queued)) = self
+            .pending_dmabufs
+            .iter_mut()
+            .find(|(queued_id, _)| *queued_id == id)
+        {
+            *queued = data;
+        } else {
+            self.pending_dmabufs.push((id, data));
+        }
+        true
+    }
+
+    /// Mark an already-imported external texture (e.g. a live DMA-BUF updated
+    /// in place by QEMU `UpdateDMABUF`) as having new contents so the next
+    /// frame's damage diff repaints any element displaying `id`.
+    ///
+    /// Returns `false` if `id` is unknown.
+    pub fn mark_updated(&mut self, id: ImageId) -> bool {
+        if !self.dimensions.contains_key(&id) {
+            return false;
+        }
+        self.bump(id);
+        true
+    }
+
+    /// Whether `id` stores row 0 at the bottom (`y0_top == false`) and needs
+    /// vertical UV inversion during painting.
+    #[must_use]
+    pub fn is_y_flipped(&self, id: ImageId) -> bool {
+        self.y_flipped.contains(&id)
+    }
+
+    /// Normalized `[u0, v0, uw, vh]` crop region for `id`, if it displays a
+    /// sub-rectangle of a larger backing texture.
+    #[must_use]
+    pub fn crop_uv(&self, id: ImageId) -> Option<[f32; 4]> {
+        self.crops.get(&id).copied()
+    }
+
     /// Insert a new image, allocating a fresh [`ImageId`] and queuing a GPU upload.
     pub fn insert(&mut self, data: ImageData) -> ImageId {
         let id = ImageId(self.next_id);
@@ -266,6 +479,10 @@ impl ImageStore {
             self.cache_bytes = self.cache_bytes.saturating_sub(entry.bytes);
         }
         *dims = (data.width, data.height);
+        self.y_flipped.remove(&id);
+        self.crops.remove(&id);
+        self.pending_dmabufs
+            .retain(|(queued_id, _)| *queued_id != id);
         self.bump(id);
         if let Some((_, queued)) = self
             .pending_uploads
@@ -292,7 +509,11 @@ impl ImageStore {
             self.cache_bytes = self.cache_bytes.saturating_sub(entry.bytes);
         }
         self.revisions.remove(&id);
+        self.y_flipped.remove(&id);
+        self.crops.remove(&id);
         self.pending_uploads
+            .retain(|(queued_id, _)| *queued_id != id);
+        self.pending_dmabufs
             .retain(|(queued_id, _)| *queued_id != id);
         self.pending_deletions.push(id);
         true
@@ -303,10 +524,12 @@ impl ImageStore {
         self.dimensions.get(&id).copied()
     }
 
-    /// Returns `true` if any texture uploads or deletions are waiting for GPU sync.
+    /// Returns `true` if any texture uploads, DMA-BUF imports, or deletions are waiting for GPU sync.
     #[must_use]
     pub fn has_pending_changes(&self) -> bool {
-        !self.pending_uploads.is_empty() || !self.pending_deletions.is_empty()
+        !self.pending_uploads.is_empty()
+            || !self.pending_dmabufs.is_empty()
+            || !self.pending_deletions.is_empty()
     }
 
     /// Returns `true` if removed images still hold GPU textures to delete.
@@ -318,6 +541,11 @@ impl ImageStore {
     /// Drain all queued GPU texture uploads/re-uploads.
     pub fn drain_uploads(&mut self) -> Vec<(ImageId, ImageData)> {
         std::mem::take(&mut self.pending_uploads)
+    }
+
+    /// Drain all queued external DMA-BUF imports.
+    pub fn drain_dmabufs(&mut self) -> Vec<(ImageId, DmaBufData)> {
+        std::mem::take(&mut self.pending_dmabufs)
     }
 
     /// Drain all queued GPU texture deletions.
@@ -556,5 +784,85 @@ mod tests {
         assert!(store.dimensions(uncached).is_some());
         assert_eq!(store.cached_count(), 0);
         assert_eq!(store.cache_bytes(), 0);
+    }
+
+    #[test]
+    fn dmabuf_store_insert_update_coalesce_yflip_and_mark_updated() {
+        use std::fs::File;
+
+        let dummy_fd = || -> OwnedFd { File::open("/dev/null").expect("open /dev/null").into() };
+
+        // Invalid dimensions, empty planes, or zero stride are rejected.
+        assert!(DmaBufData::new(0, 10, 0x34325258, DRM_FORMAT_MOD_INVALID, true, vec![]).is_none());
+        assert!(
+            DmaBufData::single_plane(
+                1280,
+                720,
+                0x34325258,
+                0,
+                true,
+                DmaBufPlane {
+                    fd: dummy_fd(),
+                    offset: 0,
+                    stride: 0,
+                },
+            )
+            .is_none()
+        );
+
+        let mut store = ImageStore::new();
+        let buf1 = DmaBufData::single_plane(
+            1280,
+            720,
+            0x34325258,
+            DRM_FORMAT_MOD_INVALID,
+            false,
+            DmaBufPlane {
+                fd: dummy_fd(),
+                offset: 0,
+                stride: 1280 * 4,
+            },
+        )
+        .unwrap();
+        let id = store.insert_dmabuf(buf1);
+        assert_eq!(store.dimensions(id), Some((1280, 720)));
+        assert!(!store.is_y_flipped(id));
+        assert!(store.has_pending_changes());
+        let rev1 = store.revision(id);
+
+        // Coalesced second DMA-BUF update before drain replaces pending payload and updates y_flipped.
+        let buf2 = DmaBufData::single_plane(
+            1920,
+            1080,
+            0x34325258,
+            0,
+            true,
+            DmaBufPlane {
+                fd: dummy_fd(),
+                offset: 0,
+                stride: 1920 * 4,
+            },
+        )
+        .unwrap();
+        assert!(store.update_dmabuf(id, buf2));
+        assert_eq!(store.dimensions(id), Some((1920, 1080)));
+        assert!(store.is_y_flipped(id));
+        assert!(store.revision(id) > rev1);
+
+        let drained = store.drain_dmabufs();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].0, id);
+        assert_eq!(drained[0].1.width, 1920);
+        assert!(!store.has_pending_changes());
+
+        // In-place DMA-BUF damage (`UpdateDMABUF`) bumps revision without re-queuing import.
+        let rev2 = store.revision(id);
+        assert!(store.mark_updated(id));
+        assert!(store.revision(id) > rev2);
+        assert!(!store.has_pending_changes());
+
+        assert!(store.remove(id));
+        assert!(!store.is_y_flipped(id));
+        assert_eq!(store.drain_deletions(), vec![id]);
     }
 }

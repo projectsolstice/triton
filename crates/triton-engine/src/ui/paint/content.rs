@@ -345,7 +345,19 @@ fn paint_image<M>(
         .dimensions(*id)
         .map_or((placed.w, placed.h), |(w, h)| (w as f32, h as f32));
     let full_rect = [placed.x, placed.y, placed.w, placed.h];
-    let (dst_rect, uv0) = match style.fit {
+    let apply_uv_transforms = |uv: [f32; 4], img_id: crate::image::ImageId| {
+        let cropped = if let Some([cu, cv, cw, ch]) = pc.images.crop_uv(img_id) {
+            [cu + uv[0] * cw, cv + uv[1] * ch, uv[2] * cw, uv[3] * ch]
+        } else {
+            uv
+        };
+        if pc.images.is_y_flipped(img_id) {
+            [cropped[0], cropped[1] + cropped[3], cropped[2], -cropped[3]]
+        } else {
+            cropped
+        }
+    };
+    let (dst_rect, raw_uv0) = match style.fit {
         ImageFit::Contain => (
             compute_contain_dst(src_w, src_h, full_rect),
             [0.0, 0.0, 1.0, 1.0],
@@ -355,14 +367,17 @@ fn paint_image<M>(
             compute_uv_rect(src_w, src_h, placed.w, placed.h, style.fit),
         ),
     };
+    let uv0 = apply_uv_transforms(raw_uv0, *id);
     // Independent Cover/Contain/Fill UVs for the crossfade target so two
     // differently-proportioned wallpapers both crop correctly mid-fade.
     let uv1 = style.crossfade_to.map_or([0.0, 0.0, 1.0, 1.0], |to_id| {
-        pc.images
+        let raw = pc
+            .images
             .dimensions(to_id)
             .map_or([0.0, 0.0, 1.0, 1.0], |(w, h)| {
                 compute_uv_rect(w as f32, h as f32, placed.w, placed.h, style.fit)
-            })
+            });
+        apply_uv_transforms(raw, to_id)
     });
     let (clip_mode, radii) = if let Some((phase, amp)) = elem.wave {
         (IMAGE_CLIP_WAVE, [phase, amp, 9.0, 0.0])

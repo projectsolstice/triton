@@ -87,6 +87,11 @@ impl<A: ShellApp> Runtime<A> {
         {
             inhibitor.destroy();
         }
+        if self.input_grab.as_ref().is_some_and(|g| g.surface == id)
+            && let Some(grab) = self.input_grab.take()
+        {
+            grab.destroy();
+        }
         if let Some(host) = self.hosts.remove(&id) {
             let _ = self.egl.make_current(None);
             self.egl.destroy_surface(host.egl_surface);
@@ -359,7 +364,9 @@ impl<A: ShellApp> Runtime<A> {
         if self.gpu.is_none() {
             let init_gpu = self.egl.make_current(Some(egl_surface)).and_then(|()| {
                 self.egl.set_swap_interval(0);
-                Gpu::new(self.egl.glow())
+                let mut gpu = Gpu::new(self.egl.glow())?;
+                gpu.set_dmabuf_importer(self.egl.dmabuf_importer());
+                Ok(gpu)
             });
             match init_gpu {
                 Ok(gpu) => self.gpu = Some(gpu),

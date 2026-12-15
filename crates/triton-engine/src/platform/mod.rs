@@ -35,8 +35,8 @@ use present::{FrameIntervals, queue_frame, redraw};
 use surfaces::{Role, rebuffer_host};
 
 pub use app::{
-    AppCommand, EventReceiver, EventSender, FileDropEvent, OutputInfo, SessionLockEvent, ShellApp,
-    SurfaceKind, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec, ViewContext,
+    AppCommand, EventReceiver, EventSender, FileDropEvent, InputGrab, OutputInfo, SessionLockEvent,
+    ShellApp, SurfaceKind, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec, ViewContext,
     WidgetContext, WindowSpec, event_channel,
 };
 pub use desktop::{DesktopApp, DesktopShell, DesktopWindow, run_desktop, run_desktop_with_events};
@@ -76,6 +76,14 @@ use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::clie
 use smithay_client_toolkit::reexports::protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
     zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+};
+use smithay_client_toolkit::reexports::protocols::wp::pointer_constraints::zv1::client::{
+    zwp_locked_pointer_v1::ZwpLockedPointerV1,
+    zwp_pointer_constraints_v1::{Lifetime as ConstraintLifetime, ZwpPointerConstraintsV1},
+};
+use smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::ZwpRelativePointerV1,
 };
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
     wp_viewport, wp_viewporter,
@@ -280,6 +288,28 @@ impl<A: ShellApp> Drop for SurfaceHost<A> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SurfaceTag<Id>(Id);
 
+struct ActiveInputGrab<Id> {
+    surface: Id,
+    pointer_locked: bool,
+    inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
+    locked_pointer: Option<ZwpLockedPointerV1>,
+    relative_pointer: Option<ZwpRelativePointerV1>,
+}
+
+impl<Id> ActiveInputGrab<Id> {
+    fn destroy(mut self) {
+        if let Some(rel) = self.relative_pointer.take() {
+            rel.destroy();
+        }
+        if let Some(lock) = self.locked_pointer.take() {
+            lock.destroy();
+        }
+        if let Some(inh) = self.inhibitor.take() {
+            inh.destroy();
+        }
+    }
+}
+
 type DndPayload<Id> = (u64, Id, (f32, f32), Result<Vec<std::path::PathBuf>, String>);
 
 struct Runtime<A: ShellApp> {
@@ -307,6 +337,10 @@ struct Runtime<A: ShellApp> {
     effect_state: BackgroundEffectState,
     fs_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    pointer_constraints: Option<ZwpPointerConstraintsV1>,
+    relative_pointer_manager: Option<ZwpRelativePointerManagerV1>,
+    /// Active raw input grab (VM viewport / game capture).
+    input_grab: Option<ActiveInputGrab<A::SurfaceId>>,
     /// Typing through an input method (`text-input-v3`), where the
     /// compositor offers it.
     text_input_manager: Option<smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
@@ -373,6 +407,9 @@ struct Runtime<A: ShellApp> {
 /// still loaded.
 impl<A: ShellApp> Drop for Runtime<A> {
     fn drop(&mut self) {
+        if let Some(grab) = self.input_grab.take() {
+            grab.destroy();
+        }
         self.destroy_all_surfaces();
         let _ = self.egl.make_current(None);
         drop(self.gpu.take());
@@ -451,6 +488,12 @@ impl<A: ShellApp> Runtime<A> {
         let inhibit_manager = globals
             .bind::<ZwpKeyboardShortcutsInhibitManagerV1, _, _>(qh, 1..=1, GlobalData)
             .ok();
+        let pointer_constraints = globals
+            .bind::<ZwpPointerConstraintsV1, _, _>(qh, 1..=1, GlobalData)
+            .ok();
+        let relative_pointer_manager = globals
+            .bind::<ZwpRelativePointerManagerV1, _, _>(qh, 1..=1, GlobalData)
+            .ok();
         let text_input_manager = globals
             .bind::<smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3, _, _>(
                 qh,
@@ -504,6 +547,9 @@ impl<A: ShellApp> Runtime<A> {
             effect_state,
             fs_manager,
             inhibit_manager,
+            pointer_constraints,
+            relative_pointer_manager,
+            input_grab: None,
             text_input_manager,
             text_input: None,
             ime_commit: None,
@@ -542,6 +588,72 @@ impl<A: ShellApp> Runtime<A> {
             unplaced: HashSet::new(),
             fatal: None,
         })
+    }
+
+    fn set_input_grab(&mut self, spec: Option<(A::SurfaceId, InputGrab)>, qh: &QueueHandle<Self>) {
+        if let Some(prev) = self.input_grab.take() {
+            prev.destroy();
+        }
+        let Some((id, grab)) = spec else {
+            return;
+        };
+        let Some(host) = self.hosts.get(&id) else {
+            return;
+        };
+        let wl_surface = host.wl_surface();
+        let inhibitor = if grab.inhibit_shortcuts {
+            match (&self.inhibit_manager, &self.seat) {
+                (Some(manager), Some(seat)) => {
+                    Some(manager.inhibit_shortcuts(wl_surface, seat, qh, GlobalData))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (locked_pointer, relative_pointer) = if grab.lock_pointer {
+            match (
+                &self.pointer_constraints,
+                &self.relative_pointer_manager,
+                &self.pointer,
+            ) {
+                (Some(constraints), Some(mgr), Some(pointer)) => (
+                    Some(constraints.lock_pointer(
+                        wl_surface,
+                        pointer,
+                        None,
+                        ConstraintLifetime::Persistent,
+                        qh,
+                        SurfaceTag(id),
+                    )),
+                    Some(mgr.get_relative_pointer(pointer, qh, SurfaceTag(id))),
+                ),
+                _ => {
+                    tracing::warn!(
+                        "pointer lock requested but zwp_pointer_constraints_v1 or zwp_relative_pointer_v1 unavailable"
+                    );
+                    let qh_idle = qh.clone();
+                    self.loop_handle.insert_idle(move |rt| {
+                        let cmds = rt.app.on_raw_input(
+                            id,
+                            crate::ui::RawInputEvent::PointerLockChanged { locked: false },
+                            Instant::now(),
+                        );
+                        rt.flush_app_commands(cmds, &qh_idle, "pointer lock unavailable");
+                    });
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+        self.input_grab = Some(ActiveInputGrab {
+            surface: id,
+            pointer_locked: false,
+            inhibitor,
+            locked_pointer,
+            relative_pointer,
+        });
     }
 
     fn record_shortcut(&mut self, id: Option<A::SurfaceId>, qh: &QueueHandle<Self>) {
@@ -615,6 +727,7 @@ impl<A: ShellApp> Runtime<A> {
                 AppCommand::RecordShortcut(id) => self.record_shortcut(id, qh),
                 AppCommand::RequestActivation(request) => self.request_activation(request, qh),
                 AppCommand::CopyClipboard(text) => self.copy_to_clipboard(text, qh),
+                AppCommand::SetInputGrab(spec) => self.set_input_grab(spec, qh),
                 AppCommand::SetReduceMotion(enabled) => {
                     if self.reduce_motion != enabled {
                         self.reduce_motion = enabled;

@@ -59,6 +59,9 @@ impl<A: ShellApp> Runtime<A> {
             built
         };
 
+        // Notify the app of resolved element rectangles and HiDPI scale.
+        self.app.on_layout(id, &built, scale, now);
+
         // 4. Dynamic FitContent resize: if content grew or shrank (e.g. a spring-
         //    morphing workspace island), update layer size + EGL buffer + viewport
         //    *before* swapping so there is NEVER clipping!

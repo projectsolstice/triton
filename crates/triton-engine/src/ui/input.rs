@@ -49,6 +49,51 @@ pub enum InputEvent {
     },
 }
 
+/// Low-level Wayland input events delivered to [`crate::ShellApp::on_raw_input`]
+/// and [`crate::DesktopApp::on_raw_input`] for VM viewports, games, and remote
+/// desktop surfaces that need hardware scancodes, unaccelerated relative mouse
+/// motion, pointer lock state, or `axis_value120` smooth scrolling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RawInputEvent {
+    /// Hardware Linux evdev key press (`raw_code` is the evdev keycode, e.g.
+    /// `KEY_A = 30`, `KEY_LEFTCTRL = 29`, `KEY_RIGHTCTRL = 97`).
+    KeyPress { raw_code: u32, repeat: bool },
+    /// Hardware Linux evdev key release.
+    KeyRelease { raw_code: u32 },
+    /// Absolute logical pointer position on a grabbed surface (emitted while
+    /// [`crate::AppCommand::SetInputGrab`] is active with `lock_pointer: false`).
+    PointerMotion { x: f32, y: f32 },
+    /// Raw pointer button press/release on a grabbed surface (consumed before
+    /// host UI widgets when the pointer is locked).
+    PointerButton {
+        x: f32,
+        y: f32,
+        button: u32,
+        pressed: bool,
+    },
+    /// Relative pointer motion from `zwp_relative_pointer_v1` (typically while
+    /// the pointer is locked via [`crate::AppCommand::SetInputGrab`]).
+    RelativeMotion {
+        dx: f64,
+        dy: f64,
+        dx_unaccel: f64,
+        dy_unaccel: f64,
+    },
+    /// High-resolution pointer scroll (`wl_pointer::axis_value120`, where 120
+    /// equals one logical wheel detent; positive vertical = scroll down).
+    AxisValue120 {
+        x: f32,
+        y: f32,
+        horizontal_120: i32,
+        vertical_120: i32,
+    },
+    /// Compositor granted or revoked the `zwp_locked_pointer_v1` constraint.
+    PointerLockChanged { locked: bool },
+    /// Active input grab was revoked due to keyboard focus loss, capability
+    /// removal, or surface teardown; apps should synthesize key/button releases.
+    InputGrabLost,
+}
+
 /// Keyboard modifiers held at a moment (see [`InteractionState::modifiers`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modifiers {

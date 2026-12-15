@@ -26,16 +26,20 @@ use offscreen::{attach_and_check_fbo, create_rgba8_texture};
 
 use crate::damage::DamageRect;
 use crate::error::EngineError;
-use crate::image::{ImageData, ImageId, ImageStore};
+use crate::image::{DmaBufData, ImageData, ImageId, ImageStore};
+use crate::platform::egl::DmaBufImporter;
 use crate::style::Rgba;
 use crate::text::{AtlasUpload, TextEngine};
 
-/// Uploaded `RGBA8` texture backing one [`ImageId`].
+/// Uploaded `RGBA8` or external DMA-BUF texture backing one [`ImageId`].
 #[derive(Debug)]
 struct ImageTexture {
     tex: glow::Texture,
     width: u32,
     height: u32,
+    /// `true` when backed by an external `EGLImage` DMA-BUF (never overwrite via
+    /// `glTexSubImage2D`; reallocate private storage when transitioning to CPU RGBA).
+    is_dmabuf: bool,
 }
 
 /// GLES3 shader programs and streaming instance buffers.
@@ -60,6 +64,7 @@ pub struct Gpu {
     image_bo: glow::Buffer,
     corner_lut_tex: glow::Texture,
     image_textures: HashMap<ImageId, ImageTexture>,
+    dmabuf_importer: Option<DmaBufImporter>,
     view_loc_quad: Option<glow::UniformLocation>,
     fade_rect_loc_quad: Option<glow::UniformLocation>,
     fade_widths_loc_quad: Option<glow::UniformLocation>,
@@ -229,8 +234,15 @@ impl Gpu {
                 image_bo,
                 corner_lut_tex,
                 image_textures: HashMap::new(),
+                dmabuf_importer: None,
             })
         }
+    }
+
+    /// Install the EGL `EGL_EXT_image_dma_buf_import` binder so [`ImageStore`]
+    /// DMA-BUF textures bind directly to `GL_TEXTURE_2D` with zero copies.
+    pub(crate) fn set_dmabuf_importer(&mut self, importer: Option<DmaBufImporter>) {
+        self.dmabuf_importer = importer;
     }
 
     /// Delete the textures of images removed from `store`, uploading
@@ -252,9 +264,10 @@ impl Gpu {
         }
     }
 
-    /// Drain the [`ImageStore`]'s pending GPU deletions and uploads into
-    /// `image_textures`. Same-size updates reuse the existing texture via
-    /// `glTexSubImage2D` so live screencopy frames avoid reallocation.
+    /// Drain the [`ImageStore`]'s pending GPU deletions, CPU uploads, and
+    /// zero-copy DMA-BUF imports into `image_textures`. Same-size CPU updates
+    /// reuse the existing texture via `glTexSubImage2D`, and DMA-BUF updates
+    /// rebind in place via `glEGLImageTargetTexture2DOES`.
     ///
     /// Requires a current GLES3 context on the calling thread.
     pub fn sync_images(&mut self, store: &mut ImageStore) {
@@ -263,6 +276,90 @@ impl Gpu {
             self.delete_images(store);
             for (id, data) in store.drain_uploads() {
                 self.upload_image(id, &data);
+            }
+            for (id, dmabuf) in store.drain_dmabufs() {
+                self.upload_dmabuf(id, &dmabuf);
+            }
+        }
+    }
+
+    unsafe fn upload_dmabuf(&mut self, id: ImageId, data: &DmaBufData) {
+        let Some(importer) = self.dmabuf_importer else {
+            tracing::warn!(
+                ?id,
+                "ignoring DMA-BUF texture import: EGL_EXT_image_dma_buf_import unavailable"
+            );
+            return;
+        };
+        let gl = &self.gl;
+        let w = data.width.max(1);
+        let h = data.height.max(1);
+        // Allocate a fresh GL texture for each new DMA-BUF scanout and swap
+        // atomically on success. Rebinding an existing `GL_TEXTURE_2D` across
+        // resolution/format/modifier changes can leave stale driver state or
+        // corrupt the previous frame if import fails; normal per-frame damage
+        // (`UpdateDMABUF`) never enters this path.
+        // SAFETY: Caller holds a current GLES3 context belonging to `importer.display`.
+        unsafe {
+            let tex = match gl.create_texture() {
+                Ok(tex) => tex,
+                Err(e) => {
+                    tracing::error!(%e, "create DMA-BUF texture failed");
+                    return;
+                }
+            };
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR.cast_signed(),
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::LINEAR.cast_signed(),
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_S,
+                glow::CLAMP_TO_EDGE.cast_signed(),
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE.cast_signed(),
+            );
+            // Drain any pre-existing GL error before binding the external image.
+            while gl.get_error() != glow::NO_ERROR {}
+            let res = importer.bind_to_current_texture_2d(data).and_then(|()| {
+                let gl_err = gl.get_error();
+                if gl_err == glow::NO_ERROR {
+                    Ok(())
+                } else {
+                    Err(EngineError::Gpu(format!(
+                        "glEGLImageTargetTexture2DOES failed with GL error 0x{gl_err:04x}"
+                    )))
+                }
+            });
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            match res {
+                Ok(()) => {
+                    if let Some(old) = self.image_textures.insert(
+                        id,
+                        ImageTexture {
+                            tex,
+                            width: w,
+                            height: h,
+                            is_dmabuf: true,
+                        },
+                    ) {
+                        gl.delete_texture(old.tex);
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(?id, %err, "DMA-BUF EGLImage import failed");
+                    gl.delete_texture(tex);
+                }
             }
         }
     }
@@ -273,8 +370,14 @@ impl Gpu {
         let h = data.height.max(1);
         // SAFETY: Caller holds a current GLES3 context.
         unsafe {
-            if let Some(&ImageTexture { tex, width, height }) = self.image_textures.get(&id) {
-                if width == w && height == h {
+            if let Some(&ImageTexture {
+                tex,
+                width,
+                height,
+                is_dmabuf,
+            }) = self.image_textures.get(&id)
+            {
+                if !is_dmabuf && width == w && height == h {
                     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                     gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
                     gl.tex_sub_image_2d(
@@ -341,6 +444,7 @@ impl Gpu {
                     tex,
                     width: w,
                     height: h,
+                    is_dmabuf: false,
                 },
             );
         }

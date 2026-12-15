@@ -13,7 +13,7 @@ use crate::anim::Animator;
 use crate::error::EngineError;
 use crate::image::ImageStore;
 use crate::text::TextEngine;
-use crate::ui::{Chord, Element, InteractionState, Modifiers};
+use crate::ui::{BuiltFrame, Chord, Element, InteractionState, Modifiers, RawInputEvent};
 
 /// Surface sizing policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,6 +319,17 @@ impl fmt::Debug for ViewContext<'_> {
     }
 }
 
+/// Input capture configuration for [`AppCommand::SetInputGrab`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputGrab {
+    /// Lock the pointer to the surface (`zwp_pointer_constraints_v1`) and stream
+    /// unaccelerated relative deltas (`zwp_relative_pointer_v1`) to `on_raw_input`.
+    pub lock_pointer: bool,
+    /// Inhibit compositor keyboard shortcuts (`zwp_keyboard_shortcuts_inhibit_v1`)
+    /// so keys like `Super` and `Alt+Tab` reach `on_raw_input`.
+    pub inhibit_shortcuts: bool,
+}
+
 /// Commands an app may return from [`ShellApp::update`] or [`ShellApp::on_timer`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppCommand<Id, Timer> {
@@ -359,6 +370,12 @@ pub enum AppCommand<Id, Timer> {
     RequestActivation(u64),
     /// Copy plain UTF-8 text to the Wayland clipboard (`wl_data_device` selection).
     CopyClipboard(String),
+    /// Capture raw keyboard and/or pointer input on a surface for an embedded
+    /// VM viewport or game (`zwp_pointer_constraints_v1`, `zwp_relative_pointer_v1`,
+    /// `zwp_keyboard_shortcuts_inhibit_v1`). While active on a surface, keyboard
+    /// events route exclusively to [`ShellApp::on_raw_input`] instead of UI widgets.
+    /// Pass `None` to release the grab.
+    SetInputGrab(Option<(Id, InputGrab)>),
     /// Exit the event loop cleanly.
     Quit,
 }
@@ -492,6 +509,18 @@ pub trait ShellApp: 'static {
         Vec::new()
     }
 
+    /// Low-level Wayland input event (raw evdev scancodes, `zwp_relative_pointer_v1`
+    /// deltas, `zwp_pointer_constraints_v1` lock state, and `axis_value120` smooth
+    /// scrolling) on surface `id`.
+    fn on_raw_input(
+        &mut self,
+        _id: Self::SurfaceId,
+        _event: RawInputEvent,
+        _now: Instant,
+    ) -> Vec<AppCommand<Self::SurfaceId, Self::Timer>> {
+        Vec::new()
+    }
+
     /// Surface `id` was destroyed after leaving `surfaces()` (once its linger,
     /// if any, ended), or the compositor closed it.
     fn on_surface_removed(
@@ -509,6 +538,17 @@ pub trait ShellApp: 'static {
         _now: Instant,
     ) -> Vec<AppCommand<Self::SurfaceId, Self::Timer>> {
         Vec::new()
+    }
+
+    /// Optional callback invoked right after layout completes for surface `id`,
+    /// providing the resolved frame geometry and current HiDPI scale factor.
+    fn on_layout(
+        &mut self,
+        _id: Self::SurfaceId,
+        _frame: &BuiltFrame<Self::Message>,
+        _scale: f32,
+        _now: Instant,
+    ) {
     }
 
     /// Optional hook to insert, update, or remove images in the engine's
