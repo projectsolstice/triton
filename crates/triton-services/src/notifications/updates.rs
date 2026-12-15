@@ -1,17 +1,27 @@
 //! Remind once per deployment, without equating build time with staging time.
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use serde_json::Value;
 use tokio::process::Command;
+use zbus::OwnedVariant;
 
 use super::{PATH, Server};
 
 const DAY: i64 = 86_400;
-type Message = (&'static str, &'static str);
+const POLL_INTERVAL: Duration = Duration::from_secs(3600);
 
-fn reminder(status: &Value, previous: &str, now: i64) -> Option<(String, Option<Message>)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Notice {
+    icon: &'static str,
+    summary: &'static str,
+    body: &'static str,
+    critical: bool,
+}
+
+fn reminder(status: &Value, previous: &str, now: i64) -> Option<(String, Option<Notice>)> {
     if let Some(staged) = status.get("staged").filter(|v| !v.is_null()) {
         let id = staged["image"]["imageDigest"].as_str()?;
         let (last, since) = previous.split_once(' ').unwrap_or_default();
@@ -23,26 +33,41 @@ fn reminder(status: &Value, previous: &str, now: i64) -> Option<(String, Option<
         }
         return Some((
             format!("{id} sent"),
-            Some((
-                "System update ready",
-                "Restart to apply the staged system update.",
-            )),
+            Some(Notice {
+                icon: "system-software-update",
+                summary: "System update ready",
+                body: "Restart to apply the staged system update.",
+                critical: false,
+            }),
         ));
     }
     let booted = &status["booted"]["image"];
-    let id = booted["imageDigest"].as_str()?;
-    let built = booted["timestamp"].as_str()?.parse::<Timestamp>().ok()?;
-    let key = format!("booted {id}");
-    if now - built.as_second() >= 14 * DAY && previous != key {
-        return Some((
-            key,
-            Some((
-                "Check for system updates",
-                "This system image is over two weeks old and no update is staged.",
-            )),
-        ));
+    if let (Some(id), Some(built)) = (
+        booted["imageDigest"].as_str(),
+        booted["timestamp"]
+            .as_str()
+            .and_then(|ts| ts.parse::<Timestamp>().ok()),
+    ) {
+        let key = format!("booted {id}");
+        if now - built.as_second() >= 14 * DAY && previous != key {
+            return Some((
+                key,
+                Some(Notice {
+                    icon: "dialog-warning",
+                    summary: "Check for system updates",
+                    body: "This system image is over two weeks old and no update is staged.",
+                    critical: true,
+                }),
+            ));
+        }
     }
-    (previous.starts_with("sha256:")).then(|| (String::new(), None))
+    (!previous.is_empty() && !previous.starts_with("booted ")).then(|| (String::new(), None))
+}
+
+async fn write_atomic(file: &Path, state: &str) -> std::io::Result<()> {
+    let tmp = file.with_extension("tmp");
+    tokio::fs::write(&tmp, state).await?;
+    tokio::fs::rename(&tmp, file).await
 }
 
 async fn check(
@@ -61,25 +86,33 @@ async fn check(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         other => other?,
     };
-    if let Some((state, message)) =
+    if let Some((state, notice)) =
         reminder(&data["status"], &previous, Timestamp::now().as_second())
     {
-        if let Some((summary, body)) = message {
+        if let Some(notice) = notice {
+            let mut hints: HashMap<String, OwnedVariant> = HashMap::new();
+            if notice.critical {
+                hints.insert("urgency".into(), 2u8.into());
+            }
             let interface = conn.object_server().interface::<_, Server>(PATH).await?;
             interface.get().await.notify(
                 "System".into(),
                 0,
-                "system-software-update".into(),
-                summary.into(),
-                body.into(),
+                notice.icon.into(),
+                notice.summary.into(),
+                notice.body.into(),
                 Vec::new(),
-                Default::default(),
+                hints,
                 -1,
             );
         }
-        tokio::fs::write(file, state).await?;
+        write_atomic(file, &state).await?;
     }
     Ok(())
+}
+
+fn should_check(last_check: Option<i64>, now: i64) -> bool {
+    last_check.is_none_or(|prev| now - prev >= DAY)
 }
 
 pub(super) async fn run(conn: zbus::Connection) {
@@ -94,11 +127,16 @@ pub(super) async fn run(conn: zbus::Connection) {
     }
     let file = dir.join("system-update");
     tokio::time::sleep(Duration::from_secs(600)).await;
+    let mut last_check = None;
     loop {
-        if let Err(err) = check(&conn, &file).await {
-            tracing::debug!(%err, "cannot check system updates");
+        let now = Timestamp::now().as_second();
+        if should_check(last_check, now) {
+            if let Err(err) = check(&conn, &file).await {
+                tracing::debug!(%err, "cannot check system updates");
+            }
+            last_check = Some(now);
         }
-        tokio::time::sleep(Duration::from_secs(86400)).await;
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -106,6 +144,7 @@ pub(super) async fn run(conn: zbus::Connection) {
 mod tests {
     use super::*;
     use serde_json::json;
+
     #[test]
     fn staged_age_starts_at_first_observation() {
         let status = json!({"staged":{"image":{"imageDigest":"sha256:a"}}});
@@ -113,16 +152,37 @@ mod tests {
         assert!(note.is_none());
         assert!(reminder(&status, &state, 106 * DAY).is_none());
         let (sent, note) = reminder(&status, &state, 107 * DAY).unwrap();
-        assert!(note.is_some());
+        let note = note.unwrap();
+        assert_eq!(note.icon, "system-software-update");
+        assert!(!note.critical);
         assert!(reminder(&status, &sent, 108 * DAY).is_none());
     }
+
     #[test]
     fn stale_warning_needs_a_timestamp_and_is_sent_once() {
         let mut status = json!({"booted":{"image":{"imageDigest":"sha256:a"}}});
         assert!(reminder(&status, "", 15 * DAY).is_none());
         status["booted"]["image"]["timestamp"] = json!("1970-01-01T00:00:00Z");
         let (sent, note) = reminder(&status, "", 15 * DAY).unwrap();
-        assert!(note.is_some());
+        let note = note.unwrap();
+        assert_eq!(note.icon, "dialog-warning");
+        assert!(note.critical);
         assert!(reminder(&status, &sent, 16 * DAY).is_none());
+    }
+
+    #[test]
+    fn clears_staged_state_without_booted_timestamp() {
+        let status = json!({"booted":{"image":{"imageDigest":"sha256:a"}}});
+        let (cleared, note) = reminder(&status, "sha512:old 100", 15 * DAY).unwrap();
+        assert!(cleared.is_empty());
+        assert!(note.is_none());
+        assert!(reminder(&status, "booted sha256:a", 15 * DAY).is_none());
+    }
+
+    #[test]
+    fn wall_clock_check_runs_daily_across_suspend() {
+        assert!(should_check(None, 100 * DAY));
+        assert!(!should_check(Some(100 * DAY), 100 * DAY + 3600));
+        assert!(should_check(Some(100 * DAY), 101 * DAY));
     }
 }
