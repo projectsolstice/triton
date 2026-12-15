@@ -129,6 +129,23 @@ pub enum SessionLockEvent {
     Unlocked,
 }
 
+/// Wayland file drag-and-drop event (`wl_data_device` / `text/uri-list`),
+/// delivered to [`ShellApp::on_file_drop`] and [`super::DesktopApp::on_file_drop`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileDropEvent {
+    /// A drag carrying file URIs (`text/uri-list`) entered the surface at logical `pos`.
+    Entered { pos: (f32, f32) },
+    /// The dragged files moved to logical `pos` over the surface.
+    Moved { pos: (f32, f32) },
+    /// The drag left the surface without dropping.
+    Left,
+    /// Local files were dropped onto the surface at logical `pos`.
+    Dropped {
+        pos: (f32, f32),
+        paths: Vec<std::path::PathBuf>,
+    },
+}
+
 /// Space kept between a layer surface and the edges it is anchored to, in
 /// logical px.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -458,6 +475,16 @@ pub trait ShellApp: 'static {
     fn on_close_requested(
         &mut self,
         _id: Self::SurfaceId,
+        _now: Instant,
+    ) -> Vec<AppCommand<Self::SurfaceId, Self::Timer>> {
+        Vec::new()
+    }
+
+    /// File drag-and-drop (`wl_data_device` / `text/uri-list`) over surface `id`.
+    fn on_file_drop(
+        &mut self,
+        _id: Self::SurfaceId,
+        _event: FileDropEvent,
         _now: Instant,
     ) -> Vec<AppCommand<Self::SurfaceId, Self::Timer>> {
         Vec::new()

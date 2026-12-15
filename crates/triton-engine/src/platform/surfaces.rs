@@ -295,7 +295,12 @@ impl<A: ShellApp> Runtime<A> {
         let wl = self.compositor.create_surface(qh);
         let role = match &spec.kind {
             SurfaceKind::Layer => {
-                let layer = self.layer_shell.create_layer_surface(
+                let Some(layer_shell) = self.layer_shell.as_ref() else {
+                    return Err(EngineError::Wayland(
+                        "zwlr_layer_shell_v1 unavailable; cannot create layer surface".into(),
+                    ));
+                };
+                let layer = layer_shell.create_layer_surface(
                     qh,
                     wl,
                     spec.layer,

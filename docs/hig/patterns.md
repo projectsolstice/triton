@@ -41,6 +41,7 @@ Choose components by **user intent**, not by habit. Every row maps to `triton-ki
 | 2–5 contextual details for one row | Inline disclosure inside the same `list_group` | Expanded Wi-Fi details, Join network *(Kit gap: reusable `disclosure_row`)* |
 | Deep config, multi-step edit, or searchable list | Drill-in subpage (`page_heading` with back button) | Shortcuts, Window rules, Displays |
 | Dense tabular metrics | `table_header` + `table_row`, `area_chart`, `chart_card` | System Monitor processes & graphs |
+| Monospace log / serial console | `console_view` | VM serial console drawer, live command/build logs |
 | Blocking confirmation or credentials | `modal_overlay` + `dialog_card` / `confirm_dialog` + `scrim` | Password prompt, destructive confirm |
 | Non-blocking top-bar panel | `panel` / `island` (`Material::Glass`, `ListFill::Veil`) | Quick Settings, Notifications, Centre |
 

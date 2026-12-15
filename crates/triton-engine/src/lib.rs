@@ -52,6 +52,8 @@ mod gpu;
 pub mod headless;
 pub mod image;
 mod platform;
+#[cfg(feature = "portal")]
+pub mod portal;
 pub mod style;
 mod text;
 mod timer;
@@ -67,11 +69,14 @@ pub use headless::{
 pub use image::{ImageData, ImageFit, ImageId, ImageStore, ImageStyle};
 pub use platform::memory::{trim_allocator, tune_allocator};
 pub use platform::{
-    AppCommand, EventReceiver, EventSender, OutputInfo, Placement, SessionLockEvent, ShellApp,
-    SurfaceAnchor, SurfaceKeyboard, SurfaceKind, SurfaceLayer, SurfaceMargin, SurfaceMetrics,
-    SurfaceSize, SurfaceSpec, ViewContext, WidgetContext, WindowSpec, event_channel, run,
-    run_with_events,
+    AppCommand, DesktopApp, DesktopShell, DesktopWindow, EventReceiver, EventSender, FileDropEvent,
+    OutputInfo, Placement, SessionLockEvent, ShellApp, SurfaceAnchor, SurfaceKeyboard, SurfaceKind,
+    SurfaceLayer, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec, ViewContext,
+    WidgetContext, WindowSpec, event_channel, parse_uri_list, run, run_desktop,
+    run_desktop_with_events, run_with_events,
 };
+#[cfg(feature = "portal")]
+pub use portal::{FileDialogRequest, FileFilter, PortalError, open_file_dialog, spawn_file_dialog};
 pub use style::{Corners, DropShadow, Edges, FontSpec, Rect, Rgba, SubtreeTransform};
 pub use text::TextEngine;
 pub use triton_design::motion::{Easing, Motion, Spring};

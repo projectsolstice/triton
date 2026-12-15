@@ -2048,18 +2048,22 @@ version = "0.1.0"
 dependencies = [
  "cosmic-text",
  "etagere",
+ "futures-util",
  "glow",
  "khronos-egl",
  "libloading 0.9.1",
  "serde_json",
+ "sha2",
  "smithay-client-toolkit",
  "taffy",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "triton-design",
  "wayland-client",
  "xkbcommon",
+ "zbus",
  "zeno",
 ]
 

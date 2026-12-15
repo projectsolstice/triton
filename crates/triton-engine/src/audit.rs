@@ -177,6 +177,8 @@ mod tests {
             clip: None,
             opacity: 1.0,
             role: None,
+            label: None,
+            checked: None,
             flags: NodeFlags::default(),
         }
     }

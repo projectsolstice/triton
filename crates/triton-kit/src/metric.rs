@@ -58,6 +58,16 @@ pub mod chip {
     pub const TAG_PAD: f32 = 14.0;
 }
 
+pub mod console {
+    pub const BORDER: f32 = 1.0;
+    pub const BORDER_ALPHA: f32 = 0.45;
+    pub const GUTTER_ALPHA: f32 = 0.55;
+    pub const GUTTER_GAP: f32 = 12.0;
+    pub const PAD: f32 = 12.0;
+    pub const RADIUS: f32 = 16.0;
+    pub const SENTINEL: f32 = 1.0;
+}
+
 pub mod dialog {
     pub const ACTIONS_GAP: f32 = 8.0;
     pub const DISC: f32 = 40.0;
