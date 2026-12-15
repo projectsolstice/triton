@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::error::EngineError;
 use crate::image::ImageStore;
-use crate::ui::{Chord, Element, Modifiers};
+use crate::ui::{Chord, Element, Modifiers, RawInputEvent};
 
 use super::app::{
     AppCommand, EventReceiver, FileDropEvent, ShellApp, SurfaceMetrics, SurfaceSpec, ViewContext,
@@ -117,6 +117,16 @@ pub trait DesktopApp: 'static {
     fn on_chord(
         &mut self,
         _chord: &Chord,
+        _now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        Vec::new()
+    }
+
+    /// Optional callback for low-level Wayland input events (raw evdev scancodes,
+    /// `zwp_relative_pointer_v1`, `zwp_pointer_constraints_v1`, `axis_value120`).
+    fn on_raw_input(
+        &mut self,
+        _event: RawInputEvent,
         _now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
         Vec::new()
@@ -249,6 +259,15 @@ impl<A: DesktopApp> ShellApp for DesktopShell<A> {
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
         self.0.on_chord(chord, now)
+    }
+
+    fn on_raw_input(
+        &mut self,
+        _id: DesktopWindow,
+        event: RawInputEvent,
+        now: Instant,
+    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+        self.0.on_raw_input(event, now)
     }
 
     fn sync_images(&mut self, images: &mut ImageStore) {

@@ -7,10 +7,12 @@
 
 use std::ffi::c_void;
 use std::fmt;
+use std::os::fd::AsRawFd as _;
 
 use khronos_egl as egl;
 
 use crate::error::EngineError;
+use crate::image::{DRM_FORMAT_MOD_INVALID, DmaBufData};
 use crate::platform::wl_egl::EglWindow;
 
 /// `EGL_PLATFORM_WAYLAND_KHR` (0x31D8).
@@ -22,8 +24,206 @@ const PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31DD;
 /// `EGL_BUFFER_AGE_KHR` / `EGL_BUFFER_AGE_EXT` (0x313D).
 const BUFFER_AGE_KHR: egl::Int = 0x313D;
 
+// `EGL_EXT_image_dma_buf_import` / `EGL_EXT_image_dma_buf_import_modifiers` constants.
+const EGL_LINUX_DMA_BUF_EXT: egl::Enum = 0x3270;
+const EGL_LINUX_DRM_FOURCC_EXT: egl::Int = 0x3271;
+const EGL_DMA_BUF_PLANE0_FD_EXT: egl::Int = 0x3272;
+const EGL_DMA_BUF_PLANE0_OFFSET_EXT: egl::Int = 0x3273;
+const EGL_DMA_BUF_PLANE0_PITCH_EXT: egl::Int = 0x3274;
+const EGL_DMA_BUF_PLANE1_FD_EXT: egl::Int = 0x3275;
+const EGL_DMA_BUF_PLANE1_OFFSET_EXT: egl::Int = 0x3276;
+const EGL_DMA_BUF_PLANE1_PITCH_EXT: egl::Int = 0x3277;
+const EGL_DMA_BUF_PLANE2_FD_EXT: egl::Int = 0x3278;
+const EGL_DMA_BUF_PLANE2_OFFSET_EXT: egl::Int = 0x3279;
+const EGL_DMA_BUF_PLANE2_PITCH_EXT: egl::Int = 0x327A;
+const EGL_DMA_BUF_PLANE3_FD_EXT: egl::Int = 0x3440;
+const EGL_DMA_BUF_PLANE3_OFFSET_EXT: egl::Int = 0x3441;
+const EGL_DMA_BUF_PLANE3_PITCH_EXT: egl::Int = 0x3442;
+const EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT: egl::Int = 0x3443;
+const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: egl::Int = 0x3444;
+const EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT: egl::Int = 0x3445;
+const EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT: egl::Int = 0x3446;
+const EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT: egl::Int = 0x3447;
+const EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT: egl::Int = 0x3448;
+const EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT: egl::Int = 0x3449;
+const EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT: egl::Int = 0x344A;
+
 type SwapWithDamageFn =
     unsafe extern "system" fn(*mut c_void, *mut c_void, *const egl::Int, egl::Int) -> egl::Boolean;
+
+type CreateImageKhrFn = unsafe extern "system" fn(
+    *mut c_void,
+    *mut c_void,
+    egl::Enum,
+    *mut c_void,
+    *const egl::Int,
+) -> *mut c_void;
+
+type DestroyImageKhrFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> egl::Boolean;
+
+type EglImageTargetTexture2dOesFn = unsafe extern "system" fn(u32, *mut c_void);
+
+/// Zero-copy `EGL_EXT_image_dma_buf_import` → `GL_TEXTURE_2D` binder resolved
+/// from the active `EGLDisplay`.
+#[derive(Clone, Copy)]
+pub(crate) struct DmaBufImporter {
+    display: *mut c_void,
+    create_image: CreateImageKhrFn,
+    destroy_image: DestroyImageKhrFn,
+    image_target_tex_2d: EglImageTargetTexture2dOesFn,
+    has_modifiers: bool,
+}
+
+impl fmt::Debug for DmaBufImporter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DmaBufImporter")
+            .field("has_modifiers", &self.has_modifiers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DmaBufImporter {
+    /// Import `data` as an `EGLImageKHR` and bind it to the currently bound
+    /// `GL_TEXTURE_2D` target via `glEGLImageTargetTexture2DOES`.
+    ///
+    /// # Safety
+    /// The EGL context belonging to `self.display` must be current on the
+    /// calling thread, and a valid `GL_TEXTURE_2D` must be bound.
+    pub(crate) unsafe fn bind_to_current_texture_2d(
+        &self,
+        data: &DmaBufData,
+    ) -> Result<(), EngineError> {
+        const PLANE_ATTRS: [(egl::Int, egl::Int, egl::Int, egl::Int, egl::Int); 4] = [
+            (
+                EGL_DMA_BUF_PLANE0_FD_EXT,
+                EGL_DMA_BUF_PLANE0_OFFSET_EXT,
+                EGL_DMA_BUF_PLANE0_PITCH_EXT,
+                EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
+                EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
+            ),
+            (
+                EGL_DMA_BUF_PLANE1_FD_EXT,
+                EGL_DMA_BUF_PLANE1_OFFSET_EXT,
+                EGL_DMA_BUF_PLANE1_PITCH_EXT,
+                EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT,
+                EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT,
+            ),
+            (
+                EGL_DMA_BUF_PLANE2_FD_EXT,
+                EGL_DMA_BUF_PLANE2_OFFSET_EXT,
+                EGL_DMA_BUF_PLANE2_PITCH_EXT,
+                EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT,
+                EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT,
+            ),
+            (
+                EGL_DMA_BUF_PLANE3_FD_EXT,
+                EGL_DMA_BUF_PLANE3_OFFSET_EXT,
+                EGL_DMA_BUF_PLANE3_PITCH_EXT,
+                EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT,
+                EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT,
+            ),
+        ];
+
+        let width = i32::try_from(data.width).map_err(|_| {
+            EngineError::Egl(format!("DMA-BUF width overflows i32: {}", data.width))
+        })?;
+        let height = i32::try_from(data.height).map_err(|_| {
+            EngineError::Egl(format!("DMA-BUF height overflows i32: {}", data.height))
+        })?;
+
+        let mut attribs: Vec<egl::Int> = Vec::with_capacity(6 + data.planes.len() * 10 + 1);
+        attribs.extend_from_slice(&[
+            egl::WIDTH,
+            width,
+            egl::HEIGHT,
+            height,
+            EGL_LINUX_DRM_FOURCC_EXT,
+            data.fourcc.cast_signed(),
+        ]);
+
+        let use_modifier = self.has_modifiers && data.modifier != DRM_FORMAT_MOD_INVALID;
+        let mod_lo = (data.modifier as u32).cast_signed();
+        let mod_hi = ((data.modifier >> 32) as u32).cast_signed();
+
+        for (plane, &(fd_attr, off_attr, pitch_attr, mod_lo_attr, mod_hi_attr)) in
+            data.planes.iter().zip(PLANE_ATTRS.iter())
+        {
+            attribs.extend_from_slice(&[
+                fd_attr,
+                plane.fd.as_raw_fd(),
+                off_attr,
+                plane.offset.cast_signed(),
+                pitch_attr,
+                plane.stride.cast_signed(),
+            ]);
+            if use_modifier {
+                attribs.extend_from_slice(&[mod_lo_attr, mod_lo, mod_hi_attr, mod_hi]);
+            }
+        }
+        attribs.push(egl::NONE);
+
+        // SAFETY: `self.display` is a live EGLDisplay, `attribs` is `EGL_NONE`-terminated,
+        // and all DMA-BUF fds remain open for the duration of `eglCreateImageKHR`.
+        let img = unsafe {
+            (self.create_image)(
+                self.display,
+                std::ptr::null_mut(),
+                EGL_LINUX_DMA_BUF_EXT,
+                std::ptr::null_mut(),
+                attribs.as_ptr(),
+            )
+        };
+        if img.is_null() {
+            return Err(EngineError::Egl(format!(
+                "eglCreateImageKHR(DMA-BUF {}x{}, fourcc=0x{:08x}, mod=0x{:016x}) failed",
+                data.width, data.height, data.fourcc, data.modifier
+            )));
+        }
+
+        // SAFETY: Caller guarantees a current GLES3 context with a bound `GL_TEXTURE_2D`.
+        // Per `GL_OES_EGL_image`, destroying the `EGLImageKHR` immediately after binding
+        // keeps the `GL_TEXTURE_2D` sibling alive with its own backing reference.
+        unsafe {
+            (self.image_target_tex_2d)(glow::TEXTURE_2D, img);
+            let _ = (self.destroy_image)(self.display, img);
+        }
+        Ok(())
+    }
+}
+
+fn resolve_dmabuf_importer(
+    instance: &egl::DynamicInstance<egl::EGL1_5>,
+    display: egl::Display,
+    extensions: &str,
+) -> Option<DmaBufImporter> {
+    let has_import = extensions
+        .split_whitespace()
+        .any(|ext| ext == "EGL_EXT_image_dma_buf_import");
+    if !has_import {
+        return None;
+    }
+    let has_modifiers = extensions
+        .split_whitespace()
+        .any(|ext| ext == "EGL_EXT_image_dma_buf_import_modifiers");
+    let create_raw = instance.get_proc_address("eglCreateImageKHR")?;
+    let destroy_raw = instance.get_proc_address("eglDestroyImageKHR")?;
+    let target_raw = instance.get_proc_address("glEGLImageTargetTexture2DOES")?;
+    // SAFETY: Each function pointer matches its Khronos EGL/GLES extension signature.
+    let (create_image, destroy_image, image_target_tex_2d) = unsafe {
+        (
+            std::mem::transmute::<extern "system" fn(), CreateImageKhrFn>(create_raw),
+            std::mem::transmute::<extern "system" fn(), DestroyImageKhrFn>(destroy_raw),
+            std::mem::transmute::<extern "system" fn(), EglImageTargetTexture2dOesFn>(target_raw),
+        )
+    };
+    Some(DmaBufImporter {
+        display: display.as_ptr(),
+        create_image,
+        destroy_image,
+        image_target_tex_2d,
+        has_modifiers,
+    })
+}
 
 /// Process-wide EGL display and GLES3 context.
 pub struct Egl {
@@ -34,6 +234,7 @@ pub struct Egl {
     dummy_pbuffer: Option<egl::Surface>,
     swap_with_damage: Option<SwapWithDamageFn>,
     has_buffer_age: bool,
+    dmabuf_importer: Option<DmaBufImporter>,
 }
 
 impl fmt::Debug for Egl {
@@ -118,9 +319,11 @@ impl Egl {
                 // SAFETY: `eglSwapBuffersWithDamageKHR` has the `SwapWithDamageFn` C signature.
                 unsafe { std::mem::transmute::<extern "system" fn(), SwapWithDamageFn>(f) }
             });
+        let dmabuf_importer = resolve_dmabuf_importer(&instance, display, &extensions);
         tracing::debug!(
             swap_with_damage = swap_with_damage.is_some(),
             has_buffer_age,
+            dmabuf_import = dmabuf_importer.is_some(),
             "queried EGL extensions"
         );
 
@@ -132,6 +335,7 @@ impl Egl {
             dummy_pbuffer: None,
             swap_with_damage,
             has_buffer_age,
+            dmabuf_importer,
         })
     }
 
@@ -208,6 +412,11 @@ impl Egl {
             Some(pb)
         };
 
+        let extensions = instance
+            .query_string(Some(display), egl::EXTENSIONS)
+            .map_or_else(|_| String::new(), |s| s.to_string_lossy().into_owned());
+        let dmabuf_importer = resolve_dmabuf_importer(&instance, display, &extensions);
+
         Ok(Self {
             instance,
             display,
@@ -216,7 +425,14 @@ impl Egl {
             dummy_pbuffer,
             swap_with_damage: None,
             has_buffer_age: false,
+            dmabuf_importer,
         })
+    }
+
+    /// Return the resolved `EGL_EXT_image_dma_buf_import` binder if supported by
+    /// this EGL display and GLES3 driver.
+    pub(crate) fn dmabuf_importer(&self) -> Option<DmaBufImporter> {
+        self.dmabuf_importer
     }
 
     /// Create a `glow::Context` resolving GLES3 entry points via

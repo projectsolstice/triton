@@ -977,7 +977,8 @@ impl HeadlessRenderer {
     pub fn new() -> Result<Self, EngineError> {
         let egl = Egl::headless()?;
         egl.make_current(None)?;
-        let gpu = Gpu::new(egl.glow())?;
+        let mut gpu = Gpu::new(egl.glow())?;
+        gpu.set_dmabuf_importer(egl.dmabuf_importer());
         Ok(Self { gpu, egl })
     }
 

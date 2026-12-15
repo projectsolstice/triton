@@ -22,7 +22,8 @@ pub use element::{
 };
 pub use frame::{BuiltFrame, HitEntry, NodeFlags, NodeInfo, NodeKind, ScrollUpdate};
 pub use input::{
-    Chord, DragEvent, DragPhase, InputEvent, Key, Modifiers, PointerButton, ScrollDelta,
+    Chord, DragEvent, DragPhase, InputEvent, Key, Modifiers, PointerButton, RawInputEvent,
+    ScrollDelta,
 };
 pub use interaction::{InteractionState, ScrollAlign};
 pub use layout::{LayoutTree, layout_and_paint, measure_tree, measure_tree_keyed};

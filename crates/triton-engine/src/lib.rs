@@ -66,13 +66,16 @@ pub use headless::{
     CompositeLayer, HeadlessRenderer, HeadlessSession, Script, ScriptEvent, ScriptEventKind,
     ScriptOutcome, ScriptTarget, composite_surfaces, encode_png, place_surface, write_png,
 };
-pub use image::{ImageData, ImageFit, ImageId, ImageStore, ImageStyle};
+pub use image::{
+    DRM_FORMAT_MOD_INVALID, DmaBufData, DmaBufPlane, ImageData, ImageFit, ImageId, ImageStore,
+    ImageStyle,
+};
 pub use platform::memory::{trim_allocator, tune_allocator};
 pub use platform::{
     AppCommand, DesktopApp, DesktopShell, DesktopWindow, EventReceiver, EventSender, FileDropEvent,
-    OutputInfo, Placement, SessionLockEvent, ShellApp, SurfaceAnchor, SurfaceKeyboard, SurfaceKind,
-    SurfaceLayer, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec, ViewContext,
-    WidgetContext, WindowSpec, event_channel, parse_uri_list, run, run_desktop,
+    InputGrab, OutputInfo, Placement, SessionLockEvent, ShellApp, SurfaceAnchor, SurfaceKeyboard,
+    SurfaceKind, SurfaceLayer, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec,
+    ViewContext, WidgetContext, WindowSpec, event_channel, parse_uri_list, run, run_desktop,
     run_desktop_with_events, run_with_events,
 };
 #[cfg(feature = "portal")]
@@ -83,7 +86,7 @@ pub use triton_design::motion::{Easing, Motion, Spring};
 pub use ui::{
     BlurRect, BuiltFrame, Chord, DragEvent, DragPhase, Element, InputEvent, InteractionState, Key,
     LayoutTree, Modifiers, NodeFlags, NodeInfo, NodeKey, NodeKind, PathContent, PointerButton,
-    ScrollAlign, ScrollDelta, ScrollUpdate, ScrollbarStyle, TextAlign, TextOverflow, box_, col,
-    icon, image, measure_tree, measure_tree_keyed, path, polyline, row, text,
+    RawInputEvent, ScrollAlign, ScrollDelta, ScrollUpdate, ScrollbarStyle, TextAlign, TextOverflow,
+    box_, col, icon, image, measure_tree, measure_tree_keyed, path, polyline, row, text,
 };
 pub use vector::{ColorStop, Gradient, LineJoin, Paint, Path, Stroke};
