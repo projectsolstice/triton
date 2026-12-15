@@ -160,6 +160,14 @@ pub enum DrawBatch {
         edge_fade: Option<EdgeFade>,
         instances: Vec<ImageInstance>,
     },
+    /// In-window backdrop blur: blits and blurs the already-rendered pixels
+    /// behind `rect` and composites them back clipped to `radii`/`smoothing`.
+    BackdropBlur {
+        scissor: Option<ScissorRect>,
+        rect: [f32; 4],
+        radii: [f32; 4],
+        smoothing: f32,
+    },
 }
 
 /// A position in a [`DrawList`] returned by [`DrawList::mark`].
@@ -176,6 +184,7 @@ impl DrawBatch {
             DrawBatch::Quads { instances, .. } => instances.len(),
             DrawBatch::Glyphs { instances, .. } => instances.len(),
             DrawBatch::Images { instances, .. } => instances.len(),
+            DrawBatch::BackdropBlur { .. } => 1,
         }
     }
 
@@ -188,7 +197,8 @@ impl DrawBatch {
         match self {
             DrawBatch::Quads { scissor, .. }
             | DrawBatch::Glyphs { scissor, .. }
-            | DrawBatch::Images { scissor, .. } => *scissor,
+            | DrawBatch::Images { scissor, .. }
+            | DrawBatch::BackdropBlur { scissor, .. } => *scissor,
         }
     }
 
@@ -239,6 +249,7 @@ impl InstancePool {
             DrawBatch::Quads { instances, .. } => Self::give(&mut self.quads, instances),
             DrawBatch::Glyphs { instances, .. } => Self::give(&mut self.glyphs, instances),
             DrawBatch::Images { instances, .. } => Self::give(&mut self.images, instances),
+            DrawBatch::BackdropBlur { .. } => {}
         }
     }
 }
@@ -430,12 +441,40 @@ impl DrawList {
         });
     }
 
+    /// Record an in-window frosted-glass backdrop blur behind a rounded rect.
+    pub fn push_backdrop_blur(
+        &mut self,
+        scissor: Option<ScissorRect>,
+        rect: [f32; 4],
+        radii: [f32; 4],
+        smoothing: f32,
+    ) {
+        if rect[2] <= 0.0 || rect[3] <= 0.0 {
+            return;
+        }
+        self.batches.push(DrawBatch::BackdropBlur {
+            scissor,
+            rect,
+            radii,
+            smoothing,
+        });
+    }
+
+    /// Whether this draw list contains any in-window backdrop blur pass.
+    pub fn has_backdrop_blur(&self) -> bool {
+        self.batches
+            .iter()
+            .any(|b| matches!(b, DrawBatch::BackdropBlur { .. }))
+    }
+
     pub fn quad_count(&self) -> usize {
         self.batches
             .iter()
             .map(|b| match b {
                 DrawBatch::Quads { instances, .. } => instances.len(),
-                DrawBatch::Glyphs { .. } | DrawBatch::Images { .. } => 0,
+                DrawBatch::Glyphs { .. }
+                | DrawBatch::Images { .. }
+                | DrawBatch::BackdropBlur { .. } => 0,
             })
             .sum()
     }
@@ -445,7 +484,9 @@ impl DrawList {
             .iter()
             .map(|b| match b {
                 DrawBatch::Glyphs { instances, .. } => instances.len(),
-                DrawBatch::Quads { .. } | DrawBatch::Images { .. } => 0,
+                DrawBatch::Quads { .. }
+                | DrawBatch::Images { .. }
+                | DrawBatch::BackdropBlur { .. } => 0,
             })
             .sum()
     }
@@ -455,7 +496,9 @@ impl DrawList {
             .iter()
             .map(|b| match b {
                 DrawBatch::Images { instances, .. } => instances.len(),
-                DrawBatch::Quads { .. } | DrawBatch::Glyphs { .. } => 0,
+                DrawBatch::Quads { .. }
+                | DrawBatch::Glyphs { .. }
+                | DrawBatch::BackdropBlur { .. } => 0,
             })
             .sum()
     }
@@ -501,6 +544,11 @@ impl DrawList {
                     for i in instances.iter_mut().skip(from) {
                         orbit(&mut i.dst);
                         i.xf[0] += radians;
+                    }
+                }
+                DrawBatch::BackdropBlur { rect, .. } => {
+                    if from == 0 {
+                        orbit(rect);
                     }
                 }
             }
@@ -679,6 +727,28 @@ fn batch_bit_eq(a: &DrawBatch, b: &DrawBatch) -> bool {
                 && edge_fade_eq(*ea, *eb)
                 && slice_eq(ia, ib, image_eq)
         }
+        (
+            DrawBatch::BackdropBlur {
+                scissor: sa,
+                rect: ra,
+                radii: rada,
+                smoothing: sma,
+            },
+            DrawBatch::BackdropBlur {
+                scissor: sb,
+                rect: rb,
+                radii: radb,
+                smoothing: smb,
+            },
+        ) => {
+            sa == sb
+                && ra.iter().zip(rb).all(|(x, y)| x.to_bits() == y.to_bits())
+                && rada
+                    .iter()
+                    .zip(radb)
+                    .all(|(x, y)| x.to_bits() == y.to_bits())
+                && sma.to_bits() == smb.to_bits()
+        }
         _ => false,
     }
 }
@@ -794,6 +864,9 @@ fn batch_bounds(batch: Option<&DrawBatch>) -> Option<DamageRect> {
             for i in instances {
                 add(i.dst, i.xf[0], *scissor);
             }
+        }
+        DrawBatch::BackdropBlur { scissor, rect, .. } => {
+            add(*rect, 0.0, *scissor);
         }
     }
     acc

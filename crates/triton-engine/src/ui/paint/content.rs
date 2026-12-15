@@ -340,11 +340,18 @@ fn paint_image<M>(
         return;
     }
     let clamped_radii = elem.visual.radii.clamped(local_rect.w, local_rect.h);
+    // Snap the container to physical buffer pixels (matching `buffer_size` edge
+    // rounding) so 1:1 raster/DMA-BUF surfaces never suffer subpixel offsets or
+    // 1 px fractional-scale stretches under `GL_LINEAR`.
+    let px0 = (placed.x * scale).round();
+    let py0 = (placed.y * scale).round();
+    let px1 = ((placed.x + placed.w) * scale).round();
+    let py1 = ((placed.y + placed.h) * scale).round();
+    let full_phys = [px0, py0, (px1 - px0).max(1.0), (py1 - py0).max(1.0)];
     let (src_w, src_h) = pc
         .images
         .dimensions(*id)
-        .map_or((placed.w, placed.h), |(w, h)| (w as f32, h as f32));
-    let full_rect = [placed.x, placed.y, placed.w, placed.h];
+        .map_or((full_phys[2], full_phys[3]), |(w, h)| (w as f32, h as f32));
     let apply_uv_transforms = |uv: [f32; 4], img_id: crate::image::ImageId| {
         let cropped = if let Some([cu, cv, cw, ch]) = pc.images.crop_uv(img_id) {
             [cu + uv[0] * cw, cv + uv[1] * ch, uv[2] * cw, uv[3] * ch]
@@ -357,14 +364,30 @@ fn paint_image<M>(
             cropped
         }
     };
-    let (dst_rect, raw_uv0) = match style.fit {
-        ImageFit::Contain => (
-            compute_contain_dst(src_w, src_h, full_rect),
-            [0.0, 0.0, 1.0, 1.0],
-        ),
+    let (dst_phys, raw_uv0) = match style.fit {
+        ImageFit::Contain => {
+            // Only snap to native 1:1 size when the source fits inside the
+            // physical container within 1 px (never shift an oversized image
+            // outside its assigned bounds).
+            let dx = full_phys[2] - src_w;
+            let dy = full_phys[3] - src_h;
+            let exact = if (0.0..=1.0).contains(&dx) && (0.0..=1.0).contains(&dy) {
+                let x = full_phys[0] + (dx * 0.5).floor();
+                let y = full_phys[1] + (dy * 0.5).floor();
+                [x, y, src_w, src_h]
+            } else {
+                let c = compute_contain_dst(src_w, src_h, full_phys);
+                let cx0 = c[0].round();
+                let cy0 = c[1].round();
+                let cx1 = (c[0] + c[2]).round();
+                let cy1 = (c[1] + c[3]).round();
+                [cx0, cy0, (cx1 - cx0).max(1.0), (cy1 - cy0).max(1.0)]
+            };
+            (exact, [0.0, 0.0, 1.0, 1.0])
+        }
         ImageFit::Cover | ImageFit::Fill => (
-            full_rect,
-            compute_uv_rect(src_w, src_h, placed.w, placed.h, style.fit),
+            full_phys,
+            compute_uv_rect(src_w, src_h, full_phys[2], full_phys[3], style.fit),
         ),
     };
     let uv0 = apply_uv_transforms(raw_uv0, *id);
@@ -375,7 +398,7 @@ fn paint_image<M>(
             .images
             .dimensions(to_id)
             .map_or([0.0, 0.0, 1.0, 1.0], |(w, h)| {
-                compute_uv_rect(w as f32, h as f32, placed.w, placed.h, style.fit)
+                compute_uv_rect(w as f32, h as f32, full_phys[2], full_phys[3], style.fit)
             });
         apply_uv_transforms(raw, to_id)
     });
@@ -395,12 +418,7 @@ fn paint_image<M>(
         scissor,
         edge_fade,
         ImageInstance {
-            dst: [
-                dst_rect[0] * scale,
-                dst_rect[1] * scale,
-                dst_rect[2] * scale,
-                dst_rect[3] * scale,
-            ],
+            dst: dst_phys,
             radii,
             uv0,
             uv1,

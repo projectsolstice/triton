@@ -20,7 +20,7 @@ pub(super) fn record_regions<M>(
     (blur_ancestor, input_ancestor): (Option<Rect>, Option<Rect>),
     pointer: bool,
     frame: &mut BuiltFrame<M>,
-) -> (Option<Rect>, Option<Rect>) {
+) -> (Option<Rect>, Option<Rect>, bool) {
     let Placement {
         local: local_rect,
         screen: screen_rect,
@@ -34,12 +34,11 @@ pub(super) fn record_regions<M>(
         .clamped(local_rect.w, local_rect.h)
         .map(|r| r * tf.scale);
     let clipped_screen_rect = clip_rect.map_or(screen_rect, |c| screen_rect.intersect(c));
+    let blur_visible =
+        elem.visual.blur && tf.opacity >= BLUR_OPACITY_THRESHOLD && !clipped_screen_rect.is_empty();
     let covered_by_blur_ancestor =
         blur_ancestor.is_some_and(|a| rect_contains(a, clipped_screen_rect));
-    let emitted_blur = elem.visual.blur
-        && !covered_by_blur_ancestor
-        && tf.opacity >= BLUR_OPACITY_THRESHOLD
-        && !clipped_screen_rect.is_empty();
+    let emitted_blur = blur_visible && !covered_by_blur_ancestor;
     if emitted_blur {
         frame.blur_rects.push(BlurRect {
             rect: clipped_screen_rect,
@@ -68,7 +67,7 @@ pub(super) fn record_regions<M>(
     } else {
         input_ancestor
     };
-    (child_blur_ancestor, child_input_ancestor)
+    (child_blur_ancestor, child_input_ancestor, blur_visible)
 }
 
 /// Record the element's semantic node (headless sessions and tests).

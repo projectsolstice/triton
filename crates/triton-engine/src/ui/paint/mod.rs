@@ -228,7 +228,28 @@ pub(super) fn paint_node<M>(
 
     let pivot = at.pivot();
 
+    let (child_blur_ancestor, child_input_ancestor, emitted_blur) =
+        hits::record_regions(&at, &elem, (blur_ancestor, input_ancestor), pointer, frame);
+
     let own_mark = draw_list.mark();
+    if emitted_blur && !tf.is_rotated() {
+        let radii = elem
+            .visual
+            .radii
+            .clamped(local_rect.w, local_rect.h)
+            .map(|r| r * at.eff_scale);
+        draw_list.push_backdrop_blur(
+            at.scissor,
+            [
+                at.placed.x * scale,
+                at.placed.y * scale,
+                at.placed.w * scale,
+                at.placed.h * scale,
+            ],
+            radii,
+            elem.visual.smoothing,
+        );
+    }
     content::paint_own(pc, &at, &elem, draw_list);
     if let Some(caret) = content::paint_caret(pc, &at, &elem, draw_list) {
         frame.caret = Some(caret);
@@ -236,8 +257,6 @@ pub(super) fn paint_node<M>(
     if tf.is_rotated() {
         draw_list.rotate_since(own_mark, pivot.0, pivot.1, tf.rotate);
     }
-    let (child_blur_ancestor, child_input_ancestor) =
-        hits::record_regions(&at, &elem, (blur_ancestor, input_ancestor), pointer, frame);
 
     let child_clip = if elem.visual.clip {
         Some(match clip_rect {
