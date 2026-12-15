@@ -174,4 +174,19 @@ mod tests {
         let ino_after = std::fs::metadata(&path).expect("meta after").ino();
         assert_eq!(ino_before, ino_after);
     }
+
+    #[test]
+    fn round_trips_through_triton_kit_theme_parser() {
+        for variant in [Variant::Dark, Variant::Light] {
+            let scheme = Scheme::reference(variant);
+            let json = render(&scheme, variant);
+            let parsed = triton_kit::Theme::from_palette_json(&json)
+                .expect("triton-kit should parse Triton palette.json");
+            assert_eq!(parsed.variant, variant);
+            assert_eq!(parsed.scheme.primary, scheme.primary);
+            assert_eq!(parsed.scheme.surface, scheme.surface);
+            assert_eq!(parsed.scheme.signal_warn, scheme.signal_warn);
+            assert_eq!(parsed.scheme.signal_info, scheme.signal_info);
+        }
+    }
 }

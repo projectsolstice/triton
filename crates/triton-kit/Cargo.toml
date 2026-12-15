@@ -11,5 +11,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
 triton-design.workspace = true
 triton-engine.workspace = true
