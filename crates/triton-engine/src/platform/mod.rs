@@ -70,6 +70,9 @@ use smithay_client_toolkit::reexports::client::protocol::{
 };
 use smithay_client_toolkit::reexports::client::{Connection, Proxy as _, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
+use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
 };
@@ -339,6 +342,10 @@ struct Runtime<A: ShellApp> {
     inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     pointer_constraints: Option<ZwpPointerConstraintsV1>,
     relative_pointer_manager: Option<ZwpRelativePointerManagerV1>,
+    cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
+    /// Last `wl_pointer::enter` `(surface_id, serial)` for hiding/restoring the host cursor.
+    pointer_enter_serial: Option<(A::SurfaceId, u32)>,
     /// Active raw input grab (VM viewport / game capture).
     input_grab: Option<ActiveInputGrab<A::SurfaceId>>,
     /// Typing through an input method (`text-input-v3`), where the
@@ -494,6 +501,9 @@ impl<A: ShellApp> Runtime<A> {
         let relative_pointer_manager = globals
             .bind::<ZwpRelativePointerManagerV1, _, _>(qh, 1..=1, GlobalData)
             .ok();
+        let cursor_shape_manager = globals
+            .bind::<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1, _, _>(qh, 1..=1, GlobalData)
+            .ok();
         let text_input_manager = globals
             .bind::<smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3, _, _>(
                 qh,
@@ -549,6 +559,9 @@ impl<A: ShellApp> Runtime<A> {
             inhibit_manager,
             pointer_constraints,
             relative_pointer_manager,
+            cursor_shape_manager,
+            cursor_shape_device: None,
+            pointer_enter_serial: None,
             input_grab: None,
             text_input_manager,
             text_input: None,
@@ -590,11 +603,36 @@ impl<A: ShellApp> Runtime<A> {
         })
     }
 
+    pub(super) fn sync_cursor_visibility(&self) {
+        let Some((surface_id, serial)) = self.pointer_enter_serial else {
+            return;
+        };
+        let Some(pointer) = &self.pointer else {
+            return;
+        };
+        // Only hide the cursor when `wp_cursor_shape_v1` is available to
+        // restore it cleanly on release; otherwise we could leave the cursor
+        // permanently invisible on compositors without cursor-shape support.
+        let Some(dev) = &self.cursor_shape_device else {
+            return;
+        };
+        if self
+            .input_grab
+            .as_ref()
+            .is_some_and(|g| g.surface == surface_id)
+        {
+            pointer.set_cursor(serial, None, 0, 0);
+        } else {
+            dev.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+        }
+    }
+
     fn set_input_grab(&mut self, spec: Option<(A::SurfaceId, InputGrab)>, qh: &QueueHandle<Self>) {
         if let Some(prev) = self.input_grab.take() {
             prev.destroy();
         }
         let Some((id, grab)) = spec else {
+            self.sync_cursor_visibility();
             return;
         };
         let Some(host) = self.hosts.get(&id) else {
@@ -654,6 +692,7 @@ impl<A: ShellApp> Runtime<A> {
             locked_pointer,
             relative_pointer,
         });
+        self.sync_cursor_visibility();
     }
 
     fn record_shortcut(&mut self, id: Option<A::SurfaceId>, qh: &QueueHandle<Self>) {
@@ -728,6 +767,17 @@ impl<A: ShellApp> Runtime<A> {
                 AppCommand::RequestActivation(request) => self.request_activation(request, qh),
                 AppCommand::CopyClipboard(text) => self.copy_to_clipboard(text, qh),
                 AppCommand::SetInputGrab(spec) => self.set_input_grab(spec, qh),
+                AppCommand::SetFullscreen(id, fullscreen) => {
+                    if let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        if fullscreen {
+                            window.set_fullscreen(None);
+                        } else {
+                            window.unset_fullscreen();
+                        }
+                    }
+                }
                 AppCommand::SetReduceMotion(enabled) => {
                     if self.reduce_motion != enabled {
                         self.reduce_motion = enabled;

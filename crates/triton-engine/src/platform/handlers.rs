@@ -270,6 +270,9 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
                     self.seat = Some(seat.clone());
                 }
                 if let Ok(ptr) = self.seat_state.get_pointer(qh, &seat) {
+                    if let Some(mgr) = &self.cursor_shape_manager {
+                        self.cursor_shape_device = Some(mgr.get_pointer(&ptr, qh, GlobalData));
+                    }
                     self.pointer = Some(ptr);
                 }
             }
@@ -336,6 +339,10 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
                         self.flush_app_commands(cmds, qh, "pointer lock lost (pointer removed)");
                     }
                 }
+                if let Some(dev) = self.cursor_shape_device.take() {
+                    dev.destroy();
+                }
+                self.pointer_enter_serial = None;
                 if let Some(pointer) = self.pointer.take()
                     && pointer.version() >= 3
                 {
@@ -576,7 +583,9 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
             };
             let (x, y) = (event.position.0 as f32, event.position.1 as f32);
             let dirty = match event.kind {
-                PointerEventKind::Enter { .. } => {
+                PointerEventKind::Enter { serial } => {
+                    self.pointer_enter_serial = Some((id, serial));
+                    self.sync_cursor_visibility();
                     let cmds = self.app.on_pointer_enter(id, (x, y), Instant::now());
                     self.flush_app_commands(cmds, qh, "pointer enter");
                     self.dispatch_ui_event_deferred(id, &InputEvent::PointerMove { x, y }, qh)
@@ -593,6 +602,9 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
                     self.dispatch_ui_event_deferred(id, &InputEvent::PointerMove { x, y }, qh)
                 }
                 PointerEventKind::Leave { .. } => {
+                    if self.pointer_enter_serial.is_some_and(|(s, _)| s == id) {
+                        self.pointer_enter_serial = None;
+                    }
                     let ui_dirty =
                         self.dispatch_ui_event_deferred(id, &InputEvent::PointerLeave, qh);
                     let cmds = self.app.on_pointer_leave(id, Instant::now());

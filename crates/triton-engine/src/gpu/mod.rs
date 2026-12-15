@@ -42,6 +42,17 @@ struct ImageTexture {
     is_dmabuf: bool,
 }
 
+/// Scratch FBO + RGBA8 texture pair used for in-window frosted-glass backdrop blur.
+#[derive(Debug)]
+struct BlurScratch {
+    fbo_a: glow::Framebuffer,
+    tex_a: glow::Texture,
+    fbo_b: glow::Framebuffer,
+    tex_b: glow::Texture,
+    width: u32,
+    height: u32,
+}
+
 /// GLES3 shader programs and streaming instance buffers.
 ///
 /// Every method calls into GL, so its context must be current on the calling
@@ -53,6 +64,10 @@ pub struct Gpu {
     quad_prog: glow::Program,
     glyph_prog: glow::Program,
     image_prog: glow::Program,
+    blur_prog: glow::Program,
+    blur_step_loc: Option<glow::UniformLocation>,
+    blur_vao: glow::VertexArray,
+    blur_scratch: Option<BlurScratch>,
     /// One vertex array per pass, each wired once in [`Gpu::new`] to the
     /// shared unit quad and its pass's instance buffer.
     quad_vao: glow::VertexArray,
@@ -95,6 +110,17 @@ impl Gpu {
             let glyph_prog = compile_program(&gl, &vs, &fs)?;
             let (vs, fs) = shaders::image();
             let image_prog = compile_program(&gl, &vs, &fs)?;
+            let (vs, fs) = shaders::backdrop_blur();
+            let blur_prog = compile_program(&gl, &vs, &fs)?;
+            gl.use_program(Some(blur_prog));
+            if let Some(loc) = gl.get_uniform_location(blur_prog, "u_tex") {
+                gl.uniform_1_i32(Some(&loc), 0);
+            }
+            let blur_step_loc = gl.get_uniform_location(blur_prog, "u_step");
+            let blur_vao = gl
+                .create_vertex_array()
+                .map_err(|e| EngineError::Gpu(format!("create blur_vao: {e}")))?;
+            gl.use_program(None);
             let mut vaos = [None; 3];
             for vao in &mut vaos {
                 *vao = Some(
@@ -225,6 +251,10 @@ impl Gpu {
                 quad_prog,
                 glyph_prog,
                 image_prog,
+                blur_prog,
+                blur_step_loc,
+                blur_vao,
+                blur_scratch: None,
                 quad_vao,
                 glyph_vao,
                 image_vao,
@@ -474,8 +504,11 @@ impl Gpu {
             // Nothing to repaint: the backbuffer already holds this frame.
             return;
         }
-        // Damage covering the whole surface degrades to a full repaint.
-        let clip_damage = dmg
+        // Damage covering the whole surface (or any frame with an in-window
+        // backdrop blur that samples behind overlays) degrades to a full repaint.
+        let clip_damage = (!draw_list.has_backdrop_blur())
+            .then_some(dmg)
+            .flatten()
             .filter(|d| !(d.x <= 0 && d.y <= 0 && d.x + d.w >= wi && d.y + d.h >= hi))
             .map(|d| ScissorRect {
                 x: d.x,
@@ -507,7 +540,7 @@ impl Gpu {
             atlas.upload(gl);
         }
 
-        self.render_batches(w, h, clip_damage, draw_list, atlas);
+        self.render_batches(None, w, h, clip_damage, draw_list, atlas);
 
         // SAFETY: Valid GLES3 context is current for this surface.
         unsafe { self.gl.disable(glow::SCISSOR_TEST) };
@@ -576,7 +609,7 @@ impl Gpu {
             atlas.upload(gl);
         }
 
-        self.render_batches(width, height, None, draw_list, &mut atlas);
+        self.render_batches(Some(fbo), width, height, None, draw_list, &mut atlas);
 
         let row_bytes = (width as usize).saturating_mul(4);
         let byte_len = row_bytes.saturating_mul(height as usize);
@@ -638,6 +671,7 @@ impl Gpu {
     /// upload or draw.
     fn render_batches(
         &mut self,
+        target_fbo: Option<glow::Framebuffer>,
         w: u32,
         h: u32,
         clip_damage: Option<ScissorRect>,
@@ -720,6 +754,16 @@ impl Gpu {
                                 &mut state, w, h, *edge_fade, tex0, tex1, instances,
                             );
                         }
+                    }
+                    DrawBatch::BackdropBlur {
+                        rect,
+                        radii,
+                        smoothing,
+                        ..
+                    } => {
+                        self.draw_backdrop_blur_inner(
+                            &mut state, target_fbo, w, h, scissor, *rect, *radii, *smoothing,
+                        );
                     }
                 }
             }
@@ -947,6 +991,192 @@ impl Gpu {
             );
         }
     }
+
+    unsafe fn ensure_blur_scratch(
+        &mut self,
+        w: u32,
+        h: u32,
+    ) -> Option<(
+        glow::Framebuffer,
+        glow::Texture,
+        glow::Framebuffer,
+        glow::Texture,
+    )> {
+        if let Some(s) = &self.blur_scratch
+            && s.width == w
+            && s.height == h
+        {
+            return Some((s.fbo_a, s.tex_a, s.fbo_b, s.tex_b));
+        }
+        // SAFETY: Caller holds a current GLES3 context.
+        unsafe {
+            if let Some(old) = self.blur_scratch.take() {
+                self.gl.delete_framebuffer(old.fbo_a);
+                self.gl.delete_texture(old.tex_a);
+                self.gl.delete_framebuffer(old.fbo_b);
+                self.gl.delete_texture(old.tex_b);
+            }
+            let tex_a = create_rgba8_texture(&self.gl, w, h).ok()?;
+            let fbo_a = match self.gl.create_framebuffer() {
+                Ok(fbo) => fbo,
+                Err(_) => {
+                    self.gl.delete_texture(tex_a);
+                    return None;
+                }
+            };
+            if attach_and_check_fbo(&self.gl, fbo_a, tex_a).is_err() {
+                self.gl.delete_framebuffer(fbo_a);
+                self.gl.delete_texture(tex_a);
+                return None;
+            }
+            let tex_b = match create_rgba8_texture(&self.gl, w, h) {
+                Ok(t) => t,
+                Err(_) => {
+                    self.gl.delete_framebuffer(fbo_a);
+                    self.gl.delete_texture(tex_a);
+                    return None;
+                }
+            };
+            let fbo_b = match self.gl.create_framebuffer() {
+                Ok(fbo) => fbo,
+                Err(_) => {
+                    self.gl.delete_framebuffer(fbo_a);
+                    self.gl.delete_texture(tex_a);
+                    self.gl.delete_texture(tex_b);
+                    return None;
+                }
+            };
+            if attach_and_check_fbo(&self.gl, fbo_b, tex_b).is_err() {
+                self.gl.delete_framebuffer(fbo_a);
+                self.gl.delete_texture(tex_a);
+                self.gl.delete_framebuffer(fbo_b);
+                self.gl.delete_texture(tex_b);
+                return None;
+            }
+            self.blur_scratch = Some(BlurScratch {
+                fbo_a,
+                tex_a,
+                fbo_b,
+                tex_b,
+                width: w,
+                height: h,
+            });
+            Some((fbo_a, tex_a, fbo_b, tex_b))
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one backdrop blur pass")]
+    unsafe fn draw_backdrop_blur_inner(
+        &mut self,
+        state: &mut BatchState,
+        target_fbo: Option<glow::Framebuffer>,
+        w: u32,
+        h: u32,
+        scissor: Option<ScissorRect>,
+        rect: [f32; 4],
+        radii: [f32; 4],
+        smoothing: f32,
+    ) {
+        let wi = i32::try_from(w.max(1)).unwrap_or(1);
+        let hi = i32::try_from(h.max(1)).unwrap_or(1);
+        let x0 = (rect[0].floor() as i32).clamp(0, wi);
+        let y0 = (rect[1].floor() as i32).clamp(0, hi);
+        let x1 = ((rect[0] + rect[2]).ceil() as i32).clamp(0, wi);
+        let y1 = ((rect[1] + rect[3]).ceil() as i32).clamp(0, hi);
+        let rw = x1 - x0;
+        let rh = y1 - y0;
+        if rw <= 0 || rh <= 0 {
+            return;
+        }
+        // Quarter-res scratch FBOs keep the 2-iteration separable 9-tap Gaussian
+        // blur buttery smooth (~24-36px effective radius) at negligible GPU cost.
+        let bw = u32::try_from((rw / 4).max(16)).unwrap_or(16);
+        let bh = u32::try_from((rh / 4).max(16)).unwrap_or(16);
+        let bwi = i32::try_from(bw).unwrap_or(16);
+        let bhi = i32::try_from(bh).unwrap_or(16);
+
+        // SAFETY: Caller holds a current GLES3 context.
+        unsafe {
+            let Some((fbo_a, tex_a, fbo_b, tex_b)) = self.ensure_blur_scratch(bw, bh) else {
+                // `ensure_blur_scratch` may have unbound the active FBO and
+                // texture unit 0 while probing/creating scratch attachments.
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, target_fbo);
+                state.units01 = None;
+                return;
+            };
+            let gl = &self.gl;
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::BLEND);
+
+            // 1. Downsample the already-rendered pixels behind `rect` into `fbo_a`.
+            let gl_y0 = hi - y1;
+            let gl_y1 = hi - y0;
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, target_fbo);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo_a));
+            gl.blit_framebuffer(
+                x0,
+                gl_y0,
+                x1,
+                gl_y1,
+                0,
+                0,
+                bwi,
+                bhi,
+                glow::COLOR_BUFFER_BIT,
+                glow::LINEAR,
+            );
+
+            // 2. Two iterations of separable 9-tap Gaussian blur (`a -> b -> a`).
+            gl.viewport(0, 0, bwi, bhi);
+            gl.use_program(Some(self.blur_prog));
+            gl.bind_vertex_array(Some(self.blur_vao));
+            gl.active_texture(glow::TEXTURE0);
+            let step_x = 1.0 / bw as f32;
+            let step_y = 1.0 / bh as f32;
+
+            for scale in [1.0_f32, 1.5_f32] {
+                // Horizontal: tex_a -> fbo_b
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo_b));
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex_a));
+                if let Some(loc) = &self.blur_step_loc {
+                    gl.uniform_2_f32(Some(loc), step_x * scale, 0.0);
+                }
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+                // Vertical: tex_b -> fbo_a
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo_a));
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex_b));
+                if let Some(loc) = &self.blur_step_loc {
+                    gl.uniform_2_f32(Some(loc), 0.0, step_y * scale);
+                }
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
+
+            // 3. Restore target FBO + state and composite the blurred backdrop
+            //    clipped to the element's exact rounded-rect SDF.
+            gl.bind_framebuffer(glow::FRAMEBUFFER, target_fbo);
+            gl.viewport(0, 0, wi, hi);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+
+            state.program = None;
+            state.scissor = None;
+            state.units01 = None;
+            self.apply_scissor_cached(state, hi, scissor);
+
+            let inst = ImageInstance {
+                dst: [x0 as f32, y0 as f32, rw as f32, rh as f32],
+                radii,
+                uv0: [0.0, 1.0, 1.0, -1.0],
+                uv1: [0.0; 4],
+                border: [0.0; 4],
+                misc: [IMAGE_CLIP_ROUNDED, smoothing, 0.0, 1.0],
+                fx: [0.0, 0.0, 0.0, 1.0],
+                xf: [0.0; 4],
+            };
+            self.draw_images_inner(state, w, h, None, tex_a, None, &[inst]);
+        }
+    }
 }
 
 /// Texture unit the corner-smoothing LUT is sampled on.
@@ -1037,12 +1267,20 @@ impl Drop for Gpu {
             self.gl.delete_buffer(self.quad_bo);
             self.gl.delete_buffer(self.glyph_bo);
             self.gl.delete_buffer(self.image_bo);
+            if let Some(scratch) = self.blur_scratch.take() {
+                self.gl.delete_framebuffer(scratch.fbo_a);
+                self.gl.delete_texture(scratch.tex_a);
+                self.gl.delete_framebuffer(scratch.fbo_b);
+                self.gl.delete_texture(scratch.tex_b);
+            }
             self.gl.delete_vertex_array(self.quad_vao);
             self.gl.delete_vertex_array(self.glyph_vao);
             self.gl.delete_vertex_array(self.image_vao);
+            self.gl.delete_vertex_array(self.blur_vao);
             self.gl.delete_program(self.quad_prog);
             self.gl.delete_program(self.glyph_prog);
             self.gl.delete_program(self.image_prog);
+            self.gl.delete_program(self.blur_prog);
         }
     }
 }

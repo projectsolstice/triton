@@ -376,6 +376,9 @@ pub enum AppCommand<Id, Timer> {
     /// events route exclusively to [`ShellApp::on_raw_input`] instead of UI widgets.
     /// Pass `None` to release the grab.
     SetInputGrab(Option<(Id, InputGrab)>),
+    /// Toggle fullscreen on a desktop window (`xdg_toplevel::set_fullscreen` / `unset_fullscreen`).
+    /// No-op on layer-shell or lock surfaces.
+    SetFullscreen(Id, bool),
     /// Exit the event loop cleanly.
     Quit,
 }

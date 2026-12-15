@@ -544,3 +544,30 @@ pub(super) fn image() -> (String, String) {
         assemble(&[FS_EDGE_FADE, FS_SDF, IMAGE_FS_MAIN]),
     )
 }
+
+const BLUR_VS_MAIN: &str = r"
+out vec2 v_uv;
+void main() {
+    vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+    v_uv = pos * 0.5 + 0.5;
+    gl_Position = vec4(pos, 0.0, 1.0);
+}
+";
+
+const BLUR_FS_MAIN: &str = r"
+uniform sampler2D u_tex;
+uniform vec2 u_step;
+in vec2 v_uv;
+out vec4 frag_color;
+void main() {
+    vec4 acc = texture(u_tex, v_uv) * 0.2270270270;
+    acc += (texture(u_tex, v_uv + u_step * 1.3846153846) + texture(u_tex, v_uv - u_step * 1.3846153846)) * 0.3162162162;
+    acc += (texture(u_tex, v_uv + u_step * 3.2307692308) + texture(u_tex, v_uv - u_step * 3.2307692308)) * 0.0702702703;
+    frag_color = acc;
+}
+";
+
+/// `(vertex, fragment)` sources for the separable 9-tap Gaussian backdrop blur pass.
+pub(super) fn backdrop_blur() -> (String, String) {
+    (assemble(&[BLUR_VS_MAIN]), assemble(&[BLUR_FS_MAIN]))
+}

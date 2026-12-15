@@ -70,14 +70,16 @@ impl<A: ShellApp> Runtime<A> {
         {
             let want_w = built.content_size.0.ceil().max(1.0) as u32;
             let want_h = built.content_size.1.ceil().max(1.0) as u32;
-            if (want_w != logical.0 || want_h != logical.1)
-                && let Some(host) = self.hosts.get_mut(&id)
-                && let Some(layer) = host.role.layer()
-            {
-                host.logical = (want_w, want_h);
-                layer.set_size(want_w, want_h);
-                host.damage.mark_full();
-                rebuffer_host(host);
+            if want_w != logical.0 || want_h != logical.1 {
+                let _ = self.egl.make_current(None);
+                if let Some(host) = self.hosts.get_mut(&id)
+                    && let Some(layer) = host.role.layer()
+                {
+                    host.logical = (want_w, want_h);
+                    layer.set_size(want_w, want_h);
+                    host.damage.mark_full();
+                    rebuffer_host(host);
+                }
             }
         }
 
@@ -104,6 +106,13 @@ impl<A: ShellApp> Runtime<A> {
                 host.damage.mark_full();
             }
             let dirty = self.draw_list.diff_bounds(&host.prev_draw_list);
+            // In-window backdrop blur samples pixels around the blur rect and
+            // forces a full GPU repaint; expand EGL swap damage to full surface
+            // whenever a changed frame contains backdrop blur so blurred pixels
+            // outside the tight diff rect are presented too.
+            if dirty.is_some() && self.draw_list.has_backdrop_blur() {
+                host.damage.mark_full();
+            }
             let surface_size = (
                 i32::try_from(bw).unwrap_or(i32::MAX),
                 i32::try_from(bh).unwrap_or(i32::MAX),

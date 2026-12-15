@@ -789,7 +789,7 @@ fn edge_fade_propagates_to_child_quads_and_glyphs() {
                 instances,
                 ..
             } => glyph_batches.push((*edge_fade, instances.len())),
-            DrawBatch::Images { .. } => {}
+            DrawBatch::Images { .. } | DrawBatch::BackdropBlur { .. } => {}
         }
     }
 
@@ -894,12 +894,13 @@ fn image_cover_contain_and_fill_emit_correct_dst_and_uv() {
     assert_rect_approx(cover.dst, [0.0, 0.0, 150.0, 150.0], "cover dst");
     assert_rect_approx(cover.uv0, [0.25, 0.0, 0.5, 1.0], "cover uv0");
 
-    // Contain: letterbox 100x50 centered vertically inside y=100..200 slot.
+    // Contain: letterbox 150x75 centered vertically inside physical y=150..300
+    // slot, snapped to integer physical pixels (`187.5 -> 188.0`).
     let (_, _, id1, _, contain) = images[1];
     assert_eq!(id1, contain_id);
     assert_rect_approx(
         contain.dst,
-        [0.0, (100.0 + 25.0) * scale, 150.0, 75.0],
+        [0.0, ((100.0 + 25.0) * scale).round(), 150.0, 75.0],
         "contain letterboxed dst",
     );
     assert_rect_approx(contain.uv0, [0.0, 0.0, 1.0, 1.0], "contain uv0");
@@ -909,6 +910,76 @@ fn image_cover_contain_and_fill_emit_correct_dst_and_uv() {
     assert_eq!(id2, fill_id);
     assert_rect_approx(fill.dst, [0.0, 300.0, 150.0, 150.0], "fill dst");
     assert_rect_approx(fill.uv0, [0.0, 0.0, 1.0, 1.0], "fill uv0");
+}
+
+#[test]
+fn image_contain_snaps_near_native_physical_pixels_at_fractional_scale() {
+    // 2880x1800 native source inside a 1646x1029 logical fullscreen surface at
+    // 1.75x scale (physical buffer 2881x1801) must render 1:1 at integer
+    // physical pixels instead of stretching to 2880.5x1800.3125.
+    let scale = 1.75_f32;
+    let mut text_engine = TextEngine::new();
+    let mut draw_list = DrawList::default();
+    let interaction = InteractionState::default();
+
+    let (store, id) = image_store_with(2880, 1800);
+    let root: Element<()> = image(
+        id,
+        ImageStyle {
+            fit: ImageFit::Contain,
+            ..ImageStyle::default()
+        },
+    )
+    .w(1646.0)
+    .h(1029.0);
+
+    layout_and_paint(
+        root,
+        (Some(1646.0), Some(1029.0)),
+        scale,
+        &interaction,
+        &mut text_engine,
+        &store,
+        &mut draw_list,
+    );
+
+    let images = collect_images(&draw_list);
+    assert_eq!(images.len(), 1);
+    assert_rect_approx(
+        images[0].4.dst,
+        [0.0, 0.0, 2880.0, 1800.0],
+        "1:1 physical pixel snap",
+    );
+
+    // Oversized source (1 px larger than physical container) must stay within
+    // the assigned bounds instead of shifting negative.
+    let (over_store, over_id) = image_store_with(2882, 1802);
+    let mut over_dl = DrawList::default();
+    let over_root: Element<()> = image(
+        over_id,
+        ImageStyle {
+            fit: ImageFit::Contain,
+            ..ImageStyle::default()
+        },
+    )
+    .w(1646.0)
+    .h(1029.0);
+    layout_and_paint(
+        over_root,
+        (Some(1646.0), Some(1029.0)),
+        scale,
+        &interaction,
+        &mut text_engine,
+        &over_store,
+        &mut over_dl,
+    );
+    let over_images = collect_images(&over_dl);
+    assert_eq!(over_images.len(), 1);
+    let d = over_images[0].4.dst;
+    assert!(
+        d[0] >= 0.0 && d[1] >= 0.0 && d[0] + d[2] <= 2881.0 && d[1] + d[3] <= 1801.0,
+        "oversized near-native image must stay inside container bounds: {d:?}"
+    );
 }
 
 #[test]
@@ -1197,6 +1268,7 @@ fn image_batches_preserve_z_order_with_quads_and_glyphs() {
             DrawBatch::Quads { .. } => "quads",
             DrawBatch::Images { .. } => "images",
             DrawBatch::Glyphs { .. } => "glyphs",
+            DrawBatch::BackdropBlur { .. } => "blur",
         })
         .collect();
     assert_eq!(

@@ -360,10 +360,11 @@ impl<A: ShellApp> Runtime<A> {
         }
         let effect = self.effect_state.get_background_effect(&surface, qh).ok();
 
-        // Initialize the shared GLES3 renderer once the first EGL surface exists.
+        // Initialize the shared GLES3 renderer on the dummy/surfaceless context
+        // so Mesa does not prematurely allocate a backbuffer for `egl_surface`
+        // at the pre-configure size before the first `xdg_toplevel::configure`.
         if self.gpu.is_none() {
-            let init_gpu = self.egl.make_current(Some(egl_surface)).and_then(|()| {
-                self.egl.set_swap_interval(0);
+            let init_gpu = self.egl.make_current(None).and_then(|()| {
                 let mut gpu = Gpu::new(self.egl.glow())?;
                 gpu.set_dmabuf_importer(self.egl.dmabuf_importer());
                 Ok(gpu)
@@ -480,6 +481,7 @@ impl<A: ShellApp> Runtime<A> {
     }
 
     pub(super) fn resize_host(&mut self, id: A::SurfaceId, lw: u32, lh: u32) {
+        let mut needs_unmake = false;
         if let Some(host) = self.hosts.get_mut(&id) {
             let logical = (lw.max(1), lh.max(1));
             host.configured = true;
@@ -492,7 +494,13 @@ impl<A: ShellApp> Runtime<A> {
             }
             host.logical = logical;
             host.damage.mark_full();
-            rebuffer_host(host);
+            needs_unmake = true;
+        }
+        if needs_unmake {
+            let _ = self.egl.make_current(None);
+            if let Some(host) = self.hosts.get_mut(&id) {
+                rebuffer_host(host);
+            }
         }
     }
 
@@ -512,14 +520,19 @@ impl<A: ShellApp> Runtime<A> {
         if let Some(name) = output_for_scale {
             self.output_scales.insert(name, scale);
         }
-        if let Some(host) = self.hosts.get_mut(&id)
-            && (host.scale - scale).abs() >= 0.001
-        {
-            host.scale = scale;
-            rebuffer_host(host);
-            host.damage.mark_full();
-            host.needs_redraw = true;
-            return true;
+        let changed = self
+            .hosts
+            .get(&id)
+            .is_some_and(|host| (host.scale - scale).abs() >= 0.001);
+        if changed {
+            let _ = self.egl.make_current(None);
+            if let Some(host) = self.hosts.get_mut(&id) {
+                host.scale = scale;
+                rebuffer_host(host);
+                host.damage.mark_full();
+                host.needs_redraw = true;
+                return true;
+            }
         }
         false
     }
