@@ -91,7 +91,7 @@ async fn check(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         other => other?,
     };
-    let reboot_locked = crate::session::reboot_lock().is_some();
+    let reboot_locked = crate::session::reboot_lock_async().await.is_some();
     if let Some((state, notice)) = reminder(
         &data["status"],
         &previous,

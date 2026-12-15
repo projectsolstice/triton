@@ -1,7 +1,10 @@
 //! `systemd-logind` (session actions, backlight writes) and the backlight in
 //! sysfs (reads).
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::{SelectAll, select_all};
@@ -27,28 +30,68 @@ const SESSION: &str = "org.freedesktop.login1.Session";
 const REBOOT_REQUIRED_PATH: &str = "/run/reboot-required";
 const REBOOT_LOCK_PATH: &str = "/run/reboot-lock";
 const MARKER_MAX_LEN: usize = 160;
+const MARKER_MAX_BYTES: u64 = 4096;
+const BOOTC_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Read an optional single-line reason from a marker file such as
+static REBOOT_PROBE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Read an optional single-line reason from a regular marker file such as
 /// `/run/reboot-required` or `/run/reboot-lock`. Returns `None` if the file
-/// does not exist, and `fallback` if it exists but is empty or unreadable.
+/// does not exist, and `fallback` if it exists but is empty, non-regular, or
+/// unreadable. Never blocks on FIFOs or reads unbounded files.
 pub(crate) fn read_marker(path: &Path, fallback: &str) -> Option<String> {
-    std::fs::metadata(path).ok()?;
-    let detail = std::fs::read_to_string(path).ok().and_then(|text| {
-        text.lines().find_map(|line| {
-            let cleaned: String = line
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
-            let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-            (!collapsed.is_empty()).then(|| collapsed.chars().take(MARKER_MAX_LEN).collect())
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let is_regular = if meta.file_type().is_symlink() {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file())
+    } else {
+        meta.is_file()
+    };
+    let detail = if is_regular {
+        std::fs::File::open(path).ok().and_then(|file| {
+            let mut buf = Vec::new();
+            file.take(MARKER_MAX_BYTES).read_to_end(&mut buf).ok()?;
+            let text = String::from_utf8_lossy(&buf);
+            text.lines().find_map(|line| {
+                let cleaned: String = line
+                    .chars()
+                    .filter(|&c| !is_bidi_control(c))
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+                (!collapsed.is_empty()).then(|| collapsed.chars().take(MARKER_MAX_LEN).collect())
+            })
         })
-    });
+    } else {
+        None
+    };
     Some(detail.unwrap_or_else(|| fallback.to_owned()))
 }
 
 /// Reason `/run/reboot-lock` is held, if present.
-pub(crate) fn reboot_lock() -> Option<String> {
+pub fn reboot_lock() -> Option<String> {
     read_marker(Path::new(REBOOT_LOCK_PATH), "Reboot lock active")
+}
+
+/// Non-blocking async check for `/run/reboot-lock`.
+pub(crate) async fn reboot_lock_async() -> Option<String> {
+    tokio::task::spawn_blocking(reboot_lock)
+        .await
+        .ok()
+        .flatten()
+}
+
+fn marker_reboot_state() -> RebootState {
+    RebootState {
+        required: read_marker(Path::new(REBOOT_REQUIRED_PATH), "Restart required"),
+        lock: reboot_lock(),
+    }
 }
 
 /// Parse `bootc status --json` output and return a human summary if an update
@@ -72,26 +115,46 @@ async fn staged_bootc_update() -> Option<String> {
     if !Path::new("/usr/bin/bootc").exists() || Path::new("/run/mercury/live-mode").exists() {
         return None;
     }
-    let output = tokio::process::Command::new("/usr/bin/bootc")
-        .args(["status", "--json"])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .ok()?;
+    let output = tokio::time::timeout(
+        BOOTC_STATUS_TIMEOUT,
+        tokio::process::Command::new("/usr/bin/bootc")
+            .args(["status", "--json"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
     if !output.status.success() {
         return None;
     }
     parse_staged_bootc(&output.stdout)
 }
 
-async fn reboot_state() -> RebootState {
-    let lock = reboot_lock();
-    let required = match staged_bootc_update().await {
-        Some(staged) => Some(staged),
-        None => read_marker(Path::new(REBOOT_REQUIRED_PATH), "Restart required"),
-    };
-    RebootState { required, lock }
+fn spawn_reboot_probe(sink: Sink) {
+    let generation = REBOOT_PROBE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    tokio::spawn(async move {
+        let fast = tokio::task::spawn_blocking(marker_reboot_state)
+            .await
+            .unwrap_or_default();
+        if REBOOT_PROBE_GEN.load(Ordering::Acquire) != generation {
+            return;
+        }
+        sink.update(Update::Reboot(fast.clone()));
+
+        let staged = staged_bootc_update().await;
+        let fresh = tokio::task::spawn_blocking(marker_reboot_state)
+            .await
+            .unwrap_or(fast);
+        if REBOOT_PROBE_GEN.load(Ordering::Acquire) != generation {
+            return;
+        }
+        sink.update(Update::Reboot(RebootState {
+            required: staged.or(fresh.required),
+            lock: fresh.lock,
+        }));
+    });
 }
 
 /// One `/sys/class/backlight` device.
@@ -702,12 +765,18 @@ async fn handle(
         }
         Command::ReadRestartTargets => {
             sink.update(Update::RestartTargets(restart_targets(conn).await));
-            sink.update(Update::Reboot(reboot_state().await));
+            spawn_reboot_probe(sink.clone());
         }
         // Each may wait on a password, while locking and sleep go on.
         Command::RestartInto(into) => {
             let (conn, sink) = (conn.clone(), sink.clone());
             tokio::spawn(async move {
+                if let Some(reason) = reboot_lock_async().await {
+                    warn!(%reason, ?into, "restart blocked by /run/reboot-lock");
+                    spawn_reboot_probe(sink.clone());
+                    sink.event(Event::Failed(Failure::Session(SessionAction::Restart)));
+                    return;
+                }
                 if let Err(err) = restart_into(&conn, &into).await {
                     warn!(%err, ?into, "restarting elsewhere failed");
                     sink.event(Event::Failed(Failure::Session(SessionAction::Restart)));
@@ -718,6 +787,14 @@ async fn handle(
         Command::Session(action) => {
             let (conn, sink) = (conn.clone(), sink.clone());
             tokio::spawn(async move {
+                if matches!(action, SessionAction::Restart | SessionAction::PowerOff)
+                    && let Some(reason) = reboot_lock_async().await
+                {
+                    warn!(%reason, ?action, "session action blocked by /run/reboot-lock");
+                    spawn_reboot_probe(sink.clone());
+                    sink.event(Event::Failed(Failure::Session(action)));
+                    return;
+                }
                 if let Err(err) = session_action(&conn, action).await {
                     warn!(%err, ?action, "session action failed");
                     sink.event(Event::Failed(Failure::Session(action)));

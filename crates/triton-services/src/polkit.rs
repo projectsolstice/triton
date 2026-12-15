@@ -103,15 +103,29 @@ struct Agent {
 
 use crate::lock;
 
-fn truncate(text: &str) -> String {
-    text.chars().take(MAX_TEXT).collect()
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
-/// Strip control characters and collapse whitespace so untrusted polkit details
-/// cannot spoof multi-line layout in the auth prompt.
+fn truncate(text: &str) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(MAX_TEXT).collect();
+    if chars.next().is_some() {
+        format!("{head}… (truncated)")
+    } else {
+        head
+    }
+}
+
+/// Strip control and Unicode bidirectional formatting characters and collapse
+/// whitespace so untrusted polkit details cannot spoof display order or layout.
 fn sanitize(text: &str) -> Option<String> {
     let cleaned: String = text
         .chars()
+        .filter(|&c| !is_bidi_control(c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -555,7 +569,7 @@ mod tests {
         let details = HashMap::from([
             (
                 "command_line".to_owned(),
-                "/usr/bin/bootc\nupgrade\t--quiet".to_owned(),
+                "/usr/bin/bootc\u{202E}\nupgrade\t--quiet".to_owned(),
             ),
             ("program".to_owned(), "/usr/bin/bootc".to_owned()),
             ("user".to_owned(), "root".to_owned()),
@@ -572,6 +586,15 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn long_command_shows_explicit_truncation_marker() {
+        let long = "a".repeat(MAX_TEXT + 25);
+        let details = HashMap::from([("command_line".to_owned(), long)]);
+        let (cmd, _) = extract_details("org.freedesktop.policykit.exec", &details);
+        let cmd = cmd.expect("command");
+        assert!(cmd.ends_with("… (truncated)"));
     }
 
     #[test]

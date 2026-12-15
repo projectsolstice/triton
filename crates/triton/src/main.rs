@@ -411,6 +411,12 @@ fn configure_theme_sync(app: &mut TritonShell) {
     {
         error!(dir = %config_root.display(), error = %err, "initial GTK css write failed");
     }
+    if let Some(state_root) = triton_services::xdg::state_home()
+        && let Err(err) =
+            pipeline::write_palette(&state_root, &state.theme.scheme, state.theme.variant)
+    {
+        error!(dir = %state_root.display(), error = %err, "initial palette.json write failed");
+    }
     app.set_theme_sync(ThemeSyncConfig::real_services(config_root));
 }
 

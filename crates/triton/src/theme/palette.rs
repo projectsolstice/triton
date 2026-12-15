@@ -160,13 +160,18 @@ mod tests {
 
     #[test]
     fn writes_atomically_under_state_root() {
+        use std::os::unix::fs::MetadataExt as _;
+
         let dir = tempfile::tempdir().expect("tempdir");
         let scheme = Scheme::reference(Variant::Dark);
         let path = write(dir.path(), &scheme, Variant::Dark).expect("write");
         assert_eq!(path, dir.path().join("triton/palette.json"));
         let first = std::fs::read_to_string(&path).expect("read");
         assert!(first.contains("\"variant\": \"dark\""));
-        // Re-writing the same palette is a no-op that succeeds.
+        let ino_before = std::fs::metadata(&path).expect("meta before").ino();
+        // Re-writing the same palette leaves the existing file untouched.
         write(dir.path(), &scheme, Variant::Dark).expect("idempotent write");
+        let ino_after = std::fs::metadata(&path).expect("meta after").ino();
+        assert_eq!(ino_before, ino_after);
     }
 }

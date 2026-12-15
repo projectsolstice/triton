@@ -446,13 +446,21 @@ impl TritonShell {
         let root = cfg.config_root.clone();
         let state_root = cfg.state_root.clone();
         let work = move || {
-            pipeline::sync_config_files_for_bar(&root, &scheme, variant, bar_mode)
-                .map_err(|err| err.to_string())?;
-            if let Some(state_root) = state_root {
-                pipeline::write_palette(&state_root, &scheme, variant)
-                    .map_err(|err| err.to_string())?;
+            let mut errors = Vec::new();
+            if let Err(err) = pipeline::sync_config_files_for_bar(&root, &scheme, variant, bar_mode)
+            {
+                errors.push(err.to_string());
             }
-            Ok(())
+            if let Some(state_root) = state_root
+                && let Err(err) = pipeline::write_palette(&state_root, &scheme, variant)
+            {
+                errors.push(err.to_string());
+            }
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("; "))
+            }
         };
         // One job for the lot: only the latest colours matter.
         let key = cfg

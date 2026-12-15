@@ -30,6 +30,12 @@ impl PowerAction {
             tracing::info!(verb, "mock session power action");
             return;
         }
+        if matches!(self, Self::Restart | Self::ShutDown)
+            && let Some(reason) = triton_services::reboot_lock()
+        {
+            tracing::warn!(verb, %reason, "session power action blocked by /run/reboot-lock");
+            return;
+        }
         crate::util::run::detached("triton-session-power", "systemctl", [verb]);
     }
 }

@@ -165,6 +165,8 @@ fn details_block(request: &AuthRequest, state: &ShellState) -> Option<Element<Sh
     let s = &state.theme.scheme;
     let mut block = col()
         .w_full()
+        .max_h(160.0)
+        .clip()
         .gap(6.0)
         .px(12.0)
         .py(10.0)

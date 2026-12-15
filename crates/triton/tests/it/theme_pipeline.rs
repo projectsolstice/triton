@@ -579,3 +579,40 @@ fn fitting_a_wallpaper_to_different_outputs_preserves_its_accent() {
     assert_ne!(small.data.width, full.data.width);
     assert_eq!(small.seed, full.seed);
 }
+
+#[test]
+fn real_services_writes_palette_json_under_configured_state_root() {
+    let config_dir = tempfile::tempdir().expect("config dir");
+    let state_dir = tempfile::tempdir().expect("state dir");
+    let mut shell = TritonShell::new(BackendMode::RealServices);
+    shell.set_theme_sync(
+        ThemeSyncConfig::files_only(config_dir.path().to_path_buf())
+            .with_state_root(state_dir.path().to_path_buf()),
+    );
+
+    let session = HeadlessSession::<ShellMessage>::new((1920.0, 1080.0), 1.0);
+    let _ = shell.on_outputs_changed(&[OutputInfo::new("DP-1", (1920, 1080))], session.now());
+
+    let emerald_img = solid_image(32, 32, [34, 152, 86, 255]);
+    let expected = extract_scheme(&emerald_img, Variant::Dark);
+    let path = PathBuf::from("/tmp/emerald-palette.png");
+    let _ = shell.handle_event(
+        ShellEvent::SetWallpaper {
+            path: path.clone(),
+            output: None,
+        },
+        session.now(),
+    );
+    let _ = shell.handle_event(
+        ShellEvent::WallpaperReady {
+            image: Arc::new(WallpaperImage::from_data(path, emerald_img)),
+        },
+        session.now(),
+    );
+
+    let palette_path = state_dir.path().join("triton").join("palette.json");
+    assert!(palette_path.is_file(), "palette.json should be written");
+    let raw = std::fs::read_to_string(&palette_path).expect("read palette.json");
+    assert!(raw.contains("\"variant\": \"dark\""));
+    assert!(raw.contains(&hex6(expected.primary)));
+}
