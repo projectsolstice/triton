@@ -16,6 +16,8 @@
 //! session lock, `keys` key naming, and `handlers` the protocol events.
 
 mod app;
+mod desktop;
+mod dnd;
 pub(crate) mod egl;
 mod handlers;
 mod keys;
@@ -33,10 +35,12 @@ use present::{FrameIntervals, queue_frame, redraw};
 use surfaces::{Role, rebuffer_host};
 
 pub use app::{
-    AppCommand, EventReceiver, EventSender, OutputInfo, SessionLockEvent, ShellApp, SurfaceKind,
-    SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec, ViewContext, WidgetContext,
-    WindowSpec, event_channel,
+    AppCommand, EventReceiver, EventSender, FileDropEvent, OutputInfo, SessionLockEvent, ShellApp,
+    SurfaceKind, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec, ViewContext,
+    WidgetContext, WindowSpec, event_channel,
 };
+pub use desktop::{DesktopApp, DesktopShell, DesktopWindow, run_desktop, run_desktop_with_events};
+pub use dnd::parse_uri_list;
 pub use outputs::Placement;
 
 use std::collections::{HashMap, HashSet};
@@ -47,6 +51,9 @@ use smithay_client_toolkit::compositor::{
     CompositorState, FrameCallbackData, Region,
 };
 use smithay_client_toolkit::activation::{ActivationState, RequestData};
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
+use smithay_client_toolkit::data_device_manager::data_device::DataDevice;
+use smithay_client_toolkit::data_device_manager::data_offer::DragOffer;
 use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::output::OutputState;
 use smithay_client_toolkit::reexports::calloop::channel as calloop_channel;
@@ -271,14 +278,24 @@ impl<A: ShellApp> Drop for SurfaceHost<A> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SurfaceTag<Id>(Id);
 
+type DndPayload<Id> = (Id, (f32, f32), Vec<std::path::PathBuf>);
+
 struct Runtime<A: ShellApp> {
     app: A,
     registry_state: RegistryState,
     output_state: OutputState,
     seat_state: SeatState,
     compositor: CompositorState,
-    layer_shell: LayerShell,
+    layer_shell: Option<LayerShell>,
     xdg_shell: Option<XdgShell>,
+    data_device_manager: Option<DataDeviceManagerState>,
+    data_device: Option<DataDevice>,
+    /// Active file drag-and-drop `(surface_id, logical_pos)` accepting `text/uri-list`.
+    dnd_active: Option<(A::SurfaceId, (f32, f32))>,
+    /// Drag offer awaiting pipe EOF before sending `wl_data_offer.finish` + `destroy`.
+    dnd_pending_offer: Option<DragOffer>,
+    /// Channel delivering parsed dropped file paths from the pipe-reader thread.
+    dnd_tx: calloop_channel::SyncSender<DndPayload<A::SurfaceId>>,
     lock_state: SessionLockState,
     lock: LockPhase,
     effect_state: BackgroundEffectState,
@@ -368,11 +385,37 @@ impl<A: ShellApp> Runtime<A> {
         let compositor = CompositorState::bind(globals, qh)
             .map_err(|e| EngineError::Wayland(format!("wl_compositor: {e}")))?;
         let layer_shell = LayerShell::bind(globals, qh)
-            .map_err(|e| EngineError::Wayland(format!("zwlr_layer_shell_v1: {e}")))?;
+            .inspect_err(
+                |e| tracing::info!(%e, "zwlr_layer_shell_v1 unavailable; layer surfaces disabled"),
+            )
+            .ok();
         let effect_state = BackgroundEffectState::new(globals, qh);
         let xdg_shell = XdgShell::bind(globals, qh)
             .inspect_err(|e| tracing::info!(%e, "xdg_wm_base unavailable; windows disabled"))
             .ok();
+        let data_device_manager = DataDeviceManagerState::bind(globals, qh)
+            .inspect_err(|e| tracing::info!(%e, "wl_data_device_manager unavailable; drag-and-drop disabled"))
+            .ok();
+        let (dnd_tx, dnd_rx) = calloop_channel::sync_channel::<DndPayload<A::SurfaceId>>(64);
+        let qh_dnd = qh.clone();
+        loop_handle
+            .insert_source(dnd_rx, move |event, (), rt: &mut Runtime<A>| {
+                if let calloop_channel::Event::Msg((id, pos, paths)) = event {
+                    if let Some(offer) = rt.dnd_pending_offer.take() {
+                        offer.finish();
+                        offer.destroy();
+                    }
+                    if !paths.is_empty() {
+                        let cmds = rt.app.on_file_drop(
+                            id,
+                            FileDropEvent::Dropped { pos, paths },
+                            Instant::now(),
+                        );
+                        rt.flush_app_commands(cmds, &qh_dnd, "file drop");
+                    }
+                }
+            })
+            .map_err(|e| EngineError::EventLoop(format!("insert dnd channel: {e}")))?;
         let lock_state = SessionLockState::new(globals, qh);
         let fs_manager = globals
             .bind::<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, _, _>(
@@ -416,6 +459,11 @@ impl<A: ShellApp> Runtime<A> {
             compositor,
             layer_shell,
             xdg_shell,
+            data_device_manager,
+            data_device: None,
+            dnd_active: None,
+            dnd_pending_offer: None,
+            dnd_tx,
             lock_state,
             lock: LockPhase::Unlocked,
             effect_state,

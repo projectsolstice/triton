@@ -6,11 +6,14 @@ use std::time::Instant;
 use smithay_client_toolkit::activation::{ActivationHandler, RequestData};
 use smithay_client_toolkit::background_effect::{BackgroundEffectHandler, BackgroundEffectState};
 use smithay_client_toolkit::compositor::CompositorHandler;
+use smithay_client_toolkit::data_device_manager::data_device::DataDeviceHandler;
+use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::client::protocol::{
-    wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
+    wl_data_device, wl_data_device_manager::DndAction, wl_keyboard, wl_output, wl_pointer, wl_seat,
+    wl_surface,
 };
 use smithay_client_toolkit::reexports::client::{Connection, Proxy as _, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
@@ -45,8 +48,11 @@ use xkbcommon::xkb;
 
 use crate::ui::{Chord, InputEvent};
 
+use super::dnd::{URI_LIST_MIME, read_uri_list};
 use super::keys::map_keysym;
-use super::{Role, Runtime, ShellApp, SurfaceTag, queue_frame, redraw, to_modifiers};
+use super::{
+    FileDropEvent, Role, Runtime, ShellApp, SurfaceTag, queue_frame, redraw, to_modifiers,
+};
 
 // ── SCTK Handler Implementations ─────────────────────────────────────────────
 
@@ -204,9 +210,14 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         if self.seat.is_none() {
-            self.seat = Some(seat);
+            self.seat = Some(seat.clone());
+        }
+        if self.data_device.is_none()
+            && let Some(mgr) = &self.data_device_manager
+        {
+            self.data_device = Some(mgr.get_data_device(qh, &seat));
         }
     }
 
@@ -768,6 +779,154 @@ impl<A: ShellApp> Dispatch2<wp_viewport::WpViewport, Runtime<A>> for SurfaceTag<
         _: wp_viewport::Event,
         _: &Connection,
         _: &QueueHandle<Runtime<A>>,
+    ) {
+    }
+}
+
+impl<A: ShellApp> DataDeviceHandler for Runtime<A> {
+    fn enter(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        data_device: &wl_data_device::WlDataDevice,
+        x: f64,
+        y: f64,
+        wl_surface: &wl_surface::WlSurface,
+    ) {
+        let Some(id) = self.surface_id_for_wl(wl_surface) else {
+            return;
+        };
+        let Some(dd) = &self.data_device else {
+            return;
+        };
+        if dd.inner() != data_device {
+            return;
+        }
+        let Some(offer) = dd.data().drag_offer() else {
+            return;
+        };
+        let has_uri_list = offer.with_mime_types(|mimes| mimes.iter().any(|m| m == URI_LIST_MIME));
+        if has_uri_list {
+            offer.accept_mime_type(offer.serial, Some(URI_LIST_MIME.to_owned()));
+            offer.set_actions(DndAction::Copy, DndAction::Copy);
+            let pos = (x as f32, y as f32);
+            self.dnd_active = Some((id, pos));
+            let cmds = self
+                .app
+                .on_file_drop(id, FileDropEvent::Entered { pos }, Instant::now());
+            self.flush_app_commands(cmds, qh, "file drag enter");
+        } else {
+            offer.accept_mime_type(offer.serial, None);
+            offer.set_actions(DndAction::None, DndAction::None);
+            self.dnd_active = None;
+        }
+    }
+
+    fn leave(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _data_device: &wl_data_device::WlDataDevice,
+    ) {
+        if let Some((id, _)) = self.dnd_active.take() {
+            let cmds = self
+                .app
+                .on_file_drop(id, FileDropEvent::Left, Instant::now());
+            self.flush_app_commands(cmds, qh, "file drag leave");
+        }
+    }
+
+    fn motion(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _data_device: &wl_data_device::WlDataDevice,
+        x: f64,
+        y: f64,
+    ) {
+        if let Some((id, ref mut pos)) = self.dnd_active {
+            *pos = (x as f32, y as f32);
+            let moved_pos = *pos;
+            let cmds =
+                self.app
+                    .on_file_drop(id, FileDropEvent::Moved { pos: moved_pos }, Instant::now());
+            self.flush_app_commands(cmds, qh, "file drag motion");
+        }
+    }
+
+    fn selection(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _data_device: &wl_data_device::WlDataDevice,
+    ) {
+    }
+
+    fn drop_performed(
+        &mut self,
+        conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        data_device: &wl_data_device::WlDataDevice,
+    ) {
+        let Some((id, pos)) = self.dnd_active.take() else {
+            return;
+        };
+        let Some(dd) = &self.data_device else {
+            return;
+        };
+        if dd.inner() != data_device {
+            return;
+        }
+        let Some(offer) = dd.data().drag_offer() else {
+            return;
+        };
+        if let Some(prev) = self.dnd_pending_offer.take() {
+            prev.destroy();
+        }
+        match offer.receive(URI_LIST_MIME.to_owned()) {
+            Ok(pipe) => {
+                // Flush the `wl_data_offer.receive` request immediately so the
+                // source client writes to the pipe without waiting for the next frame.
+                let _ = conn.flush();
+                self.dnd_pending_offer = Some(offer);
+                let tx = self.dnd_tx.clone();
+                if let Err(err) = std::thread::Builder::new()
+                    .name("triton-dnd-read".into())
+                    .spawn(move || {
+                        let paths = read_uri_list(pipe);
+                        let _ = tx.send((id, pos, paths));
+                    })
+                {
+                    tracing::warn!(%err, "failed to spawn DnD reader thread");
+                    if let Some(o) = self.dnd_pending_offer.take() {
+                        o.destroy();
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to receive text/uri-list drag offer");
+                offer.destroy();
+            }
+        }
+    }
+}
+
+impl<A: ShellApp> DataOfferHandler for Runtime<A> {
+    fn source_actions(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _offer: &mut DragOffer,
+        _actions: DndAction,
+    ) {
+    }
+
+    fn selected_action(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _offer: &mut DragOffer,
+        _actions: DndAction,
     ) {
     }
 }

@@ -265,9 +265,12 @@ pub fn button<M: 'static>(
 
     // A label longer than the room it is given ends in an ellipsis; the
     // icons keep their size.
+    let label_str = spec.label;
     let mut el =
         row()
             .id(spec.key)
+            .semantic_role("button")
+            .semantic_label(label_str.clone())
             .h(h)
             .min_w(0.0)
             .px(pad)
@@ -280,7 +283,7 @@ pub fn button<M: 'static>(
             .child_opt(spec.lead_icon.map(|ic| {
                 icon(ic, IconStyle::Outlined, spec.size.lead_icon(), fg).flex_shrink(0.0)
             }))
-            .child(text(spec.label, spec.size.font(), fg).min_w(0.0).truncate())
+            .child(text(label_str, spec.size.font(), fg).min_w(0.0).truncate())
             .child_opt(spec.trail_icon.map(|ic| {
                 icon(ic, IconStyle::Outlined, spec.size.lead_icon(), fg).flex_shrink(0.0)
             }));
@@ -421,6 +424,8 @@ pub fn icon_button<M: 'static>(
 
     let mut el = box_()
         .id(spec.key)
+        .semantic_role("button")
+        .semantic_checked(spec.toggled)
         .size(d, d)
         .items_center()
         .justify_center()
@@ -524,7 +529,9 @@ pub fn chip<M: 'static>(theme: &Theme, spec: Chip<M>) -> Element<M> {
         .smoothing(CORNER_SMOOTHING)
         .bg(bg)
         .child_opt(lead.map(|ic| icon(ic, IconStyle::Outlined, SIZE.icon_s, fg)))
-        .child(text(spec.label, TypeStyle::LABEL_L, fg));
+        .child(text(spec.label.clone(), TypeStyle::LABEL_L, fg))
+        .semantic_label(spec.label)
+        .semantic_checked(spec.selected);
 
     if outlined {
         let line = if spec.kind == ChipKind::Tag {
@@ -624,6 +631,7 @@ pub fn toggle_tile<M: 'static>(
     let bg = anim.animate(spec.key.child("tile bg"), target_bg, Spring::EFFECTS);
     let fg = anim.animate(spec.key.child("tile fg"), target_fg, Spring::EFFECTS);
 
+    let title_for_a11y = spec.title.clone();
     let mut texts = col()
         .flex_1()
         // Without it a long line keeps the column as wide as itself.
@@ -653,6 +661,9 @@ pub fn toggle_tile<M: 'static>(
         .rounded(corners)
         .smoothing(CORNER_SMOOTHING)
         .bg(bg)
+        .semantic_role("toggle")
+        .semantic_label(title_for_a11y)
+        .semantic_checked(spec.on)
         .child(lead)
         .child(texts);
 

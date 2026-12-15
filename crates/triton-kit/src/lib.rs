@@ -25,6 +25,7 @@
 mod button;
 mod chart;
 mod chrome;
+mod console;
 mod control;
 mod input;
 pub mod metric;
@@ -47,6 +48,7 @@ pub use chrome::{
     Badge, CapPart, KeyHint, PillStatus, StatusPill, TagSize, badge, badged, hint_strip, keycap,
     overflow_pill, status_pill, tag, wave_avatar, wave_avatar_image,
 };
+pub use console::{ConsoleLevel, ConsoleLine, ConsoleView, console_view};
 pub use control::{Slider, SliderMode, SliderOptions, SliderSurface, Switch, slider, switch};
 pub use input::{
     CapsHint, PasswordField, PasswordStatus, PasswordStyle, SearchField, SearchHeader, TextInput,

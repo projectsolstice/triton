@@ -86,6 +86,16 @@ impl ImageData {
     }
 }
 
+/// Default VRAM byte budget for content-addressed cached textures (64 MiB).
+const DEFAULT_CACHE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+struct CacheEntry {
+    id: ImageId,
+    bytes: usize,
+    last_used: u64,
+}
+
 /// CPU-side image registry and GPU upload/deletion queue.
 #[derive(Debug)]
 pub struct ImageStore {
@@ -97,6 +107,13 @@ pub struct ImageStore {
     next_revision: u64,
     pending_uploads: Vec<(ImageId, ImageData)>,
     pending_deletions: Vec<ImageId>,
+    /// Content hash -> cached texture entry for deduplication & LRU eviction.
+    cache_by_hash: HashMap<u64, CacheEntry>,
+    /// Reverse index (`ImageId` -> content hash) for O(1) `touch` and `remove`.
+    hash_by_id: HashMap<ImageId, u64>,
+    cache_bytes: usize,
+    cache_budget_bytes: usize,
+    cache_tick: u64,
 }
 
 impl Default for ImageStore {
@@ -115,6 +132,90 @@ impl ImageStore {
             next_revision: 1,
             pending_uploads: Vec::new(),
             pending_deletions: Vec::new(),
+            cache_by_hash: HashMap::new(),
+            hash_by_id: HashMap::new(),
+            cache_bytes: 0,
+            cache_budget_bytes: DEFAULT_CACHE_BUDGET_BYTES,
+            cache_tick: 0,
+        }
+    }
+
+    /// Set the maximum RGBA byte budget for content-addressed cached textures
+    /// inserted via [`Self::insert_cached`], evicting least-recently-used entries
+    /// immediately if the cache is over budget.
+    pub fn set_cache_budget(&mut self, bytes: usize) {
+        self.cache_budget_bytes = bytes;
+        self.evict_over_budget(None);
+    }
+
+    /// Current total RGBA bytes held by content-addressed cached textures.
+    #[must_use]
+    pub fn cache_bytes(&self) -> usize {
+        self.cache_bytes
+    }
+
+    /// Number of content-addressed cached textures currently resident.
+    #[must_use]
+    pub fn cached_count(&self) -> usize {
+        self.cache_by_hash.len()
+    }
+
+    /// Insert (or reuse) a texture addressed by its content hash.
+    ///
+    /// Identical `(width, height, rgba)` payloads return the existing [`ImageId`]
+    /// without queuing another GPU upload. When the cache exceeds its byte
+    /// budget (default 64 MiB, see [`Self::set_cache_budget`]), the least
+    /// recently used cached textures are evicted and queued for GPU deletion.
+    /// Manually inserted textures from [`Self::insert`] are never evicted.
+    pub fn insert_cached(&mut self, data: ImageData) -> ImageId {
+        let hash = content_hash(data.width, data.height, &data.rgba);
+        self.cache_tick = self.cache_tick.wrapping_add(1);
+        let tick = self.cache_tick;
+
+        if let Some(entry) = self.cache_by_hash.get_mut(&hash) {
+            entry.last_used = tick;
+            return entry.id;
+        }
+
+        let bytes = data.rgba.len();
+        let id = self.insert(data);
+        self.cache_by_hash.insert(
+            hash,
+            CacheEntry {
+                id,
+                bytes,
+                last_used: tick,
+            },
+        );
+        self.hash_by_id.insert(id, hash);
+        self.cache_bytes = self.cache_bytes.saturating_add(bytes);
+        self.evict_over_budget(Some(id));
+        id
+    }
+
+    /// Mark a content-addressed cached texture as recently used so it stays hot
+    /// in the LRU cache. No-op for unknown or non-cached IDs.
+    pub fn touch_cached(&mut self, id: ImageId) {
+        if let Some(&hash) = self.hash_by_id.get(&id)
+            && let Some(entry) = self.cache_by_hash.get_mut(&hash)
+        {
+            self.cache_tick = self.cache_tick.wrapping_add(1);
+            entry.last_used = self.cache_tick;
+        }
+    }
+
+    fn evict_over_budget(&mut self, protect: Option<ImageId>) {
+        while self.cache_bytes > self.cache_budget_bytes {
+            let victim = self
+                .cache_by_hash
+                .iter()
+                .filter(|(_, e)| Some(e.id) != protect)
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(&hash, e)| (hash, e.id));
+            let Some((_, victim_id)) = victim else {
+                break;
+            };
+            self.remove(victim_id);
         }
     }
 
@@ -167,6 +268,11 @@ impl ImageStore {
         if self.dimensions.remove(&id).is_none() {
             return false;
         }
+        if let Some(hash) = self.hash_by_id.remove(&id)
+            && let Some(entry) = self.cache_by_hash.remove(&hash)
+        {
+            self.cache_bytes = self.cache_bytes.saturating_sub(entry.bytes);
+        }
         self.revisions.remove(&id);
         self.pending_uploads
             .retain(|(queued_id, _)| *queued_id != id);
@@ -200,6 +306,21 @@ impl ImageStore {
     pub fn drain_deletions(&mut self) -> Vec<ImageId> {
         std::mem::take(&mut self.pending_deletions)
     }
+}
+
+/// Fast 64-bit FNV-1a content hash for deduplicating thumbnails and icons.
+fn content_hash(width: u32, height: u32, rgba: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(&mut h, &width.to_le_bytes());
+    mix(&mut h, &height.to_le_bytes());
+    mix(&mut h, rgba);
+    h
 }
 
 /// Compute normalized `[u0, v0, uw, vh]` texture coordinates in `0.0..=1.0`.
@@ -367,5 +488,32 @@ mod tests {
         // Tall 100x200 into [10, 20, 200, 100] -> height-bound: 50x100 centered horizontally.
         let dst_tall = compute_contain_dst(100.0, 200.0, [10.0, 20.0, 200.0, 100.0]);
         assert!(approx_rect(dst_tall, [85.0, 20.0, 50.0, 100.0]));
+    }
+
+    #[test]
+    fn content_addressed_cache_deduplicates_and_evicts_lru() {
+        let mut store = ImageStore::new();
+        // Budget fits two 2x2 RGBA images (16 bytes each = 32 bytes).
+        store.set_cache_budget(32);
+
+        let a1 = store.insert_cached(ImageData::from_rgba(2, 2, vec![1; 16]).unwrap());
+        let a2 = store.insert_cached(ImageData::from_rgba(2, 2, vec![1; 16]).unwrap());
+        assert_eq!(a1, a2, "identical pixels reuse the same ImageId");
+        assert_eq!(store.drain_uploads().len(), 1, "no duplicate GPU upload");
+
+        let b = store.insert_cached(ImageData::from_rgba(2, 2, vec![2; 16]).unwrap());
+        assert_eq!(store.cached_count(), 2);
+        assert_eq!(store.cache_bytes(), 32);
+
+        // Touch `a1` so `b` becomes the least recently used entry.
+        store.touch_cached(a1);
+        let c = store.insert_cached(ImageData::from_rgba(2, 2, vec![3; 16]).unwrap());
+
+        assert_eq!(store.cached_count(), 2);
+        assert_eq!(store.cache_bytes(), 32);
+        assert!(store.dimensions(a1).is_some());
+        assert!(store.dimensions(c).is_some());
+        assert!(store.dimensions(b).is_none(), "LRU entry `b` was evicted");
+        assert_eq!(store.drain_deletions(), vec![b]);
     }
 }

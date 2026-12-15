@@ -203,6 +203,8 @@ pub fn switch<M: 'static>(
 
     let mut track = box_()
         .id(key)
+        .semantic_role("switch")
+        .semantic_checked(checked)
         .size(track_w, track_h)
         .pill(track_h)
         .bg(track_bg)

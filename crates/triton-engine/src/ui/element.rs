@@ -298,9 +298,13 @@ pub struct Element<M> {
     /// no hit targets, so clicks fall through to whatever is below (OSDs,
     /// panels on their way out).
     pub input_transparent: bool,
-    /// Optional semantic role tag (e.g. `"chip-tag"`, `"button"`) recorded on
+    /// Optional semantic role tag (e.g. `"chip-tag"`, `"button"`, `"switch"`) recorded on
     /// [`crate::NodeInfo::role`] for semantic audits and accessibility.
     pub role: Option<&'static str>,
+    /// Optional accessible/semantic label recorded on [`crate::NodeInfo::label`].
+    pub label: Option<String>,
+    /// Optional checked/toggled state recorded on [`crate::NodeInfo::checked`].
+    pub checked: Option<bool>,
     /// Marks whether this element claims pointer input for Wayland input regions
     /// (defaults to true when it has a fill or interaction handler).
     pub captures_input: bool,
@@ -340,6 +344,8 @@ impl<M> Element<M> {
             input_opaque: false,
             input_transparent: false,
             role: None,
+            label: None,
+            checked: None,
             captures_input: false,
             wave: None,
             edge_fade: None,
@@ -381,9 +387,21 @@ impl<M> Element<M> {
         self
     }
 
-    /// Tag this element with a semantic role (e.g. `"chip-tag"`, `"button"`).
+    /// Tag this element with a semantic role (e.g. `"chip-tag"`, `"button"`, `"switch"`).
     pub fn semantic_role(mut self, role: &'static str) -> Self {
         self.role = Some(role);
+        self
+    }
+
+    /// Attach a semantic/accessible label for `tree_json()` inspection and a11y.
+    pub fn semantic_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Attach a semantic checked/toggled state (switches, checkboxes, toggle buttons).
+    pub fn semantic_checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
         self
     }
 

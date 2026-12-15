@@ -176,8 +176,12 @@ pub struct NodeInfo {
     pub kind: NodeKind,
     /// Compounded [`crate::SubtreeTransform`] opacity (`0.0..=1.0`).
     pub opacity: f32,
-    /// Optional widget-supplied semantic role (e.g. `"chip-tag"`, `"button"`).
+    /// Optional widget-supplied semantic role (e.g. `"chip-tag"`, `"button"`, `"switch"`).
     pub role: Option<&'static str>,
+    /// Optional widget-supplied semantic/accessible label.
+    pub label: Option<String>,
+    /// Optional checked/toggled state for switches, checkboxes, and toggle controls.
+    pub checked: Option<bool>,
     pub flags: NodeFlags,
 }
 
@@ -318,6 +322,9 @@ impl<M> BuiltFrame<M> {
                     "kind": kind,
                     "opacity": n.opacity,
                     "rotation": n.rotation,
+                    "role": n.role,
+                    "label": n.label,
+                    "checked": n.checked,
                     "flags": {
                         "scrollable": n.flags.scrollable,
                         "scrollable_x": n.flags.scrollable_x,

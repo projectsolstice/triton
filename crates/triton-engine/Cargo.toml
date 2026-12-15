@@ -10,9 +10,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["portal"]
+portal = ["dep:futures-util", "dep:tokio", "dep:zbus"]
+
 [dependencies]
 cosmic-text = { workspace = true, features = ["std", "swash"] }
 etagere.workspace = true
+futures-util = { workspace = true, optional = true }
 glow.workspace = true
 khronos-egl = { workspace = true, features = ["dynamic", "1_5"] }
 libloading.workspace = true
@@ -20,12 +25,14 @@ serde_json.workspace = true
 smithay-client-toolkit = { workspace = true, features = ["calloop", "xkbcommon"] }
 taffy = { workspace = true, features = ["std", "taffy_tree", "flexbox", "block_layout", "grid"] }
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "net"], optional = true }
 tracing.workspace = true
 triton-design.workspace = true
 # `system` exposes real `wl_proxy` pointers for EGL; `dlopen` loads
 # `libwayland-client.so.0` at runtime so zero `-devel` packages are required.
 wayland-client = { workspace = true, features = ["system", "dlopen"] }
 xkbcommon = { workspace = true, features = ["wayland"] }
+zbus = { workspace = true, features = ["tokio", "proxy"], optional = true }
 zeno = { workspace = true, features = ["eval", "std"] }
 
 [dev-dependencies]
