@@ -331,10 +331,7 @@ mod tests {
 
     fn shell(root: &std::path::Path) -> TritonShell {
         let mut shell = TritonShell::new(BackendMode::RealServices);
-        shell.set_theme_sync(ThemeSyncConfig {
-            config_root: root.to_path_buf(),
-            apply_gsettings: false,
-        });
+        shell.set_theme_sync(ThemeSyncConfig::files_only(root.to_path_buf()));
         shell
     }
 

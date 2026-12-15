@@ -21,7 +21,9 @@ use zbus::message::Header;
 use zbus::{Connection, DBusError, OwnedVariant, Variant, interface};
 
 use crate::dbus;
-use crate::model::{Asker, AuthRequest, Command, PromptId, PromptKind, Secret, Update};
+use crate::model::{
+    Asker, AuthContext, AuthRequest, Command, PromptId, PromptKind, Secret, Update,
+};
 use crate::runtime::Sink;
 
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
@@ -101,8 +103,60 @@ struct Agent {
 
 use crate::lock;
 
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 fn truncate(text: &str) -> String {
-    text.chars().take(MAX_TEXT).collect()
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(MAX_TEXT).collect();
+    if chars.next().is_some() {
+        format!("{head}… (truncated)")
+    } else {
+        head
+    }
+}
+
+/// Strip control and Unicode bidirectional formatting characters and collapse
+/// whitespace so untrusted polkit details cannot spoof display order or layout.
+fn sanitize(text: &str) -> Option<String> {
+    let cleaned: String = text
+        .chars()
+        .filter(|&c| !is_bidi_control(c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then(|| truncate(&collapsed))
+}
+
+/// Pull the security-relevant fields polkit attaches to a request (`pkexec`
+/// command line, target user, systemd unit/verb, and the action ID).
+fn extract_details(
+    action_id: &str,
+    details: &HashMap<String, String>,
+) -> (Option<String>, Vec<(String, String)>) {
+    let command_line = details
+        .get("command_line")
+        .and_then(|v| sanitize(v))
+        .or_else(|| details.get("program").and_then(|v| sanitize(v)));
+    let mut rows = Vec::new();
+    if let Some(unit) = details.get("unit").and_then(|v| sanitize(v)) {
+        let value = match details.get("verb").and_then(|v| sanitize(v)) {
+            Some(verb) => format!("{unit} ({verb})"),
+            None => unit,
+        };
+        rows.push(("Unit".to_owned(), value));
+    }
+    if let Some(target_user) = details.get("user").and_then(|v| sanitize(v)) {
+        rows.push(("Run as".to_owned(), target_user));
+    }
+    if let Some(action) = sanitize(action_id) {
+        rows.push(("Action".to_owned(), action));
+    }
+    (command_line, rows)
 }
 
 /// The login name of `uid`, through the system's name services.
@@ -324,7 +378,7 @@ impl Agent {
         action_id: String,
         message: String,
         _icon_name: String,
-        _details: HashMap<String, String>,
+        details: HashMap<String, String>,
         cookie: String,
         identities: Vec<Identity>,
         #[zbus(connection)] conn: &Connection,
@@ -357,12 +411,20 @@ impl Agent {
             }
             shared.current = Some((serial, cookie.clone(), tx));
         }
+        let (command_line, prompt_details) = extract_details(&action_id, &details);
+        let context = (command_line.is_some() || !prompt_details.is_empty()).then(|| {
+            Box::new(AuthContext {
+                command_line,
+                details: prompt_details,
+            })
+        });
         let request = AuthRequest {
             id: serial,
             kind: PromptKind::Password,
             action_id,
             title: None,
             message: truncate(&message),
+            context,
             user,
             prompt: String::new(),
             echo: false,
@@ -500,5 +562,58 @@ mod tests {
     fn helper_lines_lose_their_c_escapes() {
         assert_eq!(unescape(r"PAM_TEXT_INFO a\nb\\c"), "PAM_TEXT_INFO a\nb\\c");
         assert_eq!(unescape(r"Mot de passe\302\240:"), "Mot de passe\u{a0}:");
+    }
+
+    #[test]
+    fn extracts_pkexec_command_and_sanitizes_control_chars() {
+        let details = HashMap::from([
+            (
+                "command_line".to_owned(),
+                "/usr/bin/bootc\u{202E}\nupgrade\t--quiet".to_owned(),
+            ),
+            ("program".to_owned(), "/usr/bin/bootc".to_owned()),
+            ("user".to_owned(), "root".to_owned()),
+        ]);
+        let (cmd, rows) = extract_details("org.freedesktop.policykit.exec", &details);
+        assert_eq!(cmd.as_deref(), Some("/usr/bin/bootc upgrade --quiet"));
+        assert_eq!(
+            rows,
+            vec![
+                ("Run as".to_owned(), "root".to_owned()),
+                (
+                    "Action".to_owned(),
+                    "org.freedesktop.policykit.exec".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn long_command_shows_explicit_truncation_marker() {
+        let long = "a".repeat(MAX_TEXT + 25);
+        let details = HashMap::from([("command_line".to_owned(), long)]);
+        let (cmd, _) = extract_details("org.freedesktop.policykit.exec", &details);
+        let cmd = cmd.expect("command");
+        assert!(cmd.ends_with("… (truncated)"));
+    }
+
+    #[test]
+    fn extracts_systemd_unit_and_verb() {
+        let details = HashMap::from([
+            ("unit".to_owned(), "bluetooth.service".to_owned()),
+            ("verb".to_owned(), "restart".to_owned()),
+        ]);
+        let (cmd, rows) = extract_details("org.freedesktop.systemd1.manage-units", &details);
+        assert_eq!(cmd, None);
+        assert_eq!(
+            rows,
+            vec![
+                ("Unit".to_owned(), "bluetooth.service (restart)".to_owned()),
+                (
+                    "Action".to_owned(),
+                    "org.freedesktop.systemd1.manage-units".to_owned()
+                ),
+            ]
+        );
     }
 }

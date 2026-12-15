@@ -518,6 +518,16 @@ fn menu(
         .is_some_and(|action| matches!(action, SessionAction::Restart | SessionAction::PowerOff));
     let blockers = blocker_line(&system.blockers);
     let others = others_line(&system.others);
+    let reboot_required = system
+        .reboot
+        .required
+        .as_ref()
+        .map(|detail| format!("{detail} · Restart to apply"));
+    let reboot_lock = system
+        .reboot
+        .lock
+        .as_ref()
+        .map(|reason| format!("Reboot locked · {reason}"));
     let restarting = actions(caps).get(view.focused) == Some(&SessionAction::Restart);
     let held = view.holding.map_or(0.0, |(_, since)| {
         // The fill follows the hold.
@@ -591,6 +601,18 @@ fn menu(
             "power-targets",
             restarting,
             targets(view.restart_into, &system.restart_targets, theme),
+            ctx,
+        ))
+        .child_opt(unfold(
+            "power-update",
+            ends,
+            reboot_required.map(|line| note(Icon::RestartAlt, line, theme)),
+            ctx,
+        ))
+        .child_opt(unfold(
+            "power-reboot-lock",
+            ends,
+            reboot_lock.map(|line| note(Icon::Lock, line, theme)),
             ctx,
         ))
         .child_opt(unfold(

@@ -224,6 +224,7 @@ fn request(active: &Active, serial: u64) -> AuthRequest {
         action_id: String::new(),
         title: string(props, "message").or_else(|| string(props, "title")),
         message: string(props, "description").unwrap_or_default(),
+        context: None,
         user: String::new(),
         prompt: prompt.to_owned(),
         echo: false,

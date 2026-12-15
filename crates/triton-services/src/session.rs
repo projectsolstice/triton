@@ -1,7 +1,10 @@
 //! `systemd-logind` (session actions, backlight writes) and the backlight in
 //! sysfs (reads).
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::{SelectAll, select_all};
@@ -13,7 +16,7 @@ use zbus::{Connection, MatchRule, Message, MessageStream, OwnedFd, OwnedObjectPa
 
 use crate::dbus;
 use crate::model::{
-    Command, Inhibitor, RestartInto, RestartTarget, SessionAction, SessionCaps, Update,
+    Command, Inhibitor, RebootState, RestartInto, RestartTarget, SessionAction, SessionCaps, Update,
 };
 use crate::model::{Event, Failure};
 use crate::runtime::{Shown, Sink, drain_latest};
@@ -23,6 +26,136 @@ const PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION_PATH: &str = "/org/freedesktop/login1/session/auto";
 const SESSION: &str = "org.freedesktop.login1.Session";
+
+const REBOOT_REQUIRED_PATH: &str = "/run/reboot-required";
+const REBOOT_LOCK_PATH: &str = "/run/reboot-lock";
+const MARKER_MAX_LEN: usize = 160;
+const MARKER_MAX_BYTES: u64 = 4096;
+const BOOTC_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+
+static REBOOT_PROBE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Read an optional single-line reason from a regular marker file such as
+/// `/run/reboot-required` or `/run/reboot-lock`. Returns `None` if the file
+/// does not exist, and `fallback` if it exists but is empty, non-regular, or
+/// unreadable. Never blocks on FIFOs or reads unbounded files.
+pub(crate) fn read_marker(path: &Path, fallback: &str) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let is_regular = if meta.file_type().is_symlink() {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file())
+    } else {
+        meta.is_file()
+    };
+    let detail = if is_regular {
+        std::fs::File::open(path).ok().and_then(|file| {
+            let mut buf = Vec::new();
+            file.take(MARKER_MAX_BYTES).read_to_end(&mut buf).ok()?;
+            let text = String::from_utf8_lossy(&buf);
+            text.lines().find_map(|line| {
+                let cleaned: String = line
+                    .chars()
+                    .filter(|&c| !is_bidi_control(c))
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+                (!collapsed.is_empty()).then(|| collapsed.chars().take(MARKER_MAX_LEN).collect())
+            })
+        })
+    } else {
+        None
+    };
+    Some(detail.unwrap_or_else(|| fallback.to_owned()))
+}
+
+/// Reason `/run/reboot-lock` is held, if present.
+pub fn reboot_lock() -> Option<String> {
+    read_marker(Path::new(REBOOT_LOCK_PATH), "Reboot lock active")
+}
+
+/// Non-blocking async check for `/run/reboot-lock`.
+pub(crate) async fn reboot_lock_async() -> Option<String> {
+    tokio::task::spawn_blocking(reboot_lock)
+        .await
+        .ok()
+        .flatten()
+}
+
+fn marker_reboot_state() -> RebootState {
+    RebootState {
+        required: read_marker(Path::new(REBOOT_REQUIRED_PATH), "Restart required"),
+        lock: reboot_lock(),
+    }
+}
+
+/// Parse `bootc status --json` output and return a human summary if an update
+/// deployment is staged for the next reboot.
+fn parse_staged_bootc(stdout: &[u8]) -> Option<String> {
+    let data: serde_json::Value = serde_json::from_slice(stdout).ok()?;
+    let staged = data.get("status")?.get("staged").filter(|v| !v.is_null())?;
+    let version = staged
+        .get("image")
+        .and_then(|img| img.get("version"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    Some(match version {
+        Some(v) => format!("System update staged ({v})"),
+        None => "System update staged".to_owned(),
+    })
+}
+
+async fn staged_bootc_update() -> Option<String> {
+    if !Path::new("/usr/bin/bootc").exists() || Path::new("/run/mercury/live-mode").exists() {
+        return None;
+    }
+    let output = tokio::time::timeout(
+        BOOTC_STATUS_TIMEOUT,
+        tokio::process::Command::new("/usr/bin/bootc")
+            .args(["status", "--json"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_staged_bootc(&output.stdout)
+}
+
+fn spawn_reboot_probe(sink: Sink) {
+    let generation = REBOOT_PROBE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    tokio::spawn(async move {
+        let fast = tokio::task::spawn_blocking(marker_reboot_state)
+            .await
+            .unwrap_or_default();
+        if REBOOT_PROBE_GEN.load(Ordering::Acquire) != generation {
+            return;
+        }
+        sink.update(Update::Reboot(fast.clone()));
+
+        let staged = staged_bootc_update().await;
+        let fresh = tokio::task::spawn_blocking(marker_reboot_state)
+            .await
+            .unwrap_or(fast);
+        if REBOOT_PROBE_GEN.load(Ordering::Acquire) != generation {
+            return;
+        }
+        sink.update(Update::Reboot(RebootState {
+            required: staged.or(fresh.required),
+            lock: fresh.lock,
+        }));
+    });
+}
 
 /// One `/sys/class/backlight` device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -632,11 +765,18 @@ async fn handle(
         }
         Command::ReadRestartTargets => {
             sink.update(Update::RestartTargets(restart_targets(conn).await));
+            spawn_reboot_probe(sink.clone());
         }
         // Each may wait on a password, while locking and sleep go on.
         Command::RestartInto(into) => {
             let (conn, sink) = (conn.clone(), sink.clone());
             tokio::spawn(async move {
+                if let Some(reason) = reboot_lock_async().await {
+                    warn!(%reason, ?into, "restart blocked by /run/reboot-lock");
+                    spawn_reboot_probe(sink.clone());
+                    sink.event(Event::Failed(Failure::Session(SessionAction::Restart)));
+                    return;
+                }
                 if let Err(err) = restart_into(&conn, &into).await {
                     warn!(%err, ?into, "restarting elsewhere failed");
                     sink.event(Event::Failed(Failure::Session(SessionAction::Restart)));
@@ -647,6 +787,14 @@ async fn handle(
         Command::Session(action) => {
             let (conn, sink) = (conn.clone(), sink.clone());
             tokio::spawn(async move {
+                if matches!(action, SessionAction::Restart | SessionAction::PowerOff)
+                    && let Some(reason) = reboot_lock_async().await
+                {
+                    warn!(%reason, ?action, "session action blocked by /run/reboot-lock");
+                    spawn_reboot_probe(sink.clone());
+                    sink.event(Event::Failed(Failure::Session(action)));
+                    return;
+                }
                 if let Err(err) = session_action(&conn, action).await {
                     warn!(%err, ?action, "session action failed");
                     sink.event(Event::Failed(Failure::Session(action)));
@@ -754,5 +902,41 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         assert_eq!(find_backlight(tmp.path()), None);
         assert_eq!(find_backlight(&tmp.path().join("absent")), None);
+    }
+
+    #[test]
+    fn marker_reads_reason_or_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("reboot-lock");
+        assert_eq!(read_marker(&missing, "Reboot lock active"), None);
+
+        std::fs::write(&missing, "\n").expect("empty marker");
+        assert_eq!(
+            read_marker(&missing, "Reboot lock active").as_deref(),
+            Some("Reboot lock active")
+        );
+
+        std::fs::write(&missing, "  cargo\tbuild\nsecond line\n").expect("marker with reason");
+        assert_eq!(
+            read_marker(&missing, "Reboot lock active").as_deref(),
+            Some("cargo build")
+        );
+    }
+
+    #[test]
+    fn parses_staged_bootc_summary() {
+        assert_eq!(parse_staged_bootc(br#"{"status":{"staged":null}}"#), None);
+        assert_eq!(
+            parse_staged_bootc(br#"{"status":{"staged":{"image":{"imageDigest":"sha256:abc"}}}}"#)
+                .as_deref(),
+            Some("System update staged")
+        );
+        assert_eq!(
+            parse_staged_bootc(
+                br#"{"status":{"staged":{"image":{"version":"2026.12.15","imageDigest":"sha256:abc"}}}}"#
+            )
+            .as_deref(),
+            Some("System update staged (2026.12.15)")
+        );
     }
 }

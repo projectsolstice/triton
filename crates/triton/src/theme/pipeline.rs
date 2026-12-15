@@ -65,6 +65,8 @@ pub struct ThemeSyncPaths {
 pub struct ThemeSyncConfig {
     /// Root XDG config directory (e.g. `~/.config` or an ephemeral `TempDir`).
     pub config_root: PathBuf,
+    /// Root XDG state directory (e.g. `~/.local/state`) for `triton/palette.json`.
+    pub state_root: Option<PathBuf>,
     /// Whether to invoke `gsettings` when syncing under
     /// [`BackendMode::RealServices`].
     pub apply_gsettings: bool,
@@ -72,11 +74,12 @@ pub struct ThemeSyncConfig {
 
 impl ThemeSyncConfig {
     /// Production `--real-services` target: writes GTK3/4 `triton.css`,
-    /// `niri/triton/colors.kdl`, and updates GNOME `color-scheme` via
-    /// `gsettings`.
+    /// `niri/triton/colors.kdl`, `$XDG_STATE_HOME/triton/palette.json`, and
+    /// updates GNOME `color-scheme` via `gsettings`.
     pub fn real_services(config_root: PathBuf) -> Self {
         Self {
             config_root,
+            state_root: triton_services::xdg::state_home(),
             apply_gsettings: true,
         }
     }
@@ -87,8 +90,15 @@ impl ThemeSyncConfig {
     pub fn files_only(config_root: PathBuf) -> Self {
         Self {
             config_root,
+            state_root: None,
             apply_gsettings: false,
         }
+    }
+
+    /// Also emit `triton/palette.json` under `state_root`.
+    pub fn with_state_root(mut self, state_root: PathBuf) -> Self {
+        self.state_root = Some(state_root);
+        self
     }
 }
 
@@ -473,6 +483,17 @@ pub fn sync_config_files_for_bar(
         gtk4,
         niri_theme,
     })
+}
+
+/// Atomically write `<state_root>/triton/palette.json` with the active
+/// semantic Material 3 scheme and Ghostty/terminal ANSI palette.
+pub fn write_palette(
+    state_root: &Path,
+    scheme: &Scheme,
+    variant: Variant,
+) -> Result<PathBuf, ThemePipelineError> {
+    crate::theme::palette::write(state_root, scheme, variant)
+        .map_err(|(op, path, source)| ThemePipelineError::Io { op, path, source })
 }
 
 /// Write `content` to a sibling temp file, `fsync` it, and rename it over

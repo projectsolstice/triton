@@ -74,6 +74,7 @@ impl Pairing {
             action_id: String::new(),
             title: None,
             message,
+            context: None,
             user: String::new(),
             prompt: "PIN".to_owned(),
             echo: true,
