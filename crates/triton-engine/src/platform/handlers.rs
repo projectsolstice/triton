@@ -1,19 +1,22 @@
 //! The Wayland protocol handlers: SCTK's traits and the `Dispatch2` impls for
 //! the globals SCTK does not cover. Each turns an event into runtime state.
 
+use std::io::Write as _;
 use std::time::Instant;
 
 use smithay_client_toolkit::activation::{ActivationHandler, RequestData};
 use smithay_client_toolkit::background_effect::{BackgroundEffectHandler, BackgroundEffectState};
 use smithay_client_toolkit::compositor::CompositorHandler;
+use smithay_client_toolkit::data_device_manager::WritePipe;
 use smithay_client_toolkit::data_device_manager::data_device::DataDeviceHandler;
 use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
+use smithay_client_toolkit::data_device_manager::data_source::DataSourceHandler;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::client::protocol::{
-    wl_data_device, wl_data_device_manager::DndAction, wl_keyboard, wl_output, wl_pointer, wl_seat,
-    wl_surface,
+    wl_data_device, wl_data_device_manager::DndAction, wl_data_source, wl_keyboard, wl_output,
+    wl_pointer, wl_seat, wl_surface,
 };
 use smithay_client_toolkit::reexports::client::{Connection, Proxy as _, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
@@ -986,6 +989,84 @@ impl<A: ShellApp> DataOfferHandler for Runtime<A> {
         _qh: &QueueHandle<Self>,
         _offer: &mut DragOffer,
         _actions: DndAction,
+    ) {
+    }
+}
+
+impl<A: ShellApp> DataSourceHandler for Runtime<A> {
+    fn accept_mime(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &wl_data_source::WlDataSource,
+        _mime: Option<String>,
+    ) {
+    }
+
+    fn send_request(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        source: &wl_data_source::WlDataSource,
+        _mime: String,
+        mut fd: WritePipe,
+    ) {
+        let Some((active, text)) = &self.clipboard_source else {
+            return;
+        };
+        if active.inner() != source {
+            return;
+        }
+        let payload = text.clone().into_bytes();
+        // Write on a short-lived thread so a slow paste target can never stall
+        // the Wayland event loop.
+        if let Err(err) = std::thread::Builder::new()
+            .name("triton-clipboard-write".into())
+            .spawn(move || {
+                let _ = fd.write_all(&payload);
+            })
+        {
+            tracing::warn!(%err, "failed to spawn clipboard writer thread");
+        }
+    }
+
+    fn cancelled(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        source: &wl_data_source::WlDataSource,
+    ) {
+        if self
+            .clipboard_source
+            .as_ref()
+            .is_some_and(|(active, _)| active.inner() == source)
+        {
+            self.clipboard_source = None;
+        }
+    }
+
+    fn dnd_dropped(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &wl_data_source::WlDataSource,
+    ) {
+    }
+
+    fn dnd_finished(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &wl_data_source::WlDataSource,
+    ) {
+    }
+
+    fn action(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _source: &wl_data_source::WlDataSource,
+        _action: DndAction,
     ) {
     }
 }

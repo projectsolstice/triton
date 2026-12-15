@@ -54,6 +54,7 @@ use smithay_client_toolkit::activation::{ActivationState, RequestData};
 use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
 use smithay_client_toolkit::data_device_manager::data_device::DataDevice;
 use smithay_client_toolkit::data_device_manager::data_offer::DragOffer;
+use smithay_client_toolkit::data_device_manager::data_source::CopyPasteSource;
 use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::output::OutputState;
 use smithay_client_toolkit::reexports::calloop::channel as calloop_channel;
@@ -292,6 +293,8 @@ struct Runtime<A: ShellApp> {
     data_device_manager: Option<DataDeviceManagerState>,
     /// Per-seat `wl_data_device` instances.
     data_devices: Vec<(wl_seat::WlSeat, DataDevice)>,
+    /// Active Wayland clipboard selection owned by this client (`AppCommand::CopyClipboard`).
+    clipboard_source: Option<(CopyPasteSource, String)>,
     /// Active file drag-and-drop `(data_device_id, surface_id, logical_pos)` accepting `text/uri-list`.
     dnd_active: Option<(ObjectId, A::SurfaceId, (f32, f32))>,
     /// In-flight drop offers keyed by transfer ID so overlapping drops never finish the wrong offer.
@@ -491,6 +494,7 @@ impl<A: ShellApp> Runtime<A> {
             xdg_shell,
             data_device_manager,
             data_devices,
+            clipboard_source: None,
             dnd_active: None,
             dnd_pending_offers: HashMap::new(),
             next_dnd_transfer_id: 1,
@@ -610,6 +614,7 @@ impl<A: ShellApp> Runtime<A> {
                 }
                 AppCommand::RecordShortcut(id) => self.record_shortcut(id, qh),
                 AppCommand::RequestActivation(request) => self.request_activation(request, qh),
+                AppCommand::CopyClipboard(text) => self.copy_to_clipboard(text, qh),
                 AppCommand::SetReduceMotion(enabled) => {
                     if self.reduce_motion != enabled {
                         self.reduce_motion = enabled;
@@ -652,6 +657,34 @@ impl<A: ShellApp> Runtime<A> {
     fn deliver_token(&mut self, request: u64, token: Option<String>, qh: &QueueHandle<Self>) {
         let cmds = self.app.on_activation_token(request, token, Instant::now());
         self.flush_app_commands(cmds, qh, "activation token");
+    }
+
+    fn copy_to_clipboard(&mut self, text: String, qh: &QueueHandle<Self>) {
+        let Some(mgr) = &self.data_device_manager else {
+            tracing::warn!("wl_data_device_manager unavailable; cannot copy to clipboard");
+            return;
+        };
+        let dd = self
+            .seat
+            .as_ref()
+            .and_then(|active_seat| {
+                self.data_devices
+                    .iter()
+                    .find(|(seat, _)| seat == active_seat)
+                    .map(|(_, dd)| dd)
+            })
+            .or_else(|| self.data_devices.first().map(|(_, dd)| dd));
+        let Some(dd) = dd else {
+            tracing::warn!("no wl_data_device bound; cannot copy to clipboard");
+            return;
+        };
+        let serial = self.last_input.as_ref().map(|(s, _)| *s).unwrap_or(0);
+        let source = mgr.create_copy_paste_source(
+            qh,
+            ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"],
+        );
+        source.set_selection(dd, serial);
+        self.clipboard_source = Some((source, text));
     }
 
     fn flush_app_commands(

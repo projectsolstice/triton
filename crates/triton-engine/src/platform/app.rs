@@ -357,6 +357,8 @@ pub enum AppCommand<Id, Timer> {
     /// answer goes to [`ShellApp::on_activation_token`] with the same number.
     /// Issue it before removing the surface that was clicked.
     RequestActivation(u64),
+    /// Copy plain UTF-8 text to the Wayland clipboard (`wl_data_device` selection).
+    CopyClipboard(String),
     /// Exit the event loop cleanly.
     Quit,
 }
