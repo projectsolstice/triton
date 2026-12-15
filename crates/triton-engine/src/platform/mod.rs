@@ -290,6 +290,7 @@ struct SurfaceTag<Id>(Id);
 
 struct ActiveInputGrab<Id> {
     surface: Id,
+    pointer_locked: bool,
     inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     locked_pointer: Option<ZwpLockedPointerV1>,
     relative_pointer: Option<ZwpRelativePointerV1>,
@@ -611,29 +612,44 @@ impl<A: ShellApp> Runtime<A> {
             None
         };
         let (locked_pointer, relative_pointer) = if grab.lock_pointer {
-            let lock = match (&self.pointer_constraints, &self.pointer) {
-                (Some(constraints), Some(pointer)) => Some(constraints.lock_pointer(
-                    wl_surface,
-                    pointer,
-                    None,
-                    ConstraintLifetime::Persistent,
-                    qh,
-                    SurfaceTag(id),
-                )),
-                _ => None,
-            };
-            let rel = match (&self.relative_pointer_manager, &self.pointer) {
-                (Some(mgr), Some(pointer)) => {
-                    Some(mgr.get_relative_pointer(pointer, qh, SurfaceTag(id)))
+            match (
+                &self.pointer_constraints,
+                &self.relative_pointer_manager,
+                &self.pointer,
+            ) {
+                (Some(constraints), Some(mgr), Some(pointer)) => (
+                    Some(constraints.lock_pointer(
+                        wl_surface,
+                        pointer,
+                        None,
+                        ConstraintLifetime::Persistent,
+                        qh,
+                        SurfaceTag(id),
+                    )),
+                    Some(mgr.get_relative_pointer(pointer, qh, SurfaceTag(id))),
+                ),
+                _ => {
+                    tracing::warn!(
+                        "pointer lock requested but zwp_pointer_constraints_v1 or zwp_relative_pointer_v1 unavailable"
+                    );
+                    let qh_idle = qh.clone();
+                    self.loop_handle.insert_idle(move |rt| {
+                        let cmds = rt.app.on_raw_input(
+                            id,
+                            crate::ui::RawInputEvent::PointerLockChanged { locked: false },
+                            Instant::now(),
+                        );
+                        rt.flush_app_commands(cmds, &qh_idle, "pointer lock unavailable");
+                    });
+                    (None, None)
                 }
-                _ => None,
-            };
-            (lock, rel)
+            }
         } else {
             (None, None)
         };
         self.input_grab = Some(ActiveInputGrab {
             surface: id,
+            pointer_locked: false,
             inhibitor,
             locked_pointer,
             relative_pointer,

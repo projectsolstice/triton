@@ -31,12 +31,15 @@ use crate::platform::egl::DmaBufImporter;
 use crate::style::Rgba;
 use crate::text::{AtlasUpload, TextEngine};
 
-/// Uploaded `RGBA8` texture backing one [`ImageId`].
+/// Uploaded `RGBA8` or external DMA-BUF texture backing one [`ImageId`].
 #[derive(Debug)]
 struct ImageTexture {
     tex: glow::Texture,
     width: u32,
     height: u32,
+    /// `true` when backed by an external `EGLImage` DMA-BUF (never overwrite via
+    /// `glTexSubImage2D`; reallocate private storage when transitioning to CPU RGBA).
+    is_dmabuf: bool,
 }
 
 /// GLES3 shader programs and streaming instance buffers.
@@ -324,7 +327,18 @@ impl Gpu {
                 glow::TEXTURE_WRAP_T,
                 glow::CLAMP_TO_EDGE.cast_signed(),
             );
-            let res = importer.bind_to_current_texture_2d(data);
+            // Drain any pre-existing GL error before binding the external image.
+            while gl.get_error() != glow::NO_ERROR {}
+            let res = importer.bind_to_current_texture_2d(data).and_then(|()| {
+                let gl_err = gl.get_error();
+                if gl_err == glow::NO_ERROR {
+                    Ok(())
+                } else {
+                    Err(EngineError::Gpu(format!(
+                        "glEGLImageTargetTexture2DOES failed with GL error 0x{gl_err:04x}"
+                    )))
+                }
+            });
             gl.bind_texture(glow::TEXTURE_2D, None);
             match res {
                 Ok(()) => {
@@ -334,6 +348,7 @@ impl Gpu {
                             tex,
                             width: w,
                             height: h,
+                            is_dmabuf: true,
                         },
                     );
                 }
@@ -353,8 +368,14 @@ impl Gpu {
         let h = data.height.max(1);
         // SAFETY: Caller holds a current GLES3 context.
         unsafe {
-            if let Some(&ImageTexture { tex, width, height }) = self.image_textures.get(&id) {
-                if width == w && height == h {
+            if let Some(&ImageTexture {
+                tex,
+                width,
+                height,
+                is_dmabuf,
+            }) = self.image_textures.get(&id)
+            {
+                if !is_dmabuf && width == w && height == h {
                     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                     gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
                     gl.tex_sub_image_2d(
@@ -421,6 +442,7 @@ impl Gpu {
                     tex,
                     width: w,
                     height: h,
+                    is_dmabuf: false,
                 },
             );
         }

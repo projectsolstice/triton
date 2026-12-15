@@ -280,7 +280,7 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
     fn remove_capability(
         &mut self,
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
@@ -290,6 +290,16 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
             Capability::Keyboard => {
                 if let Some((_, Some(inhibitor))) = self.recording.take() {
                     inhibitor.destroy();
+                }
+                if let Some(grab) = self.input_grab.take() {
+                    let surface_id = grab.surface;
+                    grab.destroy();
+                    let cmds = self.app.on_raw_input(
+                        surface_id,
+                        RawInputEvent::InputGrabLost,
+                        Instant::now(),
+                    );
+                    self.flush_app_commands(cmds, qh, "input grab lost (keyboard removed)");
                 }
                 if let Some(keyboard) = self.keyboard.take()
                     && keyboard.version() >= 3
@@ -308,11 +318,22 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
             }
             Capability::Pointer => {
                 if let Some(grab) = &mut self.input_grab {
+                    let was_locked = grab.pointer_locked || grab.locked_pointer.is_some();
+                    grab.pointer_locked = false;
                     if let Some(rel) = grab.relative_pointer.take() {
                         rel.destroy();
                     }
                     if let Some(lock) = grab.locked_pointer.take() {
                         lock.destroy();
+                    }
+                    if was_locked {
+                        let surface_id = grab.surface;
+                        let cmds = self.app.on_raw_input(
+                            surface_id,
+                            RawInputEvent::PointerLockChanged { locked: false },
+                            Instant::now(),
+                        );
+                        self.flush_app_commands(cmds, qh, "pointer lock lost (pointer removed)");
                     }
                 }
                 if let Some(pointer) = self.pointer.take()
@@ -374,12 +395,23 @@ impl<A: ShellApp> KeyboardHandler for Runtime<A> {
     fn leave(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        if self.keyboard_surface == self.surface_id_for_wl(surface) {
+        let left_id = self.surface_id_for_wl(surface);
+        if let Some(id) = left_id
+            && self.input_grab.as_ref().is_some_and(|g| g.surface == id)
+            && let Some(grab) = self.input_grab.take()
+        {
+            grab.destroy();
+            let cmds = self
+                .app
+                .on_raw_input(id, RawInputEvent::InputGrabLost, Instant::now());
+            self.flush_app_commands(cmds, qh, "input grab lost (keyboard leave)");
+        }
+        if self.keyboard_surface == left_id {
             self.keyboard_surface = None;
             self.report_modifiers_on_enter = false;
             self.sync_text_input();
@@ -569,14 +601,60 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
                 }
                 PointerEventKind::Press { button, serial, .. } => {
                     self.last_input = Some((serial, event.surface.clone()));
-                    self.dispatch_ui_event_deferred(
-                        id,
-                        &InputEvent::PointerDown { x, y, button },
-                        qh,
-                    )
+                    let locked_here = self
+                        .input_grab
+                        .as_ref()
+                        .is_some_and(|g| g.surface == id && g.pointer_locked);
+                    if self.input_grab.as_ref().is_some_and(|g| g.surface == id) {
+                        let cmds = self.app.on_raw_input(
+                            id,
+                            RawInputEvent::PointerButton {
+                                x,
+                                y,
+                                button,
+                                pressed: true,
+                            },
+                            Instant::now(),
+                        );
+                        self.flush_app_commands(cmds, qh, "raw pointer press");
+                    }
+                    if locked_here {
+                        false
+                    } else {
+                        self.dispatch_ui_event_deferred(
+                            id,
+                            &InputEvent::PointerDown { x, y, button },
+                            qh,
+                        )
+                    }
                 }
                 PointerEventKind::Release { button, .. } => {
-                    self.dispatch_ui_event_deferred(id, &InputEvent::PointerUp { x, y, button }, qh)
+                    let locked_here = self
+                        .input_grab
+                        .as_ref()
+                        .is_some_and(|g| g.surface == id && g.pointer_locked);
+                    if self.input_grab.as_ref().is_some_and(|g| g.surface == id) {
+                        let cmds = self.app.on_raw_input(
+                            id,
+                            RawInputEvent::PointerButton {
+                                x,
+                                y,
+                                button,
+                                pressed: false,
+                            },
+                            Instant::now(),
+                        );
+                        self.flush_app_commands(cmds, qh, "raw pointer release");
+                    }
+                    if locked_here {
+                        false
+                    } else {
+                        self.dispatch_ui_event_deferred(
+                            id,
+                            &InputEvent::PointerUp { x, y, button },
+                            qh,
+                        )
+                    }
                 }
                 PointerEventKind::Axis {
                     vertical,
@@ -597,6 +675,7 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
                     } else {
                         (horizontal.absolute * (120.0 / 15.0)).round() as i32
                     };
+                    let grabbed_here = self.input_grab.as_ref().is_some_and(|g| g.surface == id);
                     if v120 != 0 || h120 != 0 {
                         let cmds = self.app.on_raw_input(
                             id,
@@ -610,24 +689,28 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
                         );
                         self.flush_app_commands(cmds, qh, "axis_value120");
                     }
-                    let dy = scroll_delta_px(vertical);
-                    let dx = scroll_delta_px(horizontal);
-                    let mut dirty = false;
-                    if dy.abs() > 0.01 {
-                        dirty |= self.dispatch_ui_event_deferred(
-                            id,
-                            &InputEvent::Scroll { x, y, delta_y: dy },
-                            qh,
-                        );
+                    if grabbed_here {
+                        false
+                    } else {
+                        let dy = scroll_delta_px(vertical);
+                        let dx = scroll_delta_px(horizontal);
+                        let mut dirty = false;
+                        if dy.abs() > 0.01 {
+                            dirty |= self.dispatch_ui_event_deferred(
+                                id,
+                                &InputEvent::Scroll { x, y, delta_y: dy },
+                                qh,
+                            );
+                        }
+                        if dx.abs() > 0.01 {
+                            dirty |= self.dispatch_ui_event_deferred(
+                                id,
+                                &InputEvent::ScrollX { x, y, delta_x: dx },
+                                qh,
+                            );
+                        }
+                        dirty
                     }
-                    if dx.abs() > 0.01 {
-                        dirty |= self.dispatch_ui_event_deferred(
-                            id,
-                            &InputEvent::ScrollX { x, y, delta_x: dx },
-                            qh,
-                        );
-                    }
-                    dirty
                 }
             };
             if dirty && !dirty_surfaces.contains(&id) {
@@ -764,6 +847,11 @@ impl<A: ShellApp> Dispatch2<ZwpLockedPointerV1, Runtime<A>> for SurfaceTag<A::Su
             zwp_locked_pointer_v1::Event::Unlocked => false,
             _ => return,
         };
+        if let Some(grab) = &mut rt.input_grab
+            && grab.surface == self.0
+        {
+            grab.pointer_locked = locked;
+        }
         let cmds = rt.app.on_raw_input(
             self.0,
             RawInputEvent::PointerLockChanged { locked },

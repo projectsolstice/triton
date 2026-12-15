@@ -63,6 +63,14 @@ pub enum RawInputEvent {
     /// Absolute logical pointer position on a grabbed surface (emitted while
     /// [`crate::AppCommand::SetInputGrab`] is active with `lock_pointer: false`).
     PointerMotion { x: f32, y: f32 },
+    /// Raw pointer button press/release on a grabbed surface (consumed before
+    /// host UI widgets when the pointer is locked).
+    PointerButton {
+        x: f32,
+        y: f32,
+        button: u32,
+        pressed: bool,
+    },
     /// Relative pointer motion from `zwp_relative_pointer_v1` (typically while
     /// the pointer is locked via [`crate::AppCommand::SetInputGrab`]).
     RelativeMotion {
@@ -81,6 +89,9 @@ pub enum RawInputEvent {
     },
     /// Compositor granted or revoked the `zwp_locked_pointer_v1` constraint.
     PointerLockChanged { locked: bool },
+    /// Active input grab was revoked due to keyboard focus loss, capability
+    /// removal, or surface teardown; apps should synthesize key/button releases.
+    InputGrabLost,
 }
 
 /// Keyboard modifiers held at a moment (see [`InteractionState::modifiers`]).

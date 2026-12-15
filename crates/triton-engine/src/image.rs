@@ -31,10 +31,13 @@ pub struct DmaBufPlane {
 /// `EGL_EXT_image_dma_buf_import` → `GL_TEXTURE_2D`.
 #[derive(Debug)]
 pub struct DmaBufData {
-    /// Image width in pixels (always `> 0`).
+    /// Backing buffer width in pixels (always `> 0`).
     pub width: u32,
-    /// Image height in pixels (always `> 0`).
+    /// Backing buffer height in pixels (always `> 0`).
     pub height: u32,
+    /// Optional visible sub-rectangle `[x, y, w, h]` within the backing buffer
+    /// (for multi-plane `ScanoutDMABUF2` crop regions).
+    pub crop: Option<[u32; 4]>,
     /// DRM fourcc pixel format code (e.g. `DRM_FORMAT_XRGB8888`, `DRM_FORMAT_ARGB8888`).
     pub fourcc: u32,
     /// DRM format modifier (use [`DRM_FORMAT_MOD_INVALID`] when implicit/unspecified).
@@ -67,11 +70,43 @@ impl DmaBufData {
         Some(Self {
             width,
             height,
+            crop: None,
             fourcc,
             modifier,
             y0_top,
             planes,
         })
+    }
+
+    /// Attach a validated visible crop rectangle `[x, y, w, h]` within the
+    /// backing `(width, height)` buffer.
+    #[must_use]
+    pub fn with_crop(mut self, x: u32, y: u32, w: u32, h: u32) -> Self {
+        if w > 0
+            && h > 0
+            && x.saturating_add(w) <= self.width
+            && y.saturating_add(h) <= self.height
+            && (x != 0 || y != 0 || w != self.width || h != self.height)
+        {
+            self.crop = Some([x, y, w, h]);
+        }
+        self
+    }
+
+    /// Visible `(width, height)` of this DMA-BUF after applying any crop.
+    #[must_use]
+    pub fn visible_dimensions(&self) -> (u32, u32) {
+        self.crop
+            .map_or((self.width, self.height), |[_, _, w, h]| (w, h))
+    }
+
+    /// Normalized `[u0, v0, uw, vh]` crop rectangle in `0.0..=1.0`, if cropped.
+    #[must_use]
+    pub fn normalized_crop(&self) -> Option<[f32; 4]> {
+        let [x, y, w, h] = self.crop?;
+        let bw = self.width as f32;
+        let bh = self.height as f32;
+        Some([x as f32 / bw, y as f32 / bh, w as f32 / bw, h as f32 / bh])
     }
 
     /// Convenience constructor for a single-plane DMA-BUF (such as QEMU `ScanoutDMABUF`).
@@ -189,6 +224,8 @@ pub struct ImageStore {
     /// Images whose GPU texture has row 0 at the bottom (`y0_top == false`) and
     /// therefore need vertical UV inversion when painted.
     y_flipped: HashSet<ImageId>,
+    /// Optional normalized `[u0, v0, uw, vh]` crop region within a larger backing texture.
+    crops: HashMap<ImageId, [f32; 4]>,
     /// SHA-256 content digest -> cached texture entry for deduplication & LRU eviction.
     cache_by_hash: HashMap<[u8; 32], CacheEntry>,
     /// Reverse index (`ImageId` -> content digest) for O(1) `touch`, `update`, and `remove`.
@@ -216,6 +253,7 @@ impl ImageStore {
             pending_dmabufs: Vec::new(),
             pending_deletions: Vec::new(),
             y_flipped: HashSet::new(),
+            crops: HashMap::new(),
             cache_by_hash: HashMap::new(),
             hash_by_id: HashMap::new(),
             cache_bytes: 0,
@@ -316,11 +354,16 @@ impl ImageStore {
     pub fn insert_dmabuf(&mut self, data: DmaBufData) -> ImageId {
         let id = ImageId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        self.dimensions.insert(id, (data.width, data.height));
+        self.dimensions.insert(id, data.visible_dimensions());
         if data.y0_top {
             self.y_flipped.remove(&id);
         } else {
             self.y_flipped.insert(id);
+        }
+        if let Some(crop) = data.normalized_crop() {
+            self.crops.insert(id, crop);
+        } else {
+            self.crops.remove(&id);
         }
         self.bump(id);
         self.pending_dmabufs.push((id, data));
@@ -338,11 +381,16 @@ impl ImageStore {
         {
             self.cache_bytes = self.cache_bytes.saturating_sub(entry.bytes);
         }
-        *dims = (data.width, data.height);
+        *dims = data.visible_dimensions();
         if data.y0_top {
             self.y_flipped.remove(&id);
         } else {
             self.y_flipped.insert(id);
+        }
+        if let Some(crop) = data.normalized_crop() {
+            self.crops.insert(id, crop);
+        } else {
+            self.crops.remove(&id);
         }
         self.bump(id);
         self.pending_uploads
@@ -377,6 +425,13 @@ impl ImageStore {
     #[must_use]
     pub fn is_y_flipped(&self, id: ImageId) -> bool {
         self.y_flipped.contains(&id)
+    }
+
+    /// Normalized `[u0, v0, uw, vh]` crop region for `id`, if it displays a
+    /// sub-rectangle of a larger backing texture.
+    #[must_use]
+    pub fn crop_uv(&self, id: ImageId) -> Option<[f32; 4]> {
+        self.crops.get(&id).copied()
     }
 
     /// Insert a new image, allocating a fresh [`ImageId`] and queuing a GPU upload.
@@ -417,6 +472,7 @@ impl ImageStore {
         }
         *dims = (data.width, data.height);
         self.y_flipped.remove(&id);
+        self.crops.remove(&id);
         self.pending_dmabufs
             .retain(|(queued_id, _)| *queued_id != id);
         self.bump(id);
@@ -446,6 +502,7 @@ impl ImageStore {
         }
         self.revisions.remove(&id);
         self.y_flipped.remove(&id);
+        self.crops.remove(&id);
         self.pending_uploads
             .retain(|(queued_id, _)| *queued_id != id);
         self.pending_dmabufs

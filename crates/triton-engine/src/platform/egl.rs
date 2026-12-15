@@ -141,7 +141,14 @@ impl DmaBufImporter {
             data.fourcc.cast_signed(),
         ]);
 
-        let use_modifier = self.has_modifiers && data.modifier != DRM_FORMAT_MOD_INVALID;
+        let has_explicit_modifier = data.modifier != DRM_FORMAT_MOD_INVALID;
+        if has_explicit_modifier && data.modifier != 0 && !self.has_modifiers {
+            return Err(EngineError::Egl(format!(
+                "DMA-BUF requires non-linear modifier 0x{:016x}, but EGL_EXT_image_dma_buf_import_modifiers is unavailable",
+                data.modifier
+            )));
+        }
+        let use_modifier = self.has_modifiers && has_explicit_modifier;
         let mod_lo = (data.modifier as u32).cast_signed();
         let mod_hi = ((data.modifier >> 32) as u32).cast_signed();
 
