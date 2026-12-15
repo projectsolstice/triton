@@ -391,7 +391,6 @@ pub(crate) async fn run(conn: Connection, mut commands: mpsc::Receiver<Command>,
         warn!(%err, "cannot be the notification server; is another daemon running?");
         return;
     }
-    tokio::spawn(updates::run(conn.clone()));
     let emitter = match SignalEmitter::new(&conn, PATH) {
         Ok(emitter) => emitter,
         Err(err) => {
@@ -399,11 +398,13 @@ pub(crate) async fn run(conn: Connection, mut commands: mpsc::Receiver<Command>,
             return;
         }
     };
+    let updates_task = tokio::spawn(updates::run(conn.clone()));
     while let Some(command) = commands.recv().await {
         if let Err(err) = signal(&emitter, &open, command).await {
             debug!(%err, "notification signal failed");
         }
     }
+    updates_task.abort();
 }
 
 #[cfg(test)]
