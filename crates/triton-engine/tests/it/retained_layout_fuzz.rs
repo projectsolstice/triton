@@ -270,6 +270,8 @@ fn run(seed: u64, frames: usize) {
                 scale: 1.25,
                 window_focused: true,
                 window_tiled: false,
+                window_fullscreen: false,
+                window_maximized: false,
                 interaction: &interaction,
                 state: &mut triton_engine::WidgetStateStore::new(),
                 scope: None,

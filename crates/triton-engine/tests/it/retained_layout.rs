@@ -84,6 +84,8 @@ fn retained_layout_matches_fresh_layout_across_structural_changes() {
                 scale: 1.5,
                 window_focused: true,
                 window_tiled: false,
+                window_fullscreen: false,
+                window_maximized: false,
                 interaction: &interaction,
                 state: &mut triton_engine::WidgetStateStore::new(),
                 scope: None,

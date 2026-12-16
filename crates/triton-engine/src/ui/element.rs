@@ -99,11 +99,17 @@ impl Default for ScrollbarStyle {
 /// A click callback: what a click on an element (or a kit control's spec)
 /// sends. Any `Fn() -> M` converts into one, and its `Debug` prints only the
 /// type name, so a spec holding one can derive `Debug`.
-pub struct ClickHandler<M>(Box<dyn Fn() -> M>);
+pub struct ClickHandler<M>(std::rc::Rc<dyn Fn() -> M>);
+
+impl<M> Clone for ClickHandler<M> {
+    fn clone(&self) -> Self {
+        Self(std::rc::Rc::clone(&self.0))
+    }
+}
 
 impl<M> ClickHandler<M> {
     pub fn new(f: impl Fn() -> M + 'static) -> Self {
-        Self(Box::new(f))
+        Self(std::rc::Rc::new(f))
     }
 
     /// The message this click sends.
@@ -167,6 +173,8 @@ pub struct Handlers<M> {
     pub on_secondary_click: Option<ClickHandler<M>>,
     /// Middle button click.
     pub on_middle_click: Option<ClickHandler<M>>,
+    /// Mouse back (`BTN_SIDE`) button click.
+    pub on_back_click: Option<ClickHandler<M>>,
     pub on_drag_gesture: Option<DragGestureHandler<M>>,
     pub on_drag_local: Option<LocalDragHandler>,
     pub on_key: Option<KeyHandler<M>>,
@@ -190,6 +198,7 @@ impl<M> Default for Handlers<M> {
             on_pointer_down_local: None,
             on_secondary_click: None,
             on_middle_click: None,
+            on_back_click: None,
             on_drag_gesture: None,
             on_drag_local: None,
             on_key: None,
@@ -219,7 +228,8 @@ impl<M> Handlers<M> {
             }
             PointerButton::Secondary => self.on_secondary_click.is_some(),
             PointerButton::Middle => self.on_middle_click.is_some(),
-            PointerButton::Other(_) => false,
+            PointerButton::Back => self.on_back_click.is_some(),
+            PointerButton::Forward | PointerButton::Other(_) => false,
         }
     }
 
@@ -230,6 +240,7 @@ impl<M> Handlers<M> {
             || self.on_pointer_down_local.is_some()
             || self.on_secondary_click.is_some()
             || self.on_middle_click.is_some()
+            || self.on_back_click.is_some()
             || self.on_drag_gesture.is_some()
             || self.on_drag_local.is_some()
     }
@@ -254,6 +265,7 @@ impl<M> std::fmt::Debug for Handlers<M> {
             )
             .field("on_secondary_click", &self.on_secondary_click.is_some())
             .field("on_middle_click", &self.on_middle_click.is_some())
+            .field("on_back_click", &self.on_back_click.is_some())
             .field("on_drag_gesture", &self.on_drag_gesture.is_some())
             .field("on_drag_local", &self.on_drag_local.is_some())
             .field("on_key", &self.on_key.is_some())
@@ -1078,6 +1090,13 @@ impl<M> Element<M> {
     /// Middle-button click.
     pub fn on_middle_click(mut self, f: impl Into<ClickHandler<M>>) -> Self {
         self.handlers.on_middle_click = Some(f.into());
+        self.captures_input = true;
+        self
+    }
+
+    /// Mouse back (`BTN_SIDE`) click (e.g. for `NavigationView` back pop).
+    pub fn on_back_click(mut self, f: impl Into<ClickHandler<M>>) -> Self {
+        self.handlers.on_back_click = Some(f.into());
         self.captures_input = true;
         self
     }

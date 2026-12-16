@@ -54,6 +54,7 @@ pub struct HitEntry<M> {
     pub on_pointer_down_local: Option<LocalPointerDownHandler>,
     pub on_secondary_click: Option<ClickHandler<M>>,
     pub on_middle_click: Option<ClickHandler<M>>,
+    pub on_back_click: Option<ClickHandler<M>>,
     pub on_drag_gesture: Option<DragGestureHandler<M>>,
     pub on_drag_local: Option<LocalDragHandler>,
     pub on_key: Option<KeyHandler<M>>,
@@ -102,6 +103,7 @@ impl<M> HitEntry<M> {
             || self.on_pointer_down_local.is_some()
             || self.on_secondary_click.is_some()
             || self.on_middle_click.is_some()
+            || self.on_back_click.is_some()
             || self.is_draggable()
             || self.focusable
             || self.input_opaque
@@ -120,7 +122,8 @@ impl<M> HitEntry<M> {
             }
             PointerButton::Secondary => self.on_secondary_click.is_some(),
             PointerButton::Middle => self.on_middle_click.is_some(),
-            PointerButton::Other(_) => false,
+            PointerButton::Back => self.on_back_click.is_some(),
+            PointerButton::Forward | PointerButton::Other(_) => false,
         }
     }
 
@@ -129,7 +132,8 @@ impl<M> HitEntry<M> {
             PointerButton::Primary => self.on_click.as_ref(),
             PointerButton::Secondary => self.on_secondary_click.as_ref(),
             PointerButton::Middle => self.on_middle_click.as_ref(),
-            PointerButton::Other(_) => None,
+            PointerButton::Back => self.on_back_click.as_ref(),
+            PointerButton::Forward | PointerButton::Other(_) => None,
         }
     }
 
