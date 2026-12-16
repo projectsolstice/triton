@@ -54,6 +54,7 @@ pub struct HitEntry<M> {
     pub on_pointer_down_local: Option<LocalPointerDownHandler>,
     pub on_secondary_click: Option<ClickHandler<M>>,
     pub on_middle_click: Option<ClickHandler<M>>,
+    pub on_back_click: Option<ClickHandler<M>>,
     pub on_drag_gesture: Option<DragGestureHandler<M>>,
     pub on_drag_local: Option<LocalDragHandler>,
     pub on_key: Option<KeyHandler<M>>,
@@ -102,6 +103,7 @@ impl<M> HitEntry<M> {
             || self.on_pointer_down_local.is_some()
             || self.on_secondary_click.is_some()
             || self.on_middle_click.is_some()
+            || self.on_back_click.is_some()
             || self.is_draggable()
             || self.focusable
             || self.input_opaque
@@ -120,7 +122,8 @@ impl<M> HitEntry<M> {
             }
             PointerButton::Secondary => self.on_secondary_click.is_some(),
             PointerButton::Middle => self.on_middle_click.is_some(),
-            PointerButton::Other(_) => false,
+            PointerButton::Back => self.on_back_click.is_some(),
+            PointerButton::Forward | PointerButton::Other(_) => false,
         }
     }
 
@@ -129,7 +132,8 @@ impl<M> HitEntry<M> {
             PointerButton::Primary => self.on_click.as_ref(),
             PointerButton::Secondary => self.on_secondary_click.as_ref(),
             PointerButton::Middle => self.on_middle_click.as_ref(),
-            PointerButton::Other(_) => None,
+            PointerButton::Back => self.on_back_click.as_ref(),
+            PointerButton::Forward | PointerButton::Other(_) => None,
         }
     }
 
@@ -571,6 +575,18 @@ impl<M> BuiltFrame<M> {
         interaction: &mut InteractionState,
         state: &mut WidgetStateStore,
     ) -> DispatchResult<M> {
+        self.dispatch_event_with_state_at(event, interaction, state, Instant::now())
+    }
+
+    /// Dispatch an [`InputEvent`] at an explicit event timestamp `now` (used by
+    /// the Wayland runtime and headless deterministic clock).
+    pub fn dispatch_event_with_state_at(
+        &self,
+        event: &InputEvent,
+        interaction: &mut InteractionState,
+        state: &mut WidgetStateStore,
+        now: Instant,
+    ) -> DispatchResult<M> {
         let mut msgs = Vec::new();
         let mut actions: Vec<EngineAction> = Vec::new();
         let mut dirty = false;
@@ -612,6 +628,7 @@ impl<M> BuiltFrame<M> {
                                 interaction,
                                 actions: &mut actions,
                                 dirty: false,
+                                now,
                             };
                             on_local(ev, &mut cx);
                         }
@@ -642,6 +659,7 @@ impl<M> BuiltFrame<M> {
                         interaction,
                         actions: &mut actions,
                         dirty: false,
+                        now,
                     };
                     self.emit_hover_changes(
                         &old_keys,
@@ -690,6 +708,7 @@ impl<M> BuiltFrame<M> {
                                 interaction,
                                 actions: &mut actions,
                                 dirty: false,
+                                now,
                             };
                             on_local(ev, &mut cx);
                         }
@@ -712,6 +731,7 @@ impl<M> BuiltFrame<M> {
                         interaction,
                         actions: &mut actions,
                         dirty: false,
+                        now,
                     };
                     self.emit_hover_changes(&old_keys, &[], &mut msgs, &mut cx);
                     dirty = true;
@@ -742,6 +762,7 @@ impl<M> BuiltFrame<M> {
                         interaction,
                         actions: &mut actions,
                         dirty: false,
+                        now,
                     };
                     ov.dismiss.fire(&mut cx, &mut msgs);
                     dirty |= cx.dirty;
@@ -814,6 +835,7 @@ impl<M> BuiltFrame<M> {
                         interaction,
                         actions: &mut actions,
                         dirty: false,
+                        now,
                     };
                     on_down(
                         PointerDownLocal {
@@ -843,6 +865,7 @@ impl<M> BuiltFrame<M> {
                             interaction,
                             actions: &mut actions,
                             dirty: false,
+                            now,
                         };
                         on_local(ev, &mut cx);
                     }
@@ -901,6 +924,7 @@ impl<M> BuiltFrame<M> {
                                 interaction,
                                 actions: &mut actions,
                                 dirty: false,
+                                now,
                             };
                             on_local(ev, &mut cx);
                         }
@@ -916,6 +940,7 @@ impl<M> BuiltFrame<M> {
                                 interaction,
                                 actions: &mut actions,
                                 dirty: false,
+                                now,
                             };
                             fire_primary_click(entry, &mut cx, &mut msgs);
                             dirty |= cx.dirty;
@@ -936,6 +961,7 @@ impl<M> BuiltFrame<M> {
                             interaction,
                             actions: &mut actions,
                             dirty: false,
+                            now,
                         };
                         fire_primary_click(entry, &mut cx, &mut msgs);
                         dirty |= cx.dirty;
@@ -995,6 +1021,7 @@ impl<M> BuiltFrame<M> {
                         interaction,
                         actions: &mut actions,
                         dirty: false,
+                        now,
                     };
                     ov.dismiss.fire(&mut cx, &mut msgs);
                     dirty |= cx.dirty;
@@ -1009,6 +1036,7 @@ impl<M> BuiltFrame<M> {
                     interaction,
                     actions: &mut actions,
                     dirty: false,
+                    now,
                 };
                 if let Some(m) = self.route_focused_key(event, &mut cx) {
                     msgs.push(m);
@@ -1041,6 +1069,7 @@ impl<M> BuiltFrame<M> {
                     interaction,
                     actions: &mut actions,
                     dirty: false,
+                    now,
                 };
                 if let Some(m) = self.route_key(event, &mut cx) {
                     msgs.push(m);
@@ -1054,6 +1083,7 @@ impl<M> BuiltFrame<M> {
                     interaction,
                     actions: &mut actions,
                     dirty: false,
+                    now,
                 };
                 if let Some(m) = self.route_focused_key(event, &mut cx) {
                     msgs.push(m);

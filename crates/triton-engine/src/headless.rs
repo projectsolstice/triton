@@ -24,7 +24,7 @@ use crate::style::{Rect, Rgba};
 use crate::text::TextEngine;
 use crate::ui::{
     BuiltFrame, Element, EngineAction, InputEvent, InteractionState, Key, LayoutTree, Modifiers,
-    NodeKey, PointerButton, ScrollAlign, WidgetStateStore,
+    NodeKey, PointerButton, ResizeEdge, ScrollAlign, WidgetStateStore,
 };
 
 /// Default left mouse button code (Linux `BTN_LEFT`).
@@ -40,6 +40,13 @@ pub struct HeadlessSession<M> {
     reduce_motion: bool,
     window_focused: bool,
     window_tiled: bool,
+    window_fullscreen: bool,
+    window_maximized: bool,
+    close_requested: bool,
+    move_requests: u32,
+    resize_requests: Vec<ResizeEdge>,
+    minimize_requests: u32,
+    scheduled_redraw: Option<Instant>,
     interaction: InteractionState,
     widget_state: WidgetStateStore,
     clipboard: Option<String>,
@@ -74,6 +81,13 @@ impl<M> HeadlessSession<M> {
             reduce_motion: false,
             window_focused: true,
             window_tiled: false,
+            window_fullscreen: false,
+            window_maximized: false,
+            close_requested: false,
+            move_requests: 0,
+            resize_requests: Vec::new(),
+            minimize_requests: 0,
+            scheduled_redraw: None,
             interaction: InteractionState::default(),
             widget_state: WidgetStateStore::new(),
             clipboard: None,
@@ -135,6 +149,60 @@ impl<M> HeadlessSession<M> {
 
     pub fn set_window_tiled(&mut self, tiled: bool) {
         self.window_tiled = tiled;
+    }
+
+    pub fn window_fullscreen(&self) -> bool {
+        self.window_fullscreen
+    }
+
+    pub fn set_window_fullscreen(&mut self, fullscreen: bool) {
+        self.window_fullscreen = fullscreen;
+    }
+
+    pub fn window_maximized(&self) -> bool {
+        self.window_maximized
+    }
+
+    pub fn set_window_maximized(&mut self, maximized: bool) {
+        self.window_maximized = maximized;
+    }
+
+    pub fn close_requested(&self) -> bool {
+        self.close_requested
+    }
+
+    pub fn move_requests(&self) -> u32 {
+        self.move_requests
+    }
+
+    pub fn resize_requests(&self) -> &[ResizeEdge] {
+        &self.resize_requests
+    }
+
+    pub fn minimize_requests(&self) -> u32 {
+        self.minimize_requests
+    }
+
+    /// Earliest widget-scheduled one-shot redraw deadline, if any.
+    pub fn scheduled_redraw(&self) -> Option<Instant> {
+        self.scheduled_redraw
+    }
+
+    /// Advance the virtual clock by `dt` and re-render ONLY if a widget-scheduled
+    /// redraw deadline has expired. Returns `true` if a redraw occurred.
+    pub fn advance_and_flush_redraws(
+        &mut self,
+        dt: Duration,
+        mut view: impl FnMut(&mut ViewContext<'_>) -> Element<M>,
+    ) -> bool {
+        self.now += dt;
+        if self.scheduled_redraw.is_some_and(|at| at <= self.now) {
+            self.scheduled_redraw = None;
+            let _ = self.render(&mut view);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn interaction(&self) -> &InteractionState {
@@ -356,6 +424,8 @@ impl<M> HeadlessSession<M> {
             scale: self.scale,
             window_focused: self.window_focused,
             window_tiled: self.window_tiled,
+            window_fullscreen: self.window_fullscreen,
+            window_maximized: self.window_maximized,
             interaction: &self.interaction,
             state: &mut self.widget_state,
             scope: None,
@@ -370,6 +440,12 @@ impl<M> HeadlessSession<M> {
         self.anim.end_frame();
         self.widget_state
             .end_frame_with_mounted(&self.frame.mounted_keys);
+        if let Some(at) = self.widget_state.take_scheduled_redraw() {
+            self.scheduled_redraw = Some(match self.scheduled_redraw {
+                Some(prev) => prev.min(at),
+                None => at,
+            });
+        }
         let _scroll_changed = self.frame.commit_scroll(&mut self.interaction);
         let _focus_changed = self.frame.sync_focus(&mut self.interaction);
         if let Some((px, py)) = self.interaction.pointer_pos {
@@ -435,10 +511,11 @@ impl<M> HeadlessSession<M> {
 
     /// Dispatch a raw [`InputEvent`], also returning whether interaction state changed.
     pub fn dispatch_dirty(&mut self, event: &InputEvent) -> (Vec<M>, bool) {
-        let res = self.frame.dispatch_event_with_state(
+        let res = self.frame.dispatch_event_with_state_at(
             event,
             &mut self.interaction,
             &mut self.widget_state,
+            self.now,
         );
         let mut messages = res.messages;
         let mut dirty = res.dirty;
@@ -459,13 +536,42 @@ impl<M> HeadlessSession<M> {
                     self.interaction.request_scroll_into_view(key);
                     dirty = true;
                 }
+                EngineAction::StartWindowMove => {
+                    self.move_requests += 1;
+                }
+                EngineAction::StartWindowResize(edge) => {
+                    self.resize_requests.push(edge);
+                }
+                EngineAction::ToggleMaximized => {
+                    self.window_maximized = !self.window_maximized;
+                    dirty = true;
+                }
+                EngineAction::ToggleFullscreen => {
+                    self.window_fullscreen = !self.window_fullscreen;
+                    dirty = true;
+                }
+                EngineAction::MinimizeWindow => {
+                    self.minimize_requests += 1;
+                }
+                EngineAction::CloseWindow => {
+                    self.close_requested = true;
+                    dirty = true;
+                }
+                EngineAction::ScheduleRedraw(delay) => {
+                    let at = self.now + delay;
+                    self.scheduled_redraw = Some(match self.scheduled_redraw {
+                        Some(prev) => prev.min(at),
+                        None => at,
+                    });
+                }
             }
         }
         if requested_paste && let Some(clip) = self.clipboard.clone() {
-            let paste_res = self.frame.dispatch_event_with_state(
+            let paste_res = self.frame.dispatch_event_with_state_at(
                 &InputEvent::Paste(clip),
                 &mut self.interaction,
                 &mut self.widget_state,
+                self.now,
             );
             messages.extend(paste_res.messages);
             dirty |= paste_res.dirty;

@@ -2071,6 +2071,7 @@ dependencies = [
 name = "triton-kit"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde_json",
  "triton-design",
  "triton-engine",
