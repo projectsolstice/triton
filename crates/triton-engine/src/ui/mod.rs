@@ -8,25 +8,41 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 mod element;
+mod focus;
 mod frame;
 mod input;
 mod interaction;
 mod layout;
+mod overlay;
 mod paint;
 pub mod reorder;
+mod state;
+mod virtual_scroll;
 
 pub use element::{
-    BlurRect, ClickHandler, DragGestureHandler, Element, ElementContent, Handlers, HoverHandler,
-    KeyHandler, PathContent, ScrollHandler, ScrollbarStyle, TextAlign, TextOverflow, VisualStyle,
-    box_, col, icon, image, path, polyline, row, text,
+    BlurRect, ClickActionHandler, ClickHandler, CursorShape, DragGestureHandler, Element,
+    ElementContent, Handlers, HoverHandler, KeyActionHandler, KeyHandler, LocalClickHandler,
+    LocalDragHandler, LocalHoverHandler, LocalKeyHandler, LocalPointerDownHandler, PathContent,
+    PointerDownLocal, ScrollHandler, ScrollbarStyle, TextAlign, TextOverflow, VisualStyle, box_,
+    col, icon, image, path, polyline, row, text,
 };
+pub use focus::{FocusNode, Shortcut, ShortcutBinding};
 pub use frame::{BuiltFrame, HitEntry, NodeFlags, NodeInfo, NodeKind, ScrollUpdate};
 pub use input::{
     Chord, DragEvent, DragPhase, InputEvent, Key, Modifiers, PointerButton, RawInputEvent,
     ScrollDelta,
 };
-pub use interaction::{InteractionState, ScrollAlign};
+pub use interaction::{InteractionState, ScrollAlign, ScrollMetrics};
 pub use layout::{LayoutTree, layout_and_paint, measure_tree, measure_tree_keyed};
+pub use overlay::{
+    ActiveOverlay, OverlayAlign, OverlayAnchor, OverlayDismiss, OverlayLayer, OverlayPlacement,
+    OverlaySpec, place_overlay,
+};
+pub use state::{DispatchResult, EngineAction, LocalEventCtx, WidgetStateStore};
+pub use virtual_scroll::{
+    VirtualGrid, VirtualList, VirtualScrollState, virtual_grid, virtual_list,
+    virtual_list_variable, virtual_scroll_to_index,
+};
 
 /// Stable widget identity used for hover, press, drag, focus, and scroll state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,8 +50,13 @@ pub struct NodeKey(pub u64);
 
 impl NodeKey {
     pub fn named(s: &str) -> Self {
+        Self::from_hash(s)
+    }
+
+    /// Hash any `Hash` value into a [`NodeKey`].
+    pub fn from_hash(value: impl Hash) -> Self {
         let mut h = DefaultHasher::new();
-        s.hash(&mut h);
+        value.hash(&mut h);
         Self(h.finish())
     }
 

@@ -1,8 +1,64 @@
 //! The per-surface interaction state the runtime keeps between frames.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
-use super::{Modifiers, NodeKey, PointerButton};
+use super::{CursorShape, Modifiers, NodeKey, PointerButton};
+
+/// Live scroll geometry and edge flags recorded for a scroll container during
+/// the most recent paint pass (and kept in sync as the user scrolls).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScrollMetrics {
+    pub offset_y: f32,
+    pub max_scroll_y: f32,
+    pub viewport_h: f32,
+    pub content_h: f32,
+    pub offset_x: f32,
+    pub max_scroll_x: f32,
+    pub viewport_w: f32,
+    pub content_w: f32,
+}
+
+impl ScrollMetrics {
+    /// Whether the vertical scroll position is at (or within 0.5 px of) the top edge.
+    pub fn is_scrolled_top(&self) -> bool {
+        self.offset_y <= 0.5
+    }
+
+    /// Whether the vertical scroll position is at (or within 0.5 px of) the bottom edge.
+    pub fn is_scrolled_bottom(&self) -> bool {
+        self.offset_y >= (self.max_scroll_y - 0.5).max(0.0)
+    }
+
+    /// Whether the horizontal scroll position is at (or within 0.5 px of) the left edge.
+    pub fn is_scrolled_left(&self) -> bool {
+        self.offset_x <= 0.5
+    }
+
+    /// Whether the horizontal scroll position is at (or within 0.5 px of) the right edge.
+    pub fn is_scrolled_right(&self) -> bool {
+        self.offset_x >= (self.max_scroll_x - 0.5).max(0.0)
+    }
+
+    /// Whether vertical content overflows the viewport.
+    pub fn can_scroll_y(&self) -> bool {
+        self.max_scroll_y > 0.5
+    }
+
+    /// Whether horizontal content overflows the viewport.
+    pub fn can_scroll_x(&self) -> bool {
+        self.max_scroll_x > 0.5
+    }
+
+    /// Normalized vertical scroll progress in `0.0..=1.0`.
+    pub fn progress_y(&self) -> f32 {
+        if self.max_scroll_y > 0.5 {
+            (self.offset_y / self.max_scroll_y).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
 
 /// Where a scroll container puts an element it brings into view (see
 /// [`InteractionState::request_scroll_into_view_aligned`]).
@@ -32,6 +88,13 @@ pub struct InteractionState {
     pub scrollbar_dragging: Option<NodeKey>,
     pub scrollbar_grab_offset: f32,
     pub focused: Option<NodeKey>,
+    /// `true` when the most recent user input was a keyboard event (drives
+    /// `:focus-visible` so keyboard navigation paints crisp focus rings while
+    /// pointer clicks do not).
+    pub last_input_was_keyboard: bool,
+    /// Saved focus targets for active focus traps `(trap_key, previous_focus)`
+    /// so dismissing a modal/popover restores focus to the trigger element.
+    pub focus_restore_stack: Vec<(NodeKey, Option<NodeKey>)>,
     /// The topmost scroll container under the pointer, if any. Unlike
     /// [`Self::hovered`] this also tracks non-interactive children, so it is
     /// always set while the pointer is anywhere over a scroll viewport.
@@ -39,6 +102,10 @@ pub struct InteractionState {
     pub scroll_offsets: HashMap<NodeKey, f32>,
     /// Horizontal offsets of `scroll_x()` containers.
     pub scroll_offsets_x: HashMap<NodeKey, f32>,
+    /// Last painted geometry and edge state for each keyed scroll container.
+    pub scroll_metrics: HashMap<NodeKey, ScrollMetrics>,
+    /// Active pointer cursor shape requested by the topmost hovered element.
+    pub cursor: CursorShape,
     pub pointer_pos: Option<(f32, f32)>,
     /// Live keyboard Caps Lock latch state (synced from Wayland modifiers and
     /// [`InputEvent::KeyDown`]).
@@ -48,6 +115,10 @@ pub struct InteractionState {
     pub modifiers: Modifiers,
     /// Button of the press in progress, if any.
     pub pressed_button: Option<PointerButton>,
+    /// Multi-click tracking (for double-click word select and triple-click line select).
+    pub last_click_pos: Option<(f32, f32)>,
+    pub last_click_time: Option<Instant>,
+    pub click_count: u8,
     /// Where the drag in progress began (see [`DragEvent::origin`]).
     pub drag_origin: Option<(f32, f32)>,
     /// Elements to bring into view on the next paint (see
@@ -88,6 +159,12 @@ impl InteractionState {
         self.focused == Some(key)
     }
 
+    /// Whether `key` is focused AND the user is navigating via keyboard
+    /// (`:focus-visible`).
+    pub fn is_focus_visible(&self, key: NodeKey) -> bool {
+        self.focused == Some(key) && self.last_input_was_keyboard
+    }
+
     pub fn caps_lock(&self) -> bool {
         self.caps_lock
     }
@@ -97,7 +174,11 @@ impl InteractionState {
     }
 
     pub fn set_scroll_offset(&mut self, key: NodeKey, offset: f32) {
-        self.scroll_offsets.insert(key, offset.max(0.0));
+        let clamped = offset.max(0.0);
+        self.scroll_offsets.insert(key, clamped);
+        if let Some(m) = self.scroll_metrics.get_mut(&key) {
+            m.offset_y = clamped;
+        }
     }
 
     pub fn scroll_offset_x(&self, key: NodeKey) -> f32 {
@@ -105,7 +186,31 @@ impl InteractionState {
     }
 
     pub fn set_scroll_offset_x(&mut self, key: NodeKey, offset: f32) {
-        self.scroll_offsets_x.insert(key, offset.max(0.0));
+        let clamped = offset.max(0.0);
+        self.scroll_offsets_x.insert(key, clamped);
+        if let Some(m) = self.scroll_metrics.get_mut(&key) {
+            m.offset_x = clamped;
+        }
+    }
+
+    /// Live scroll metrics for `key` from the most recent paint pass.
+    pub fn scroll_metrics(&self, key: NodeKey) -> ScrollMetrics {
+        self.scroll_metrics.get(&key).copied().unwrap_or_default()
+    }
+
+    /// Whether scroll container `key` is at the top edge (`offset_y <= 0.5`).
+    pub fn is_scrolled_top(&self, key: NodeKey) -> bool {
+        self.scroll_metrics(key).is_scrolled_top()
+    }
+
+    /// Whether scroll container `key` is at the bottom edge.
+    pub fn is_scrolled_bottom(&self, key: NodeKey) -> bool {
+        self.scroll_metrics(key).is_scrolled_bottom()
+    }
+
+    /// Current pointer cursor shape resolved from hovered elements.
+    pub fn cursor(&self) -> CursorShape {
+        self.cursor
     }
 
     /// Ask the next paint to scroll every scroll container enclosing the

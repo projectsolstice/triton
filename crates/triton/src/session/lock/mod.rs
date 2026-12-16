@@ -162,7 +162,7 @@ impl LockApp {
         Self {
             user,
             outputs: super::OutputList::default(),
-            input: TextInputState::default(),
+            input: TextInputState::new_sensitive(),
             revealed: false,
             failures: 0,
             busy: false,
@@ -401,7 +401,7 @@ impl LockApp {
         let clear = press.key == Key::Escape
             || (press.ctrl && press.utf8.as_deref().is_some_and(is_ctrl_u));
         if clear {
-            self.input = TextInputState::default();
+            self.input = TextInputState::new_sensitive();
             self.error = None;
             return;
         }

@@ -242,14 +242,15 @@ fn menu_item_click_activates_and_disabled_suppresses() {
         vec![Msg::Activate("open")]
     );
 
-    // The disabled row is inert: it has no hit entry of its own, so clicks
-    // land on the input-opaque panel and emit nothing.
+    // The disabled row is inert (shows NotAllowed cursor and emits no click).
     assert!(
         frame
             .hits
             .iter()
-            .all(|h| h.key != Some(NodeKey::named("locked"))),
-        "disabled row is not hit-testable"
+            .filter(|h| h.key == Some(NodeKey::named("locked")))
+            .all(|h| h.on_click.is_none()
+                && h.cursor == Some(triton_engine::CursorShape::NotAllowed)),
+        "disabled row has no click handler and shows NotAllowed cursor"
     );
     assert!(
         click(&frame, &mut interaction, 130.0, 76.0).is_empty(),
