@@ -427,6 +427,17 @@ impl ViewContext<'_> {
     pub fn is_scrolled_bottom(&self, key: impl Into<NodeKey>) -> bool {
         self.interaction.is_scrolled_bottom(key.into())
     }
+
+    /// Schedule a one-shot redraw at `deadline` (for idle-safe widget timers
+    /// like tooltip hover delays or toast expiry without spinning vsync).
+    pub fn schedule_redraw_at(&mut self, deadline: Instant) {
+        self.state.schedule_redraw_at(deadline);
+    }
+
+    /// Schedule a one-shot redraw `delay` from `self.now`.
+    pub fn schedule_redraw_in(&mut self, delay: Duration) {
+        self.state.schedule_redraw_at(self.now + delay);
+    }
 }
 
 impl fmt::Debug for ViewContext<'_> {

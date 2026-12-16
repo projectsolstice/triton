@@ -60,6 +60,12 @@ impl<A: ShellApp> Runtime<A> {
             host.animator.end_frame();
             host.widget_state
                 .end_frame_with_mounted(&built.mounted_keys);
+            if let Some(at) = host.widget_state.take_scheduled_redraw() {
+                host.redraw_deadline = Some(match host.redraw_deadline {
+                    Some(prev) => prev.min(at),
+                    None => at,
+                });
+            }
             let scroll_changed = built.commit_scroll(&mut host.interaction);
             let focus_changed = built.sync_focus(&mut host.interaction);
             if let Some((px, py)) = host.interaction.pointer_pos {
@@ -72,6 +78,7 @@ impl<A: ShellApp> Runtime<A> {
             }
             built
         };
+        self.rearm_redraw_timer(qh);
 
         // Notify the app of resolved element rectangles and HiDPI scale.
         self.app.on_layout(id, &built, scale, now);

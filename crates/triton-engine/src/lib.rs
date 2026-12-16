@@ -92,10 +92,10 @@ pub use ui::{
     Element, EngineAction, FocusNode, InputEvent, InteractionState, Key, LayoutTree, LocalEventCtx,
     Modifiers, NodeFlags, NodeInfo, NodeKey, NodeKind, OverlayAlign, OverlayAnchor, OverlayDismiss,
     OverlayLayer, OverlayPlacement, OverlaySpec, PathContent, PointerButton, PointerDownLocal,
-    RawInputEvent, ScrollAlign, ScrollDelta, ScrollMetrics, ScrollUpdate, ScrollbarStyle, Shortcut,
-    ShortcutBinding, TextAlign, TextOverflow, VirtualGrid, VirtualList, VirtualScrollState,
-    WidgetStateStore, box_, col, icon, image, measure_tree, measure_tree_keyed, path,
-    place_overlay, polyline, row, text, virtual_grid, virtual_list, virtual_list_variable,
+    RawInputEvent, ResizeEdge, ScrollAlign, ScrollDelta, ScrollMetrics, ScrollUpdate,
+    ScrollbarStyle, Shortcut, ShortcutBinding, TextAlign, TextOverflow, VirtualGrid, VirtualList,
+    VirtualScrollState, WidgetStateStore, box_, col, icon, image, measure_tree, measure_tree_keyed,
+    path, place_overlay, polyline, row, text, virtual_grid, virtual_list, virtual_list_variable,
     virtual_scroll_to_index,
 };
 pub use vector::{ColorStop, Gradient, LineJoin, Paint, Path, Stroke};

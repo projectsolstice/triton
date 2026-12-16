@@ -95,12 +95,41 @@ impl<M> SplitNavItem<M> {
     }
 }
 
+/// One entry in a [`SplitView`] sidebar.
+pub enum SplitSidebarEntry<M> {
+    /// Non-interactive section heading (skipped by keyboard navigation and
+    /// never triggers compact drill-in).
+    Section(String),
+    /// Actionable navigation item (supports click, Enter/Space, Up/Down focus
+    /// traversal, and automatic compact drill-in).
+    Nav(SplitNavItem<M>),
+    /// Arbitrary custom element (left untouched by SplitView).
+    Custom(Element<M>),
+}
+
+impl<M> From<SplitNavItem<M>> for SplitSidebarEntry<M> {
+    fn from(item: SplitNavItem<M>) -> Self {
+        Self::Nav(item)
+    }
+}
+
 /// Build a [`SplitNavItem`] with `primary_container` active pill (settling to
 /// `surface_container_high` when `!ctx.window_focused`).
 pub fn split_nav_item<M: 'static>(
     theme: &Theme,
     ctx: &ViewContext<'_>,
     spec: SplitNavItem<M>,
+) -> Element<M> {
+    build_split_nav_item(theme, ctx, spec, None, None, None)
+}
+
+fn build_split_nav_item<M: 'static>(
+    theme: &Theme,
+    ctx: &ViewContext<'_>,
+    spec: SplitNavItem<M>,
+    compact_split_key: Option<NodeKey>,
+    prev_nav: Option<NodeKey>,
+    next_nav: Option<NodeKey>,
 ) -> Element<M> {
     crate::require_key(spec.key, "split_nav_item");
     let s = &theme.scheme;
@@ -125,7 +154,8 @@ pub fn split_nav_item<M: 'static>(
         )
     };
 
-    let on_key_click = spec.on_click.clone();
+    let on_click = spec.on_click;
+    let on_key_click = on_click.clone();
     row()
         .id(spec.key)
         .w_full()
@@ -141,13 +171,47 @@ pub fn split_nav_item<M: 'static>(
         .cursor(CursorShape::Pointer)
         .focusable()
         .focus_ring(2.0, s.primary)
-        .on_click(spec.on_click)
-        .on_key(move |ev| match ev {
+        .on_click_action(move |cx| {
+            if let Some(sk) = compact_split_key {
+                cx.state
+                    .get_or_default::<SplitCompactState>(sk)
+                    .showing_content = true;
+                cx.mark_dirty();
+            }
+            Some(on_click.call())
+        })
+        .on_key_action(move |ev, cx| match ev {
             InputEvent::KeyDown {
                 key: Key::Enter | Key::Space,
                 ..
-            } => Some(on_key_click.call()),
-            _ => None,
+            } => {
+                if let Some(sk) = compact_split_key {
+                    cx.state
+                        .get_or_default::<SplitCompactState>(sk)
+                        .showing_content = true;
+                    cx.mark_dirty();
+                }
+                (true, Some(on_key_click.call()))
+            }
+            InputEvent::KeyDown { key: Key::Down, .. } => {
+                if let Some(next) = next_nav {
+                    cx.set_focus(Some(next));
+                    cx.scroll_into_view(next);
+                    (true, None)
+                } else {
+                    (false, None)
+                }
+            }
+            InputEvent::KeyDown { key: Key::Up, .. } => {
+                if let Some(prev) = prev_nav {
+                    cx.set_focus(Some(prev));
+                    cx.scroll_into_view(prev);
+                    (true, None)
+                } else {
+                    (false, None)
+                }
+            }
+            _ => (false, None),
         })
         .child_opt(spec.icon.map(|g| icon(g, icon_style, SIZE.icon_m, ink)))
         .child(
@@ -175,7 +239,7 @@ pub struct SplitView<M> {
     pub key: NodeKey,
     pub sidebar_width: f32,
     pub sidebar_header: Option<Element<M>>,
-    pub sidebar_items: Vec<Element<M>>,
+    pub sidebar_entries: Vec<SplitSidebarEntry<M>>,
     pub content: Element<M>,
     /// Optional trailing inspector pane (shown on `Expanded` when `show_inspector` is true).
     pub inspector: Option<Element<M>>,
@@ -184,24 +248,28 @@ pub struct SplitView<M> {
     /// Optional explicit override for compact drill-in state (`Some(true)` = content,
     /// `Some(false)` = sidebar, `None` = managed automatically in `WidgetStateStore`).
     pub compact_show_content: Option<bool>,
+    /// Callback emitted when the user navigates back from the content pane in
+    /// controlled compact mode (`Alt+Left` / `Escape`).
+    pub on_compact_back: Option<ClickHandler<M>>,
 }
 
 impl<M> SplitView<M> {
     pub fn new(
         key: impl Into<NodeKey>,
-        sidebar_items: Vec<Element<M>>,
+        sidebar_entries: Vec<SplitSidebarEntry<M>>,
         content: Element<M>,
     ) -> Self {
         Self {
             key: key.into(),
             sidebar_width: SPLIT_SIDEBAR_WIDTH,
             sidebar_header: None,
-            sidebar_items,
+            sidebar_entries,
             content,
             inspector: None,
             inspector_width: SPLIT_INSPECTOR_WIDTH,
             show_inspector: true,
             compact_show_content: None,
+            on_compact_back: None,
         }
     }
 
@@ -240,6 +308,12 @@ impl<M> SplitView<M> {
         self.compact_show_content = show;
         self
     }
+
+    #[must_use]
+    pub fn on_compact_back(mut self, on_back: impl Into<ClickHandler<M>>) -> Self {
+        self.on_compact_back = Some(on_back.into());
+        self
+    }
 }
 
 /// Build an adaptive [`SplitView`].
@@ -253,6 +327,39 @@ pub fn split_view<M: 'static>(
     let s = &theme.scheme;
     let size_class = ctx.size_class();
     let focused = ctx.window_focused;
+
+    let compact_drill_key =
+        (size_class == SizeClass::Compact && spec.compact_show_content.is_none()).then_some(key);
+
+    // Collect ordered nav item keys so Up/Down arrow keys traverse only
+    // actionable navigation items (skipping section headers and custom nodes).
+    let nav_keys: Vec<NodeKey> = spec
+        .sidebar_entries
+        .iter()
+        .filter_map(|entry| match entry {
+            SplitSidebarEntry::Nav(item) => Some(item.key),
+            SplitSidebarEntry::Section(_) | SplitSidebarEntry::Custom(_) => None,
+        })
+        .collect();
+
+    let render_sidebar_entries = |ctx: &ViewContext<'_>, entries: Vec<SplitSidebarEntry<M>>| {
+        let mut nav_idx = 0usize;
+        entries
+            .into_iter()
+            .map(|entry| match entry {
+                SplitSidebarEntry::Section(label) => split_section_header(label, theme),
+                SplitSidebarEntry::Custom(el) => el,
+                SplitSidebarEntry::Nav(item) => {
+                    let prev = nav_idx
+                        .checked_sub(1)
+                        .and_then(|i| nav_keys.get(i).copied());
+                    let next = nav_keys.get(nav_idx + 1).copied();
+                    nav_idx += 1;
+                    build_split_nav_item(theme, ctx, item, compact_drill_key, prev, next)
+                }
+            })
+            .collect::<Vec<_>>()
+    };
 
     let build_sidebar = |ctx: &mut ViewContext<'_>, full_width: bool, items: Vec<Element<M>>| {
         let scroll = scroll_area(
@@ -297,47 +404,47 @@ pub fn split_view<M: 'static>(
             .compact_show_content
             .unwrap_or_else(|| ctx.state::<SplitCompactState>(key).showing_content);
         if showing_content {
-            return col()
+            let mut pane = col()
                 .id(key)
                 .w_full()
                 .h_full()
                 .flex_1()
                 .bg(s.surface)
-                .shortcut_local(Shortcut::alt(Key::Left), move |cx| {
-                    cx.state
-                        .get_or_default::<SplitCompactState>(key)
-                        .showing_content = false;
-                })
-                .shortcut_local(Shortcut::plain(Key::Escape), move |cx| {
-                    cx.state
-                        .get_or_default::<SplitCompactState>(key)
-                        .showing_content = false;
-                })
                 .child(spec.content);
+            if let Some(on_back) = spec.on_compact_back {
+                let on_esc = on_back.clone();
+                pane = pane
+                    .shortcut(Shortcut::alt(Key::Left), on_back)
+                    .shortcut(Shortcut::plain(Key::Escape), on_esc);
+            } else {
+                pane = pane
+                    .shortcut_local(Shortcut::alt(Key::Left), move |cx| {
+                        cx.state
+                            .get_or_default::<SplitCompactState>(key)
+                            .showing_content = false;
+                        cx.mark_dirty();
+                    })
+                    .shortcut_local(Shortcut::plain(Key::Escape), move |cx| {
+                        cx.state
+                            .get_or_default::<SplitCompactState>(key)
+                            .showing_content = false;
+                        cx.mark_dirty();
+                    });
+            }
+            return pane;
         }
 
-        // Clicking any sidebar item in Compact mode drills into the content pane.
-        let wrapped_items = spec
-            .sidebar_items
-            .into_iter()
-            .map(|item| {
-                item.on_click_local(move |cx| {
-                    cx.state
-                        .get_or_default::<SplitCompactState>(key)
-                        .showing_content = true;
-                })
-            })
-            .collect();
-
+        let items = render_sidebar_entries(ctx, spec.sidebar_entries);
         return col()
             .id(key)
             .w_full()
             .h_full()
             .flex_1()
-            .child(build_sidebar(ctx, true, wrapped_items));
+            .child(build_sidebar(ctx, true, items));
     }
 
-    let sidebar_el = build_sidebar(ctx, false, spec.sidebar_items);
+    let items = render_sidebar_entries(ctx, spec.sidebar_entries);
+    let sidebar_el = build_sidebar(ctx, false, items);
     let content_el = col()
         .id(key.child("content"))
         .flex_1()
@@ -539,11 +646,12 @@ pub fn navigation_view<M: 'static>(
     let key = spec.key;
 
     // Detect depth change to trigger directional spring slide/fade.
-    let dir = {
+    let (depth_changed, dir) = {
         let st = ctx.state::<NavTransitionState>(key);
         if st.last_depth == 0 {
             st.last_depth = spec.depth;
             st.direction = 0.0;
+            (false, 0.0)
         } else if st.last_depth != spec.depth {
             st.direction = if spec.depth > st.last_depth {
                 1.0
@@ -551,28 +659,35 @@ pub fn navigation_view<M: 'static>(
                 -1.0
             };
             st.last_depth = spec.depth;
+            (true, st.direction)
+        } else {
+            (false, st.direction)
         }
-        st.direction
     };
 
-    // Animate offset from ±24px -> 0px per depth step via Spring::SPATIAL.
-    let slide_key = key.child(("slide", spec.depth));
-    let progress = ctx.anim.spring_with_velocity(
-        slide_key,
-        if dir == 0.0 { 1.0 } else { 0.0 },
-        1.0,
-        0.0,
-        Spring::SPATIAL,
-        0.001,
-    );
-    let offset_x = (1.0 - progress) * 24.0 * dir;
+    // Seed the spring ONLY on depth changes; sample the live track on every
+    // subsequent frame so the transition smoothly advances to 1.0 and stays
+    // interruptible if the user pushes/pops mid-flight.
+    let slide_key = key.child("slide");
+    let progress = if depth_changed {
+        ctx.anim
+            .spring_with_velocity(slide_key, 0.0, 1.0, 0.0, Spring::SPATIAL, 0.005)
+    } else {
+        ctx.anim.spring(slide_key, 1.0, Spring::SPATIAL)
+    };
+    let offset_x = if ctx.anim.reduce_motion() {
+        0.0
+    } else {
+        (1.0 - progress) * 24.0 * dir
+    };
     let alpha = progress.clamp(0.0, 1.0);
 
+    // ToolbarView below owns the scroll-under frosting + hairline so HeaderBar
+    // never stacks Glass on Glass.
     let mut hb = HeaderBar::new(key.child("header"))
         .title(spec.title)
         .density(spec.density)
-        .show_window_controls(spec.show_window_controls)
-        .scrolled(spec.scroll_key.is_some_and(|sk| !ctx.is_scrolled_top(sk)));
+        .show_window_controls(spec.show_window_controls);
 
     if let Some(sub) = spec.subtitle {
         hb = hb.subtitle(sub);
@@ -612,7 +727,13 @@ pub fn navigation_view<M: 'static>(
         tb = tb.scroll_key(sk);
     }
 
-    let mut root = toolbar_view(theme, ctx, tb);
+    let mut root = col()
+        .id(key)
+        .w_full()
+        .h_full()
+        .flex_1()
+        .min_h(0.0)
+        .child(toolbar_view(theme, ctx, tb));
     if spec.can_pop {
         let pop_alt = spec.on_pop.clone();
         let pop_esc = spec.on_pop.clone();

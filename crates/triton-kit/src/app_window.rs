@@ -11,23 +11,33 @@
 //!   [`DesktopApp`] adapter that automatically loads and live-reloads the Triton
 //!   system [`Theme`] and `reduce_motion` setting.
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::hash::Hash;
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use crate::Theme;
 use crate::feedback::{AlertDialog, ToastQueue, with_alert_dialog, with_toast_overlay};
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 use triton_design::color::STATE_LAYER;
+use triton_design::material::ShadowToken;
 use triton_design::shape::{CORNER_SMOOTHING, RADII};
-use triton_engine::ui::{ClickHandler, Element, Key, NodeKey, Shortcut, col};
+use triton_engine::ui::{
+    ClickHandler, CursorShape, Element, Key, NodeKey, ResizeEdge, Shortcut, box_, col, row,
+};
 use triton_engine::{
     AppCommand, DesktopApp, DesktopWindow, EngineError, FileDropEvent, ImageStore, Modifiers,
-    RawInputEvent, SurfaceMetrics, ViewContext, WindowSpec, run_desktop,
+    RawInputEvent, SurfaceMetrics, ViewContext, WindowSpec, event_channel, run_desktop_with_events,
 };
 
-const THEME_POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// Thickness (logical px) of floating CSD edge resize hit strips.
+const RESIZE_EDGE_PX: f32 = 6.0;
+/// Size (logical px) of floating CSD corner resize hit targets.
+const RESIZE_CORNER_PX: f32 = 10.0;
 
 // ── ApplicationWindow ────────────────────────────────────────────────────────
 
@@ -165,8 +175,7 @@ pub fn application_window<M: 'static>(
     let flat_edges = ctx.window_tiled || ctx.window_fullscreen || ctx.window_maximized;
     let radius = if flat_edges { RADII.tiled } else { RADII.lg };
 
-    let mut root = col()
-        .id(key)
+    let mut surface = col()
         .w_full()
         .h_full()
         .bg(s.surface)
@@ -177,7 +186,20 @@ pub fn application_window<M: 'static>(
 
     if !flat_edges {
         let rim = s.on_surface.with_alpha(STATE_LAYER.disabled_container);
-        root = root.border(1.0, rim);
+        let shadow = if ctx.window_focused {
+            ShadowToken::FLOATING_LARGE
+        } else {
+            ShadowToken::RAISED
+        };
+        surface = surface.border(1.0, rim).shadow(shadow);
+    }
+
+    let mut root = box_().id(key).w_full().h_full().child(surface);
+
+    // Interactive floating resize edges & corners (disabled when tiled,
+    // maximized, or fullscreen).
+    if !flat_edges {
+        root = attach_resize_handles(root, key);
     }
 
     // Standard desktop shortcuts.
@@ -231,14 +253,102 @@ pub fn application_window<M: 'static>(
     root
 }
 
+fn attach_resize_handles<M: 'static>(root: Element<M>, key: NodeKey) -> Element<M> {
+    let edge_handle = |name: &'static str, edge: ResizeEdge, cursor: CursorShape| {
+        box_()
+            .id(key.child(name))
+            .cursor(cursor)
+            .input_opaque()
+            .on_pointer_down_local(move |_, cx| {
+                cx.start_window_resize(edge);
+            })
+    };
+
+    let top_row = row()
+        .w_full()
+        .h(RESIZE_EDGE_PX)
+        .child(
+            edge_handle("resize-tl", ResizeEdge::TopLeft, CursorShape::NwseResize)
+                .size(RESIZE_CORNER_PX, RESIZE_EDGE_PX),
+        )
+        .child(
+            edge_handle("resize-top", ResizeEdge::Top, CursorShape::NsResize)
+                .flex_1()
+                .h_full(),
+        )
+        .child(
+            edge_handle("resize-tr", ResizeEdge::TopRight, CursorShape::NeswResize)
+                .size(RESIZE_CORNER_PX, RESIZE_EDGE_PX),
+        );
+
+    let middle_row = row()
+        .w_full()
+        .flex_1()
+        .child(
+            edge_handle("resize-left", ResizeEdge::Left, CursorShape::EwResize)
+                .w(RESIZE_EDGE_PX)
+                .h_full(),
+        )
+        .child(box_().flex_1().h_full())
+        .child(
+            edge_handle("resize-right", ResizeEdge::Right, CursorShape::EwResize)
+                .w(RESIZE_EDGE_PX)
+                .h_full(),
+        );
+
+    let bottom_row = row()
+        .w_full()
+        .h(RESIZE_EDGE_PX)
+        .child(
+            edge_handle("resize-bl", ResizeEdge::BottomLeft, CursorShape::NeswResize)
+                .size(RESIZE_CORNER_PX, RESIZE_EDGE_PX),
+        )
+        .child(
+            edge_handle("resize-bottom", ResizeEdge::Bottom, CursorShape::NsResize)
+                .flex_1()
+                .h_full(),
+        )
+        .child(
+            edge_handle(
+                "resize-br",
+                ResizeEdge::BottomRight,
+                CursorShape::NwseResize,
+            )
+            .size(RESIZE_CORNER_PX, RESIZE_EDGE_PX),
+        );
+
+    let overlay = col()
+        .id(key.child("resize-handles"))
+        .absolute()
+        .inset_all(0.0)
+        .w_full()
+        .h_full()
+        .child(top_row)
+        .child(middle_row)
+        .child(bottom_row);
+
+    root.child(overlay)
+}
+
 // ── LiveThemeWatcher ─────────────────────────────────────────────────────────
 
-/// Lightweight mtime-based live watcher for Triton's system `palette.json`
-/// (wallpaper-derived Dark/Light [`Theme`] + optional `reduce_motion` flag).
+/// Default path to Triton's persisted preferences JSON (`$XDG_CONFIG_HOME/triton/config.json`).
+fn default_config_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("triton").join("config.json"))
+}
+
+/// Live watcher for Triton's system `palette.json` (wallpaper-derived
+/// Dark/Light [`Theme`]) and `config.json` (`appearance.reduce_motion`).
 #[derive(Debug, Clone)]
 pub struct LiveThemeWatcher {
-    path: Option<PathBuf>,
-    last_stamp: Option<(Option<SystemTime>, u64)>,
+    palette_path: Option<PathBuf>,
+    config_path: Option<PathBuf>,
+    palette_stamp: Option<(Option<SystemTime>, u64)>,
+    config_stamp: Option<(Option<SystemTime>, u64)>,
     theme: Theme,
     reduce_motion: bool,
 }
@@ -250,24 +360,25 @@ impl Default for LiveThemeWatcher {
 }
 
 impl LiveThemeWatcher {
-    /// Load the initial Triton system theme from [`Theme::palette_path()`].
+    /// Load the initial Triton system theme from [`Theme::palette_path()`] and
+    /// `reduce_motion` from `$XDG_CONFIG_HOME/triton/config.json`.
     pub fn new() -> Self {
-        let path = Theme::palette_path();
-        let mut watcher = Self {
-            path,
-            last_stamp: None,
-            theme: Theme::dark(),
-            reduce_motion: false,
-        };
-        let _ = watcher.poll();
-        watcher
+        Self::from_paths(Theme::palette_path(), default_config_path())
     }
 
     /// Construct a watcher pointed at an explicit `palette.json` path (for tests).
     pub fn from_path(path: PathBuf) -> Self {
+        Self::from_paths(Some(path), None)
+    }
+
+    /// Construct a watcher pointed at explicit `palette.json` and `config.json`
+    /// paths (for tests and custom environments).
+    pub fn from_paths(palette_path: Option<PathBuf>, config_path: Option<PathBuf>) -> Self {
         let mut watcher = Self {
-            path: Some(path),
-            last_stamp: None,
+            palette_path,
+            config_path,
+            palette_stamp: None,
+            config_stamp: None,
             theme: Theme::dark(),
             reduce_motion: false,
         };
@@ -283,56 +394,85 @@ impl LiveThemeWatcher {
         self.reduce_motion
     }
 
-    /// Check the palette file's modification time and reload if it changed.
+    /// Files watched by this instance (for inotify registration).
+    pub fn watched_paths(&self) -> Vec<PathBuf> {
+        self.palette_path
+            .iter()
+            .chain(self.config_path.iter())
+            .cloned()
+            .collect()
+    }
+
+    /// Check `palette.json` and `config.json` and reload whichever changed.
     /// Returns `true` when either the theme or `reduce_motion` changed.
     pub fn poll(&mut self) -> bool {
-        let Some(path) = &self.path else {
-            return false;
-        };
-        let Ok(meta) = fs::metadata(path) else {
-            return false;
-        };
-        let stamp = (meta.modified().ok(), meta.len());
-        if self.last_stamp == Some(stamp) {
-            return false;
-        }
-        let Ok(raw) = fs::read_to_string(path) else {
-            return false;
-        };
-        self.last_stamp = Some(stamp);
-
         let mut changed = false;
-        if let Some(next) = Theme::from_palette_json(&raw)
-            && next != self.theme
+
+        if let Some(path) = &self.palette_path
+            && let Ok(meta) = fs::metadata(path)
         {
-            self.theme = next;
-            changed = true;
+            let stamp = (meta.modified().ok(), meta.len());
+            if self.palette_stamp != Some(stamp)
+                && let Ok(raw) = fs::read_to_string(path)
+            {
+                self.palette_stamp = Some(stamp);
+                if let Some(next) = Theme::from_palette_json(&raw)
+                    && next != self.theme
+                {
+                    self.theme = next;
+                    changed = true;
+                }
+                // Fallback: if no config.json is configured, honor a top-level
+                // `reduce_motion` field inside palette.json.
+                if self.config_path.is_none()
+                    && let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw)
+                    && let Some(rm) = json
+                        .get("reduce_motion")
+                        .and_then(serde_json::Value::as_bool)
+                    && rm != self.reduce_motion
+                {
+                    self.reduce_motion = rm;
+                    changed = true;
+                }
+            }
         }
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw)
-            && let Some(rm) = json
-                .get("reduce_motion")
-                .and_then(serde_json::Value::as_bool)
-            && rm != self.reduce_motion
+
+        if let Some(path) = &self.config_path
+            && let Ok(meta) = fs::metadata(path)
         {
-            self.reduce_motion = rm;
-            changed = true;
+            let stamp = (meta.modified().ok(), meta.len());
+            if self.config_stamp != Some(stamp)
+                && let Ok(raw) = fs::read_to_string(path)
+            {
+                self.config_stamp = Some(stamp);
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw)
+                    && let Some(rm) = json
+                        .get("appearance")
+                        .and_then(|a| a.get("reduce_motion"))
+                        .and_then(serde_json::Value::as_bool)
+                    && rm != self.reduce_motion
+                {
+                    self.reduce_motion = rm;
+                    changed = true;
+                }
+            }
         }
+
         changed
     }
 }
 
 // ── TritonApp & ApplicationHost ──────────────────────────────────────────────
 
-/// Timer tag wrapper used by [`ApplicationHost`] to multiplex its internal live
-/// theme watcher alongside the app's own timers.
+/// Timer tag wrapper kept for compatibility with [`ApplicationHost`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostTimer<T> {
-    ThemePoll,
     App(T),
 }
 
 /// High-level desktop application trait that automatically receives the live
-/// Triton system [`Theme`] and `reduce_motion` updates via [`ApplicationHost`].
+/// Triton system [`Theme`], `reduce_motion` updates, and [`ApplicationWindow`]
+/// desktop defaults via [`ApplicationHost`].
 pub trait TritonApp: 'static {
     type Message: fmt::Debug + 'static;
     type Timer: Copy + Eq + Hash + fmt::Debug + 'static;
@@ -340,6 +480,21 @@ pub trait TritonApp: 'static {
     fn window(&self) -> (WindowSpec, (u32, u32));
 
     fn view(&self, theme: &Theme, ctx: &mut ViewContext<'_>) -> Element<Self::Message>;
+
+    /// Whether [`ApplicationHost`] should automatically wrap [`Self::view`] in
+    /// [`ApplicationWindow`] (rounded/tiled corners, floating resize handles,
+    /// unfocused shadow settling, and standard `F11`/`Ctrl+Q`/`Ctrl+W` shortcuts).
+    ///
+    /// Return `false` if your `view()` constructs its own [`ApplicationWindow`]
+    /// (e.g. to attach a `ToastQueue` or `AlertDialog`).
+    fn wrap_window(&self) -> bool {
+        true
+    }
+
+    /// Shortcut policy applied when [`Self::wrap_window`] is `true`.
+    fn shortcuts(&self) -> WindowShortcuts {
+        WindowShortcuts::default()
+    }
 
     fn update(
         &mut self,
@@ -427,6 +582,19 @@ impl<A> ApplicationHost<A> {
     pub fn theme(&self) -> &Theme {
         self.theme_watcher.theme()
     }
+
+    /// Reload theme and `reduce_motion` from disk (invoked by the inotify
+    /// watcher in [`run_triton_app`] or manually in tests).
+    pub fn reload_theme<T>(&mut self) -> Vec<AppCommand<DesktopWindow, HostTimer<T>>> {
+        if self.theme_watcher.poll() {
+            vec![
+                AppCommand::SetReduceMotion(self.theme_watcher.reduce_motion()),
+                AppCommand::Redraw(DesktopWindow),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 fn map_cmd<T>(cmd: AppCommand<DesktopWindow, T>) -> AppCommand<DesktopWindow, HostTimer<T>> {
@@ -468,7 +636,15 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
     }
 
     fn view(&self, ctx: &mut ViewContext<'_>) -> Element<Self::Message> {
-        self.app.view(self.theme_watcher.theme(), ctx)
+        let theme = self.theme_watcher.theme();
+        let inner = self.app.view(theme, ctx);
+        if self.app.wrap_window() {
+            let win = ApplicationWindow::new(NodeKey::named("triton-app-window"), inner)
+                .shortcuts(self.app.shortcuts());
+            application_window(theme, ctx, win)
+        } else {
+            inner
+        }
     }
 
     fn update(
@@ -484,13 +660,9 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
     }
 
     fn on_start(&mut self, now: Instant) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        let mut cmds = vec![
-            AppCommand::SetReduceMotion(self.theme_watcher.reduce_motion()),
-            AppCommand::ScheduleTimer {
-                tag: HostTimer::ThemePoll,
-                delay: THEME_POLL_INTERVAL,
-            },
-        ];
+        let mut cmds = vec![AppCommand::SetReduceMotion(
+            self.theme_watcher.reduce_motion(),
+        )];
         cmds.extend(self.app.on_start(now).into_iter().map(map_cmd));
         cmds
     }
@@ -501,19 +673,6 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
         match tag {
-            HostTimer::ThemePoll => {
-                let mut cmds = vec![AppCommand::ScheduleTimer {
-                    tag: HostTimer::ThemePoll,
-                    delay: THEME_POLL_INTERVAL,
-                }];
-                if self.theme_watcher.poll() {
-                    cmds.push(AppCommand::SetReduceMotion(
-                        self.theme_watcher.reduce_motion(),
-                    ));
-                    cmds.push(AppCommand::Redraw(DesktopWindow));
-                }
-                cmds
-            }
             HostTimer::App(app_tag) => self
                 .app
                 .on_timer(app_tag, now)
@@ -576,8 +735,57 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
     }
 }
 
-/// Run a standalone [`TritonApp`] with batteries-included live system theme
-/// watching and `reduce_motion` synchronization.
+fn spawn_theme_inotify(
+    paths: Vec<PathBuf>,
+    tx: triton_engine::EventSender<()>,
+) -> std::io::Result<()> {
+    let queue = inotify::init(CreateFlags::CLOEXEC)?;
+    let mut wanted: Vec<(i32, OsString)> = Vec::new();
+    for file in &paths {
+        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+            continue;
+        };
+        if !dir.is_dir() {
+            continue;
+        }
+        let flags = WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO;
+        if let Ok(watch) = inotify::add_watch(&queue, dir, flags) {
+            wanted.push((watch, name.to_owned()));
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .name("triton-theme-watch".to_owned())
+        .spawn(move || {
+            let mut buffer = [MaybeUninit::uninit(); 4096];
+            let mut events = inotify::Reader::new(queue, &mut buffer);
+            loop {
+                let event = match events.next() {
+                    Ok(ev) => ev,
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(_) => return,
+                };
+                let Some(name) = event.file_name() else {
+                    continue;
+                };
+                let name = OsStr::from_bytes(name.to_bytes());
+                if wanted.iter().any(|(wd, w)| *wd == event.wd() && w == name)
+                    && tx.send(()).is_err()
+                {
+                    return;
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// Run a standalone [`TritonApp`] with batteries-included, zero-idle-CPU
+/// inotify live system theme & `reduce_motion` watching.
 pub fn run_triton_app<A: TritonApp>(app: A) -> Result<(), EngineError> {
-    run_desktop(ApplicationHost::new(app))
+    let host = ApplicationHost::new(app);
+    let (tx, rx) = event_channel::<()>();
+    let _ = spawn_theme_inotify(host.theme_watcher.watched_paths(), tx);
+    run_desktop_with_events(host, rx, |host, (), _now| host.reload_theme())
 }

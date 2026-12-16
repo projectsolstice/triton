@@ -196,7 +196,7 @@ pub(crate) const TYPE_KEYCAP: TypeStyle = TypeStyle {
     size: 11.0,
     line_height: 15.0,
     weight: Weight::Semibold,
-    family: Family::Ui,
+    family: Family::Mono,
     tracking: 0.01,
     uppercase: false,
 };

@@ -20,7 +20,7 @@ use crate::toolbar::{CLAMP_DEFAULT_WIDTH, Clamp};
 use crate::{ButtonSize, ButtonTone, IconButton, Switch, Theme, icon_button, switch};
 use triton_design::color::{Color, STATE_LAYER, Variant};
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::material::Material;
+use triton_design::material::{Material, ShadowToken};
 use triton_design::motion::{PRESS_SCALE, Spring};
 use triton_design::shape::{CORNER_SMOOTHING, Density, RADII, SIZE, SPACE, list_corners};
 use triton_design::typography::TypeStyle;
@@ -231,11 +231,15 @@ pub fn preferences_group<M>(theme: &Theme, spec: PreferencesGroup<M>) -> Element
         r
     });
 
-    col()
-        .w_full()
-        .gap(SPACE[1])
-        .child_opt(header)
-        .child(col().w_full().gap(GROUP_GAP_PX).children(styled_rows))
+    col().w_full().gap(SPACE[1]).child_opt(header).child(
+        col()
+            .w_full()
+            .rounded(RADII.list_outer)
+            .smoothing(CORNER_SMOOTHING)
+            .shadow(ShadowToken::RAISED)
+            .gap(GROUP_GAP_PX)
+            .children(styled_rows),
+    )
 }
 
 // ── Shared row text block helper ─────────────────────────────────────────────
@@ -620,13 +624,13 @@ pub fn combo_row<M: 'static>(
 
     let (open, highlighted) = {
         let st = ctx.state::<ComboRowState>(key);
-        if option_count > 0 && st.highlighted >= option_count {
+        if option_count == 0 || spec.disabled {
+            st.open = false;
+            st.highlighted = 0;
+        } else if st.highlighted >= option_count {
             st.highlighted = selected;
         }
-        (
-            st.open && !spec.disabled && option_count > 0,
-            st.highlighted,
-        )
+        (st.open, st.highlighted)
     };
 
     let current_label = spec.options.get(selected).cloned().unwrap_or_default();
@@ -667,7 +671,7 @@ pub fn combo_row<M: 'static>(
         ))
         .child(trigger);
 
-    if spec.disabled {
+    if spec.disabled || option_count == 0 {
         return el.cursor(CursorShape::NotAllowed);
     }
 
@@ -691,7 +695,7 @@ pub fn combo_row<M: 'static>(
             let st = cx.state.get_or_default::<ComboRowState>(key);
             match k {
                 Key::Enter | Key::Space => {
-                    if st.open {
+                    if st.open && option_count > 0 {
                         let pick = st.highlighted.min(option_count.saturating_sub(1));
                         st.open = false;
                         cx.mark_dirty();
@@ -702,6 +706,7 @@ pub fn combo_row<M: 'static>(
                         cx.mark_dirty();
                         (true, None)
                     } else {
+                        st.open = false;
                         (false, None)
                     }
                 }
@@ -910,17 +915,42 @@ pub fn spin_row<M: 'static>(
     crate::require_key(spec.key, "spin_row");
     let key = spec.key;
     let s = &theme.scheme;
-    let clamped = spec.value.clamp(spec.min, spec.max);
-    let can_dec = !spec.disabled && clamped > spec.min + 1e-9;
-    let can_inc = !spec.disabled && clamped < spec.max - 1e-9;
+    let value = if spec.value.is_finite() {
+        spec.value
+    } else {
+        0.0
+    };
+    let raw_min = if spec.min.is_finite() {
+        spec.min
+    } else {
+        value
+    };
+    let raw_max = if spec.max.is_finite() {
+        spec.max
+    } else {
+        value
+    };
+    let (min_bound, max_bound) = if raw_min <= raw_max {
+        (raw_min, raw_max)
+    } else {
+        (raw_max, raw_min)
+    };
+    let step = if spec.step.is_finite() && spec.step > 0.0 {
+        spec.step
+    } else {
+        1.0
+    };
+    let clamped = value.clamp(min_bound, max_bound);
+    let can_dec = !spec.disabled && clamped > min_bound + 1e-9;
+    let can_inc = !spec.disabled && clamped < max_bound - 1e-9;
 
     let formatted = match &spec.suffix {
         Some(sfx) => format!("{:.prec$}{sfx}", clamped, prec = spec.decimals),
         None => format!("{:.prec$}", clamped, prec = spec.decimals),
     };
 
-    let dec_val = (clamped - spec.step).clamp(spec.min, spec.max);
-    let inc_val = (clamped + spec.step).clamp(spec.min, spec.max);
+    let dec_val = (clamped - step).clamp(min_bound, max_bound);
+    let inc_val = (clamped + step).clamp(min_bound, max_bound);
     let on_dec = Rc::clone(&spec.on_change);
     let on_inc = Rc::clone(&spec.on_change);
     let on_key = Rc::clone(&spec.on_change);
@@ -1418,7 +1448,14 @@ pub fn expander_row<M: 'static>(
             });
     }
 
-    let nested = (expanded && !spec.children.is_empty()).then(|| {
+    let disclosure = ctx.anim.presence(
+        key.child("disclosure"),
+        expanded && !spec.children.is_empty(),
+        Spring::SPATIAL_FAST,
+        Spring::SPATIAL_FAST,
+    );
+
+    let nested = (disclosure.mounted && !spec.children.is_empty()).then(|| {
         let count = spec.children.len();
         let nested_rows = spec.children.into_iter().enumerate().map(|(i, mut r)| {
             r.visual.radii = Corners(list_corners(i, count));
@@ -1428,8 +1465,17 @@ pub fn expander_row<M: 'static>(
             }
             r
         });
+        let p = disclosure.progress.clamp(0.0, 1.0);
+        let slide_y = if ctx.anim.reduce_motion() {
+            0.0
+        } else {
+            (1.0 - p) * -8.0
+        };
         col()
+            .id(key.child("disclosure"))
             .w_full()
+            .clip()
+            .transform(SubtreeTransform::translation(0.0, slide_y).with_opacity(p.max(0.02)))
             .p(Edges::new(
                 0.0,
                 spec.density.pad_x(),

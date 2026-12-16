@@ -12,19 +12,20 @@ use std::time::{Duration, Instant};
 use triton_design::icon::Icon;
 use triton_design::shape::RADII;
 use triton_engine::{
-    HeadlessSession, InputEvent, Key, Modifiers, NodeKey, OverlayLayer, PointerButton, ViewContext,
-    box_, col, text,
+    AppCommand, DesktopApp, DesktopWindow, HeadlessSession, InputEvent, Key, Modifiers, NodeKey,
+    OverlayLayer, PointerButton, ResizeEdge, ViewContext, WindowSpec, box_, col, text,
 };
 use triton_kit::{
-    ActionRow, AlertAction, AlertDialog, ApplicationWindow, Button, ButtonTone, CheckRow,
-    CheckState, Checkbox, Clamp, ComboRow, Density, EntryRow, ExpanderRow, FullscreenChrome,
-    HeaderBar, LiveThemeWatcher, NavigationStack, NavigationView, PasswordRow, PreferencesGroup,
-    PreferencesPage, SpinRow, SplitNavItem, SplitView, StatusPage, StatusTone, SwitchRow,
-    TOOLTIP_OPEN_DELAY, TextInputState, Theme, Toast, ToastQueue, ToolbarStyle, ToolbarView,
-    Tooltip, ViewSwitcher, ViewSwitcherItem, action_row, application_window, button, check_row,
-    checkbox, clamp, combo_row, entry_row, expander_row, header_bar, navigation_view, password_row,
-    preferences_group, preferences_page, spin_row, split_nav_item, split_view, status_page,
-    switch_row, toolbar_view, view_switcher, with_alert_dialog, with_toast_overlay, with_tooltip,
+    ActionRow, AlertAction, AlertDialog, ApplicationHost, ApplicationWindow, Button, ButtonTone,
+    CheckRow, CheckState, Checkbox, Clamp, ComboRow, Density, EntryRow, ExpanderRow,
+    FullscreenChrome, HeaderBar, LiveThemeWatcher, NavigationStack, NavigationView, PasswordRow,
+    PreferencesGroup, PreferencesPage, SpinRow, SplitNavItem, SplitSidebarEntry, SplitView,
+    StatusPage, StatusTone, SwitchRow, TOOLTIP_OPEN_DELAY, TextInputState, Theme, Toast,
+    ToastQueue, ToolbarStyle, ToolbarView, Tooltip, TritonApp, ViewStack, ViewSwitcher,
+    ViewSwitcherItem, action_row, application_window, button, check_row, checkbox, clamp,
+    combo_row, entry_row, expander_row, header_bar, navigation_view, password_row,
+    preferences_group, preferences_page, spin_row, split_view, status_page, switch_row,
+    toolbar_view, view_stack, view_switcher, with_alert_dialog, with_toast_overlay, with_tooltip,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,14 +254,20 @@ fn tooltip_delays_first_hover_and_hands_off_instantly_to_adjacent_control() {
     session.render(build);
     assert!(session.frame().overlays.is_empty());
 
-    // Hover first control: cold hover does NOT open immediately.
+    // Hover first control: cold hover does NOT open immediately, and schedules
+    // a one-shot idle redraw deadline at TOOLTIP_OPEN_DELAY.
     hover_node(&mut session, k1);
     session.render(build);
     assert!(session.frame().overlays.is_empty());
+    assert!(
+        session.scheduled_redraw().is_some(),
+        "Tooltip must schedule a one-shot wakeup on an idle desktop"
+    );
 
-    // Advance past TOOLTIP_OPEN_DELAY: first tooltip opens on OverlayLayer::Tooltip.
-    session.advance(TOOLTIP_OPEN_DELAY + Duration::from_millis(10));
-    session.render(build);
+    // Advance past TOOLTIP_OPEN_DELAY using ONLY idle-time redraw flush (no forced render).
+    let woke =
+        session.advance_and_flush_redraws(TOOLTIP_OPEN_DELAY + Duration::from_millis(10), build);
+    assert!(woke, "Idle redraw timer must fire at tooltip deadline");
     assert_eq!(session.frame().overlays.len(), 1);
     assert_eq!(session.frame().overlays[0].layer, OverlayLayer::Tooltip);
 
@@ -568,12 +575,13 @@ fn split_view_adapts_across_expanded_medium_and_compact_breakpoints() {
             ctx,
             SplitView::new(
                 split_key,
-                vec![split_nav_item(
-                    &theme,
-                    ctx,
-                    SplitNavItem::new(nav0, "Overview", true, || Msg::SelectTab(0))
-                        .icon(Icon::Home),
-                )],
+                vec![
+                    SplitSidebarEntry::Section("SYSTEM".into()),
+                    SplitSidebarEntry::Nav(
+                        SplitNavItem::new(nav0, "Overview", true, || Msg::SelectTab(0))
+                            .icon(Icon::Home),
+                    ),
+                ],
                 box_().id(body_key).w_full().h_full(),
             )
             .inspector(box_().id(insp_key).w_full().h_full()),
@@ -747,7 +755,9 @@ fn application_window_handles_shortcuts_fullscreen_and_tiled_corners() {
         },
         true,
     );
-    assert_eq!(root_el.visual.radii.0[0], RADII.lg);
+    assert_eq!(root_el.children[0].visual.radii.0[0], RADII.lg);
+    // Floating window mounts the resize-handles overlay alongside content.
+    assert_eq!(root_el.children.len(), 2);
 
     let tiled_el = build(
         &mut ViewContext {
@@ -767,7 +777,9 @@ fn application_window_handles_shortcuts_fullscreen_and_tiled_corners() {
         },
         true,
     );
-    assert_eq!(tiled_el.visual.radii.0[0], RADII.tiled);
+    assert_eq!(tiled_el.children[0].visual.radii.0[0], RADII.tiled);
+    // Tiled window omits floating resize handles.
+    assert_eq!(tiled_el.children.len(), 1);
 
     // F11 toggles fullscreen.
     session.render(|ctx| build(ctx, true));
@@ -860,4 +872,450 @@ fn live_theme_watcher_reloads_palette_and_reduce_motion_from_disk() {
     assert!(watcher.reduce_motion());
 
     let _ = std::fs::remove_file(&path);
+}
+
+// ── Review regression & spec coverage tests ──────────────────────────────────
+
+#[test]
+fn header_bar_prevents_center_overlap_and_double_click_uses_event_time() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((680.0, 400.0), 1.0);
+    let hb_key = NodeKey::named("hb-narrow");
+    let start_key = NodeKey::named("hb-start");
+    let center_key = NodeKey::named("hb-center");
+
+    session.render(|ctx| {
+        header_bar(
+            &theme,
+            ctx,
+            HeaderBar::new(hb_key)
+                .start(box_().id(start_key).size(140.0, 28.0))
+                .center(box_().id(center_key).size(300.0, 20.0))
+                .show_window_controls(true),
+        )
+    });
+
+    let start_r = session.frame().rect_of(start_key).expect("start rect");
+    let center_r = session.frame().rect_of(center_key).expect("center rect");
+    let min_btn_r = session
+        .frame()
+        .rect_of(hb_key.child("win-min"))
+        .expect("win-min rect");
+    assert!(
+        center_r.x >= start_r.x + start_r.w - 0.5,
+        "center ({}) must not overlap start slot ({})",
+        center_r.x,
+        start_r.x + start_r.w
+    );
+    assert!(
+        center_r.x + center_r.w <= min_btn_r.x + 0.5,
+        "center right ({}) must not overlap end controls ({})",
+        center_r.x + center_r.w,
+        min_btn_r.x
+    );
+
+    // Two slow clicks WITHOUT an intervening render must NOT maximize.
+    let bar_r = session.frame().rect_of(hb_key).expect("bar rect");
+    let (cx, cy) = (bar_r.x + bar_r.w * 0.5, bar_r.y + bar_r.h * 0.5);
+    let click_at = |s: &mut HeadlessSession<Msg>| {
+        s.dispatch(&InputEvent::PointerMove { x: cx, y: cy });
+        s.dispatch(&InputEvent::PointerDown {
+            x: cx,
+            y: cy,
+            button: PointerButton::BTN_LEFT,
+        });
+        s.dispatch(&InputEvent::PointerUp {
+            x: cx,
+            y: cy,
+            button: PointerButton::BTN_LEFT,
+        });
+    };
+    click_at(&mut session);
+    session.advance(Duration::from_secs(2));
+    click_at(&mut session);
+    assert!(
+        !session.window_maximized(),
+        "Two clicks 2s apart without an intervening render must not trigger double-click maximize"
+    );
+
+    // Two rapid clicks within 100ms DO maximize.
+    session.advance(Duration::from_millis(100));
+    click_at(&mut session);
+    assert!(session.window_maximized());
+}
+
+#[test]
+fn floating_hud_fullscreen_reveals_hides_on_leave_and_resets_on_exit() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((1000.0, 600.0), 1.0);
+    let tb_key = NodeKey::named("hud-tb");
+    let hb_key = NodeKey::named("hud-hb");
+
+    let build = |ctx: &mut ViewContext<'_>| {
+        let top = header_bar(
+            &theme,
+            ctx,
+            HeaderBar::new(hb_key)
+                .title("VM Viewport")
+                .show_window_controls(false),
+        );
+        toolbar_view(
+            &theme,
+            ctx,
+            ToolbarView::new(tb_key, box_().w_full().h_full())
+                .style(ToolbarStyle::FloatingHud)
+                .fullscreen_chrome(FullscreenChrome::AutoHide)
+                .top_bar(top),
+        )
+    };
+
+    session.set_window_fullscreen(true);
+    session.render(build);
+    assert!(session.frame().rect_of(hb_key).is_none());
+
+    // Hover reveal strip -> HUD appears.
+    hover_node(&mut session, tb_key.child("fs-reveal"));
+    session.render(build);
+    assert!(session.frame().rect_of(hb_key).is_some());
+
+    // Hover HUD then move pointer away to bottom -> HUD hides again!
+    hover_node(&mut session, hb_key);
+    session.dispatch(&InputEvent::PointerMove { x: 500.0, y: 500.0 });
+    session.render(build);
+    assert!(
+        session.frame().rect_of(hb_key).is_none(),
+        "FloatingHud must hide again after pointer leaves revealed bar"
+    );
+
+    // Reveal again, exit fullscreen, re-enter fullscreen -> state reset to hidden.
+    hover_node(&mut session, tb_key.child("fs-reveal"));
+    session.render(build);
+    assert!(session.frame().rect_of(hb_key).is_some());
+    session.set_window_fullscreen(false);
+    session.render(build);
+    session.set_window_fullscreen(true);
+    session.render(build);
+    assert!(session.frame().rect_of(hb_key).is_none());
+}
+
+#[test]
+fn view_stack_renders_active_keyed_page() {
+    let mut session = HeadlessSession::<Msg>::new((800.0, 600.0), 1.0);
+    let stack_key = NodeKey::named("v-stack");
+    let p0 = NodeKey::named("page-0");
+    let p1 = NodeKey::named("page-1");
+
+    session.render(|_| {
+        view_stack(
+            ViewStack::new(stack_key, "network")
+                .page("general", box_().id(p0).w_full().h_full())
+                .page("network", box_().id(p1).w_full().h_full()),
+        )
+    });
+    assert!(session.frame().rect_of(p0).is_none());
+    assert!(session.frame().rect_of(p1).is_some());
+}
+
+#[test]
+fn navigation_view_transition_progresses_to_visible_on_depth_change() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((900.0, 600.0), 1.0);
+    let nav_key = NodeKey::named("nav-anim");
+
+    let build = |ctx: &mut ViewContext<'_>, depth: usize| {
+        navigation_view(
+            &theme,
+            ctx,
+            NavigationView::new(
+                nav_key,
+                format!("Depth {depth}"),
+                depth,
+                box_().w_full().h_full(),
+                || Msg::PopNav,
+            ),
+        )
+    };
+
+    // Depth 1 initial render (at rest).
+    session.render(|ctx| build(ctx, 1));
+    assert!(!session.is_animating());
+
+    // Push to depth 2: starts spring transition (animating).
+    session.render(|ctx| build(ctx, 2));
+    assert!(
+        session.is_animating(),
+        "Depth change must start a spring transition"
+    );
+
+    // Advance time across frames: spring must progress and settle (not stay stuck at 0).
+    for _ in 0..40 {
+        session.advance(Duration::from_millis(16));
+        session.render(|ctx| build(ctx, 2));
+    }
+    assert!(
+        !session.is_animating(),
+        "NavigationView transition must advance and settle to visible instead of resetting every render"
+    );
+}
+
+#[test]
+fn split_view_supports_keyboard_navigation_and_controlled_compact_back() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((1000.0, 600.0), 1.0);
+    let split_key = NodeKey::named("split-kb");
+    let nav0 = NodeKey::named("kb-nav-0");
+    let nav1 = NodeKey::named("kb-nav-1");
+
+    let build_expanded = |ctx: &mut ViewContext<'_>| {
+        split_view(
+            &theme,
+            ctx,
+            SplitView::new(
+                split_key,
+                vec![
+                    SplitSidebarEntry::Section("GENERAL".into()),
+                    SplitSidebarEntry::Nav(SplitNavItem::new(nav0, "One", true, || {
+                        Msg::SelectTab(0)
+                    })),
+                    SplitSidebarEntry::Nav(SplitNavItem::new(nav1, "Two", false, || {
+                        Msg::SelectTab(1)
+                    })),
+                ],
+                box_().w_full().h_full(),
+            ),
+        )
+    };
+
+    session.render(build_expanded);
+    session.interaction_mut().focused = Some(nav0);
+    press_key(&mut session, Key::Down);
+    assert_eq!(
+        session.interaction().focused,
+        Some(nav1),
+        "Down arrow in SplitView sidebar must move focus to next nav item"
+    );
+    press_key(&mut session, Key::Up);
+    assert_eq!(session.interaction().focused, Some(nav0));
+
+    // Controlled Compact mode fires on_compact_back on Escape.
+    session.set_size((500.0, 600.0));
+    session.render(|ctx| {
+        split_view(
+            &theme,
+            ctx,
+            SplitView::new(split_key, vec![], box_().w_full().h_full())
+                .compact_show_content(Some(true))
+                .on_compact_back(|| Msg::NavBack),
+        )
+    });
+    assert_eq!(press_key(&mut session, Key::Escape), vec![Msg::NavBack]);
+}
+
+#[test]
+fn empty_combo_row_and_invalid_spin_bounds_are_safe() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((800.0, 400.0), 1.0);
+    let combo_key = NodeKey::named("empty-combo");
+    let spin_key = NodeKey::named("bad-spin");
+
+    let build = |ctx: &mut ViewContext<'_>| {
+        col()
+            .child(combo_row(
+                &theme,
+                ctx,
+                ComboRow::new(combo_key, "Empty", Vec::<String>::new(), 0, Msg::PickCombo),
+            ))
+            .child(spin_row(
+                &theme,
+                ctx,
+                SpinRow::new(
+                    spin_key,
+                    "Reversed",
+                    f64::NAN,
+                    100.0,
+                    10.0,
+                    Msg::SpinChanged,
+                ),
+            ))
+    };
+
+    session.render(build);
+    assert!(click_node(&mut session, combo_key).is_empty());
+    session.render(build);
+    assert!(
+        session.frame().overlays.is_empty(),
+        "Empty ComboRow must not open popover"
+    );
+    assert!(press_key(&mut session, Key::Enter).is_empty());
+}
+
+#[test]
+fn toast_overlay_promotes_next_toast_on_dismiss_and_auto_expires_on_idle() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((900.0, 600.0), 1.0);
+    let toast_key = NodeKey::named("auto-toasts");
+    let now = session.now();
+    let mut queue = ToastQueue::<Msg>::new();
+    let id1 = queue.push(Toast::new("First", now).timeout(Duration::from_secs(2)));
+    let id2 = queue.push(Toast::new("Second", now).timeout(Duration::from_secs(2)));
+
+    let build = |ctx: &mut ViewContext<'_>| {
+        with_toast_overlay(
+            box_().w_full().h_full(),
+            toast_key,
+            &queue,
+            None,
+            &theme,
+            ctx,
+        )
+    };
+
+    // First toast is visible and schedules an idle wakeup.
+    session.render(build);
+    assert!(
+        session
+            .frame()
+            .rect_of(toast_key.child(("pill", id1)))
+            .is_some()
+    );
+    assert!(session.scheduled_redraw().is_some());
+
+    // Closing first toast without an app callback immediately promotes second toast!
+    click_node(&mut session, toast_key.child(("close", id1)));
+    session.render(build);
+    assert!(
+        session
+            .frame()
+            .rect_of(toast_key.child(("pill", id1)))
+            .is_none()
+    );
+    assert!(
+        session
+            .frame()
+            .rect_of(toast_key.child(("pill", id2)))
+            .is_some(),
+        "Dismissing front toast must promote the next queued toast immediately"
+    );
+
+    // Advancing past timeout via idle redraw flush expires the second toast automatically.
+    let woke = session.advance_and_flush_redraws(Duration::from_secs(3), build);
+    assert!(woke);
+    assert!(session.frame().overlays.is_empty());
+}
+
+#[test]
+fn alert_dialog_without_on_dismiss_closes_locally_on_escape() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((900.0, 600.0), 1.0);
+    let dlg_key = NodeKey::named("local-alert");
+
+    let build = |ctx: &mut ViewContext<'_>| {
+        with_alert_dialog(
+            box_().w_full().h_full(),
+            true,
+            AlertDialog::new(dlg_key, "Heads up").body("Press Esc to close."),
+            &theme,
+            ctx,
+        )
+    };
+
+    session.render(build);
+    assert_eq!(session.frame().overlays.len(), 1);
+    press_key(&mut session, Key::Escape);
+    session.render(build);
+    assert!(
+        session.frame().overlays.is_empty(),
+        "AlertDialog with on_dismiss: None must still close locally on Escape"
+    );
+}
+
+#[test]
+fn application_window_resize_edges_and_live_config_reduce_motion_and_host_defaults() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((1000.0, 700.0), 1.0);
+    let win_key = NodeKey::named("resize-win");
+
+    session.render(|ctx| {
+        application_window(
+            &theme,
+            ctx,
+            ApplicationWindow::new(win_key, box_().w_full().h_full()),
+        )
+    });
+
+    // Pointer down on bottom-right corner triggers ResizeEdge::BottomRight.
+    let br = session
+        .frame()
+        .rect_of(win_key.child("resize-br"))
+        .expect("bottom-right resize handle");
+    session.dispatch(&InputEvent::PointerDown {
+        x: br.x + br.w * 0.5,
+        y: br.y + br.h * 0.5,
+        button: PointerButton::BTN_LEFT,
+    });
+    assert_eq!(session.resize_requests(), &[ResizeEdge::BottomRight]);
+
+    // Ctrl+W closes window.
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    session.dispatch(&InputEvent::KeyDown {
+        key: Key::Char('w'),
+        utf8: Some("w".into()),
+        modifiers: ctrl,
+    });
+    assert!(session.close_requested());
+
+    // LiveThemeWatcher reads reduce_motion from real Triton config.json (`appearance.reduce_motion`).
+    let cfg_path =
+        std::env::temp_dir().join(format!("triton-phase2-config-{}.json", std::process::id()));
+    std::fs::write(&cfg_path, r#"{"appearance": {"reduce_motion": false}}"#).expect("write config");
+    let mut watcher = LiveThemeWatcher::from_paths(None, Some(cfg_path.clone()));
+    assert!(!watcher.reduce_motion());
+    std::fs::write(&cfg_path, r#"{"appearance": {"reduce_motion": true}}"#).expect("update config");
+    assert!(watcher.poll());
+    assert!(watcher.reduce_motion());
+    let _ = std::fs::remove_file(&cfg_path);
+
+    // ApplicationHost schedules NO polling timers on_start (0% idle CPU) and
+    // automatically wraps TritonApp::view in ApplicationWindow.
+    struct MinimalApp;
+    impl TritonApp for MinimalApp {
+        type Message = Msg;
+        type Timer = ();
+        fn window(&self) -> (WindowSpec, (u32, u32)) {
+            (WindowSpec::default(), (800, 600))
+        }
+        fn view(&self, _theme: &Theme, _ctx: &mut ViewContext<'_>) -> triton_engine::Element<Msg> {
+            box_().id(NodeKey::named("minimal-body")).w_full().h_full()
+        }
+        fn update(
+            &mut self,
+            _msg: Msg,
+            _now: Instant,
+        ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
+            Vec::new()
+        }
+    }
+
+    let mut host =
+        ApplicationHost::with_watcher(MinimalApp, LiveThemeWatcher::from_paths(None, None));
+    let start_cmds = host.on_start(Instant::now());
+    assert!(
+        !start_cmds
+            .iter()
+            .any(|c| matches!(c, AppCommand::ScheduleTimer { .. })),
+        "ApplicationHost must not schedule unconditional polling timers"
+    );
+
+    let mut host_session = HeadlessSession::<Msg>::new((800.0, 600.0), 1.0);
+    host_session.render(|ctx| host.view(ctx));
+    assert!(
+        host_session
+            .frame()
+            .rect_of(NodeKey::named("triton-app-window"))
+            .is_some(),
+        "ApplicationHost must install default ApplicationWindow wrapper automatically"
+    );
 }
