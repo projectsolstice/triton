@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::theme::{MaterialExt, StateLayerExt};
 use crate::{ButtonSize, ButtonTone, IconButton, Theme, icon_button};
-use triton_design::color::STATE_LAYER;
+use triton_design::color::{Color, STATE_LAYER};
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::material::{Material, ShadowToken};
 use triton_design::motion::{PRESS_SCALE, Spring};
@@ -254,7 +254,7 @@ pub fn header_bar<M: 'static>(
     let mut end_items = spec.end;
     if spec.show_window_controls {
         let btn_size = match spec.density {
-            Density::Default => ButtonSize::S,
+            Density::Default => ButtonSize::M,
             Density::Compact => ButtonSize::S,
         };
         let controls = row()
@@ -321,7 +321,8 @@ pub fn header_bar<M: 'static>(
         .flex_shrink(0.0)
         .children(end_items);
 
-    // True optical centering on Medium/Expanded; graceful inline yield on Compact.
+    // True optical centering on Medium/Expanded without overlapping side slots;
+    // graceful inline yield on Compact.
     let inner = if compact {
         row()
             .w_full()
@@ -334,34 +335,40 @@ pub fn header_bar<M: 'static>(
                 row()
                     .flex_1()
                     .min_w(0.0)
+                    .clip()
                     .justify_center()
                     .items_center()
                     .child_opt(center_widget),
             )
             .child(end_slot)
     } else {
-        let mut bar = box_().w_full().h(h).child(
-            row()
-                .w_full()
-                .h_full()
-                .px(pad_x)
-                .items_center()
-                .justify_between()
-                .child(start_slot)
-                .child(end_slot),
-        );
-        if let Some(center) = center_widget {
-            bar = bar.child(
-                box_()
-                    .absolute()
-                    .inset_all(0.0)
+        // Symmetric flex_1 side tracks keep the center optically at 50% of bar
+        // width whenever slack exists, while constraining the center between the
+        // start and end slots so long titles/switchers never overlap controls.
+        row()
+            .w_full()
+            .h(h)
+            .px(pad_x)
+            .gap(SPACE[1])
+            .items_center()
+            .child(row().flex_1().min_w(0.0).items_center().child(start_slot))
+            .child(
+                row()
+                    .flex_shrink(1.0)
+                    .min_w(0.0)
+                    .clip()
                     .items_center()
                     .justify_center()
-                    .input_transparent()
-                    .child(center),
-            );
-        }
-        bar
+                    .child_opt(center_widget),
+            )
+            .child(
+                row()
+                    .flex_1()
+                    .min_w(0.0)
+                    .items_center()
+                    .justify_end()
+                    .child(end_slot),
+            )
     };
 
     let mut surface = col().id(key).w_full().flex_shrink(0.0).child(inner);
@@ -372,21 +379,27 @@ pub fn header_bar<M: 'static>(
             .rounded(RADII.full)
             .smoothing(0.0)
             .shadow(ShadowToken::FLOATING);
-    } else if frost > 0.01 {
-        let glass_fill = theme.material_fill(Material::Glass);
-        let bg = glass_fill.with_alpha(glass_fill.a * frost);
-        surface = surface.bg(bg).blur_behind();
-        if let Some(hl) = theme.material_highlight(Material::Glass) {
-            surface = surface.top_highlight(hl.with_alpha(hl.a * frost));
+    } else {
+        if frost > 0.01 {
+            let glass_fill = theme.material_fill(Material::Glass);
+            let bg = glass_fill.with_alpha(glass_fill.a * frost);
+            surface = surface.bg(bg).blur_behind();
+            if let Some(hl) = theme.material_highlight(Material::Glass) {
+                surface = surface.top_highlight(hl.with_alpha(hl.a * frost));
+            }
         }
-        let hairline = s
-            .on_surface
-            .with_alpha(STATE_LAYER.disabled_container * frost);
+        // Always reserve the 1px hairline slot so scroll-under frosting never
+        // shifts layout height.
+        let hairline = if frost > 0.01 {
+            s.on_surface
+                .with_alpha(STATE_LAYER.disabled_container * frost)
+        } else {
+            Color::TRANSPARENT
+        };
         surface = surface.child(box_().w_full().h(1.0).bg(hairline));
     }
 
     if spec.draggable {
-        let now = ctx.now;
         surface = surface
             .input_opaque()
             .on_drag_local(move |ev, cx| {
@@ -398,15 +411,16 @@ pub fn header_bar<M: 'static>(
                 }
             })
             .on_click_local(move |cx| {
+                let click_now = cx.now();
                 let st = cx.state.get_or_default::<HeaderBarState>(key);
-                let is_double = st
-                    .last_click
-                    .is_some_and(|prev| now.saturating_duration_since(prev) <= DOUBLE_CLICK_WINDOW);
+                let is_double = st.last_click.is_some_and(|prev| {
+                    click_now.saturating_duration_since(prev) <= DOUBLE_CLICK_WINDOW
+                });
                 if is_double {
                     st.last_click = None;
                     cx.toggle_maximized();
                 } else {
-                    st.last_click = Some(now);
+                    st.last_click = Some(click_now);
                 }
             });
     }
@@ -523,6 +537,9 @@ pub fn toolbar_view<M: 'static>(
         .is_some_and(|sk| !ctx.is_scrolled_bottom(sk));
 
     let fullscreen = ctx.window_fullscreen;
+    if !fullscreen {
+        ctx.state::<FullscreenRevealState>(key).revealed = false;
+    }
     let revealed = ctx.state::<FullscreenRevealState>(key).revealed;
     let show_bars = match (fullscreen, spec.fullscreen_chrome) {
         (false, _) | (true, FullscreenChrome::AlwaysShow) => true,
@@ -530,25 +547,85 @@ pub fn toolbar_view<M: 'static>(
         (true, FullscreenChrome::AutoHide) => revealed,
     };
 
-    let wrap_bar = |bar: Element<M>, frosted: bool, bottom: bool| -> Element<M> {
-        if !frosted {
-            return bar.flex_shrink(0.0);
+    let auto_hide_active = fullscreen && spec.fullscreen_chrome == FullscreenChrome::AutoHide;
+    let attach_auto_hide_leave = |mut el: Element<M>| -> Element<M> {
+        if auto_hide_active {
+            if el.key.is_none() {
+                el = el.id(key.child("fs-top-bar"));
+            }
+            el.on_hover_local(move |hovered, cx| {
+                if !hovered {
+                    cx.state
+                        .get_or_default::<FullscreenRevealState>(key)
+                        .revealed = false;
+                    cx.mark_dirty();
+                }
+            })
+        } else {
+            el
         }
-        let hairline = box_()
-            .w_full()
-            .h(1.0)
-            .bg(s.on_surface.with_alpha(STATE_LAYER.disabled_container));
+    };
+
+    let top_frost_target = if spec.style == ToolbarStyle::Raised || scrolled_top {
+        1.0
+    } else {
+        0.0
+    };
+    let bottom_frost_target = if spec.style == ToolbarStyle::Raised || scrolled_bottom {
+        1.0
+    } else {
+        0.0
+    };
+    let top_frost = ctx.anim.spring(
+        key.child("top-frost"),
+        top_frost_target,
+        Spring::EFFECTS_FAST,
+    );
+    let bottom_frost = ctx.anim.spring(
+        key.child("bottom-frost"),
+        bottom_frost_target,
+        Spring::EFFECTS_FAST,
+    );
+
+    let wrap_bar = |bar: Element<M>, frost: f32, bottom: bool| -> Element<M> {
+        let hairline_color = if frost > 0.01 {
+            s.on_surface
+                .with_alpha(STATE_LAYER.disabled_container * frost)
+        } else {
+            Color::TRANSPARENT
+        };
+        let hairline = box_().w_full().h(1.0).bg(hairline_color);
         let mut container = col()
+            .id(key.child(if bottom { "bottom-wrap" } else { "top-wrap" }))
             .w_full()
-            .flex_shrink(0.0)
-            .bg(theme.material_fill(Material::Glass))
-            .blur_behind();
+            .flex_shrink(0.0);
+        if frost > 0.01 {
+            let glass = theme.material_fill(Material::Glass);
+            container = container
+                .bg(glass.with_alpha(glass.a * frost))
+                .blur_behind();
+            if let Some(hl) = theme.material_highlight(Material::Glass) {
+                container = container.top_highlight(hl.with_alpha(hl.a * frost));
+            }
+        }
         if bottom {
             container = container.child(hairline).child(bar);
         } else {
             container = container.child(bar).child(hairline);
         }
         container
+    };
+
+    let wrap_floating_hud = |bar: Element<M>, id: &'static str| -> Element<M> {
+        box_()
+            .id(key.child(id))
+            .w_full()
+            .material(Material::Glass, theme)
+            .rounded(RADII.lg)
+            .smoothing(CORNER_SMOOTHING)
+            .shadow(ShadowToken::FLOATING)
+            .input_opaque()
+            .child(bar)
     };
 
     match spec.style {
@@ -561,16 +638,17 @@ pub fn toolbar_view<M: 'static>(
                 .child(box_().w_full().h_full().child(spec.content));
             if show_bars {
                 if let Some(top) = spec.top_bar {
+                    let hud_top = wrap_floating_hud(attach_auto_hide_leave(top), "hud-top");
                     root = root.child(
                         box_()
                             .absolute()
                             .inset_xy(SPACE[3], SPACE[2])
                             .w_full()
-                            .input_transparent()
-                            .child(top),
+                            .child(hud_top),
                     );
                 }
                 if let Some(bottom) = spec.bottom_bar {
+                    let hud_bottom = wrap_floating_hud(bottom, "hud-bottom");
                     root = root.child(
                         box_()
                             .absolute()
@@ -578,49 +656,37 @@ pub fn toolbar_view<M: 'static>(
                             .p(Edges::new(0.0, SPACE[3], SPACE[2], SPACE[3]))
                             .w_full()
                             .justify_end()
-                            .input_transparent()
-                            .child(bottom),
+                            .child(hud_bottom),
                     );
                 }
             }
-            if fullscreen && spec.fullscreen_chrome == FullscreenChrome::AutoHide {
+            if auto_hide_active && !revealed {
                 root = root.child(fullscreen_reveal_strip(key));
             }
             root
         }
         ToolbarStyle::Flat | ToolbarStyle::Raised => {
-            let top_frosted = spec.style == ToolbarStyle::Raised || scrolled_top;
-            let bottom_frosted = spec.style == ToolbarStyle::Raised || scrolled_bottom;
             let body = col()
                 .id(key)
                 .w_full()
                 .h_full()
                 .flex_1()
                 .min_h(0.0)
-                .child_opt(show_bars.then_some(spec.top_bar).flatten().map(|bar| {
-                    let wrapped = wrap_bar(bar, top_frosted, false);
-                    if fullscreen && spec.fullscreen_chrome == FullscreenChrome::AutoHide {
-                        wrapped.on_hover_local(move |hovered, cx| {
-                            if !hovered {
-                                cx.state
-                                    .get_or_default::<FullscreenRevealState>(key)
-                                    .revealed = false;
-                                cx.mark_dirty();
-                            }
-                        })
-                    } else {
-                        wrapped
-                    }
-                }))
+                .child_opt(
+                    show_bars
+                        .then_some(spec.top_bar)
+                        .flatten()
+                        .map(|bar| wrap_bar(attach_auto_hide_leave(bar), top_frost, false)),
+                )
                 .child(col().w_full().flex_1().min_h(0.0).child(spec.content))
                 .child_opt(
                     show_bars
                         .then_some(spec.bottom_bar)
                         .flatten()
-                        .map(|bar| wrap_bar(bar, bottom_frosted, true)),
+                        .map(|bar| wrap_bar(bar, bottom_frost, true)),
                 );
 
-            if fullscreen && spec.fullscreen_chrome == FullscreenChrome::AutoHide && !revealed {
+            if auto_hide_active && !revealed {
                 box_()
                     .w_full()
                     .h_full()
@@ -810,8 +876,64 @@ pub fn view_switcher<M: 'static>(
     row().id(spec.key).items_center().gap(2.0).children(cells)
 }
 
-/// Renders the active peer view from a set of named views, designed to pair
-/// with [`ViewSwitcher`].
-pub fn view_stack<M>(active: Element<M>) -> Element<M> {
-    col().w_full().h_full().flex_1().min_h(0.0).child(active)
+/// One named peer page inside a [`ViewStack`].
+pub struct ViewStackPage<K, M> {
+    pub id: K,
+    pub content: Element<M>,
+}
+
+/// Keyed peer-view container designed to pair with [`ViewSwitcher`].
+///
+/// Renders the selected page under a stable per-page [`NodeKey`] so scroll
+/// offsets and focus keys remain isolated per peer tab across switches.
+pub struct ViewStack<K, M> {
+    pub key: NodeKey,
+    pub active: K,
+    pub pages: Vec<ViewStackPage<K, M>>,
+}
+
+impl<K: Eq + std::hash::Hash, M> ViewStack<K, M> {
+    pub fn new(key: impl Into<NodeKey>, active: K) -> Self {
+        Self {
+            key: key.into(),
+            active,
+            pages: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn page(mut self, id: K, content: Element<M>) -> Self {
+        self.pages.push(ViewStackPage { id, content });
+        self
+    }
+
+    #[must_use]
+    pub fn pages(mut self, pages: impl IntoIterator<Item = (K, Element<M>)>) -> Self {
+        for (id, content) in pages {
+            self.pages.push(ViewStackPage { id, content });
+        }
+        self
+    }
+}
+
+/// Render the active named page from a [`ViewStack`], scoped under a stable
+/// per-page key so switching tabs preserves per-page scroll offsets and
+/// isolates widget keys.
+pub fn view_stack<K: Eq + std::hash::Hash, M>(spec: ViewStack<K, M>) -> Element<M> {
+    crate::require_key(spec.key, "view_stack");
+    let key = spec.key;
+    let active_page = spec.pages.into_iter().find(|p| p.id == spec.active);
+    let mut container = col().id(key).w_full().h_full().flex_1().min_h(0.0);
+    if let Some(page) = active_page {
+        container = container.child(
+            col()
+                .id(key.child(page.id))
+                .w_full()
+                .h_full()
+                .flex_1()
+                .min_h(0.0)
+                .child(page.content),
+        );
+    }
+    container
 }

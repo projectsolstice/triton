@@ -38,7 +38,7 @@ pub use overlay::{
     ActiveOverlay, OverlayAlign, OverlayAnchor, OverlayDismiss, OverlayLayer, OverlayPlacement,
     OverlaySpec, place_overlay,
 };
-pub use state::{DispatchResult, EngineAction, LocalEventCtx, WidgetStateStore};
+pub use state::{DispatchResult, EngineAction, LocalEventCtx, ResizeEdge, WidgetStateStore};
 pub use virtual_scroll::{
     VirtualGrid, VirtualList, VirtualScrollState, virtual_grid, virtual_list,
     virtual_list_variable, virtual_scroll_to_index,

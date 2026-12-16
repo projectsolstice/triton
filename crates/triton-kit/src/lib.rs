@@ -74,8 +74,8 @@ pub use input::{
 };
 pub use navigation::{
     NavigationStack, NavigationView, SPLIT_INSPECTOR_WIDTH, SPLIT_SIDEBAR_WIDTH, SplitNavItem,
-    SplitView, navigation_view, split_nav_item, split_section_header, split_view,
-    split_view_show_sidebar,
+    SplitSidebarEntry, SplitView, navigation_view, split_nav_item, split_section_header,
+    split_view, split_view_show_sidebar,
 };
 pub use overlay::{Menu, MenuEntry, MenuItem, menu, menu_rows};
 pub use picker::{PickerRow, picker_disc, picker_row};
@@ -96,8 +96,9 @@ pub use table::{SortDir, TableColumn, TableDensity, TableRow, table_header, tabl
 pub use theme::{MaterialExt, MotionExt, StateLayerExt, Theme};
 pub use toast::{ToastCard, ToastIdentity, ToastVariant, toast_card};
 pub use toolbar::{
-    CLAMP_DEFAULT_WIDTH, Clamp, FullscreenChrome, HeaderBar, ToolbarStyle, ToolbarView,
-    ViewSwitcher, ViewSwitcherItem, clamp, header_bar, toolbar_view, view_stack, view_switcher,
+    CLAMP_DEFAULT_WIDTH, Clamp, FullscreenChrome, HeaderBar, ToolbarStyle, ToolbarView, ViewStack,
+    ViewStackPage, ViewSwitcher, ViewSwitcherItem, clamp, header_bar, toolbar_view, view_stack,
+    view_switcher,
 };
 pub use window::{NavItem, WindowSidebar, nav_item, page_heading, window_sidebar};
 

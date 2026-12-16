@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rustix = { workspace = true, features = ["fs"] }
 serde_json.workspace = true
 triton-design.workspace = true
 triton-engine.workspace = true

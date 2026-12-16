@@ -808,6 +808,8 @@ impl<A: ShellApp> WindowHandler for Runtime<A> {
             host.window_tiled = tiled;
             host.window_fullscreen = fullscreen;
             host.window_maximized = maximized;
+            host.pending_fullscreen = None;
+            host.pending_maximized = None;
         }
         self.resize_host(id, w, h);
         self.present(id, qh);

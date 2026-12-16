@@ -402,6 +402,9 @@ impl<A: ShellApp> Runtime<A> {
                 window_tiled: false,
                 window_fullscreen: false,
                 window_maximized: false,
+                pending_fullscreen: None,
+                pending_maximized: None,
+                redraw_deadline: None,
                 frame_pending: false,
                 needs_redraw: true,
                 interaction: InteractionState {
