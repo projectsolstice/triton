@@ -1,6 +1,7 @@
 //! The per-surface interaction state the runtime keeps between frames.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use super::{CursorShape, Modifiers, NodeKey, PointerButton};
 
@@ -114,6 +115,10 @@ pub struct InteractionState {
     pub modifiers: Modifiers,
     /// Button of the press in progress, if any.
     pub pressed_button: Option<PointerButton>,
+    /// Multi-click tracking (for double-click word select and triple-click line select).
+    pub last_click_pos: Option<(f32, f32)>,
+    pub last_click_time: Option<Instant>,
+    pub click_count: u8,
     /// Where the drag in progress began (see [`DragEvent::origin`]).
     pub drag_origin: Option<(f32, f32)>,
     /// Elements to bring into view on the next paint (see

@@ -21,9 +21,10 @@ mod virtual_scroll;
 
 pub use element::{
     BlurRect, ClickActionHandler, ClickHandler, CursorShape, DragGestureHandler, Element,
-    ElementContent, Handlers, HoverHandler, KeyHandler, LocalClickHandler, LocalDragHandler,
-    LocalHoverHandler, LocalKeyHandler, PathContent, ScrollHandler, ScrollbarStyle, TextAlign,
-    TextOverflow, VisualStyle, box_, col, icon, image, path, polyline, row, text,
+    ElementContent, Handlers, HoverHandler, KeyActionHandler, KeyHandler, LocalClickHandler,
+    LocalDragHandler, LocalHoverHandler, LocalKeyHandler, LocalPointerDownHandler, PathContent,
+    PointerDownLocal, ScrollHandler, ScrollbarStyle, TextAlign, TextOverflow, VisualStyle, box_,
+    col, icon, image, path, polyline, row, text,
 };
 pub use focus::{FocusNode, Shortcut, ShortcutBinding};
 pub use frame::{BuiltFrame, HitEntry, NodeFlags, NodeInfo, NodeKind, ScrollUpdate};
@@ -39,7 +40,8 @@ pub use overlay::{
 };
 pub use state::{DispatchResult, EngineAction, LocalEventCtx, WidgetStateStore};
 pub use virtual_scroll::{
-    VirtualGrid, VirtualList, virtual_grid, virtual_list, virtual_list_variable,
+    VirtualGrid, VirtualList, VirtualScrollState, virtual_grid, virtual_list,
+    virtual_list_variable, virtual_scroll_to_index,
 };
 
 /// Stable widget identity used for hover, press, drag, focus, and scroll state.

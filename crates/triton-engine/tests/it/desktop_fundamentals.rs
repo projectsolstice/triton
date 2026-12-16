@@ -8,9 +8,10 @@
 //! - #116: Virtualized list & grid scrolling
 
 use triton_engine::{
-    CursorShape, FontSpec, HeadlessSession, InputEvent, Key, Modifiers, NodeKey, OverlayPlacement,
-    OverlaySpec, Rgba, Shortcut, SizeClass, VirtualGrid, VirtualList, box_, col, text,
-    virtual_grid, virtual_list, virtual_list_variable,
+    CursorShape, FontSpec, HeadlessSession, InputEvent, Key, Modifiers, NodeKey, OverlayLayer,
+    OverlayPlacement, OverlaySpec, Rgba, Shortcut, SizeClass, VirtualGrid, VirtualList,
+    VirtualScrollState, box_, col, text, virtual_grid, virtual_list, virtual_list_variable,
+    virtual_scroll_to_index,
 };
 
 #[test]
@@ -68,6 +69,7 @@ fn scoped_keys_prevent_collisions_across_sibling_sections() {
     let mut session = HeadlessSession::<()>::new((300.0, 200.0), 1.0);
     let mut k_a = NodeKey(0);
     let mut k_b = NodeKey(0);
+    let mut unmounted = NodeKey(0);
     session.render(|ctx| {
         ctx.scope("alpha", |ctx| {
             k_a = ctx.key("toggle");
@@ -77,11 +79,19 @@ fn scoped_keys_prevent_collisions_across_sibling_sections() {
             k_b = ctx.key("toggle");
             *ctx.state::<bool>(k_b) = false;
         });
-        box_()
+        // Accessed during view() but never mounted on any element -> GC'd!
+        unmounted = NodeKey::named("never-mounted");
+        *ctx.state::<u32>(unmounted) = 99;
+        col().child(box_().id(k_a)).child(box_().id(k_b))
     });
     assert_ne!(k_a, k_b);
     assert_eq!(session.widget_state().peek::<bool>(k_a), Some(&true));
     assert_eq!(session.widget_state().peek::<bool>(k_b), Some(&false));
+    assert_eq!(session.widget_state().peek::<u32>(unmounted), None);
+
+    // Mounted-but-unread: next frame skips reading k_a, but k_a stays mounted -> retained!
+    session.render(|_ctx| col().child(box_().id(k_a)).child(box_().id(k_b)));
+    assert_eq!(session.widget_state().peek::<bool>(k_a), Some(&true));
 }
 
 #[test]
@@ -413,4 +423,252 @@ fn clipboard_paste_and_shaped_text_hit_testing() {
     assert_eq!(hit_start, 0);
     assert_eq!(hit_end, 11);
     assert!(hit_mid > 0 && hit_mid < 11);
+
+    // Shaped hit_map & selection_rects on multibyte Unicode + wrapped text.
+    let unicode = "héllo 世界\nsecond line";
+    let hit_map = session.text_mut().hit_map(unicode, &font, Some(80.0));
+    let u_pos = hit_map.hit_test(20.0, 2.0);
+    assert!(unicode.is_char_boundary(u_pos));
+    let rects = session
+        .text_mut()
+        .selection_rects(unicode, 0..unicode.len(), &font, Some(80.0));
+    assert!(
+        rects.len() >= 2,
+        "multiline/wrapped selection should produce multiple line rects"
+    );
+}
+
+#[test]
+fn unfocused_local_editors_do_not_steal_typing_and_empty_trap_isolates_background() {
+    let mut session = HeadlessSession::<&'static str>::new((400.0, 300.0), 1.0);
+    let ed_a = NodeKey::named("ed-a");
+    let ed_b = NodeKey::named("ed-b");
+
+    let view =
+        |modal_open: bool, ctx: &mut triton_engine::ViewContext<'_>| {
+            let _ = ctx.state_or(ed_a, String::new);
+            let _ = ctx.state_or(ed_b, String::new);
+            let mut root =
+                col()
+                    .size(400.0, 300.0)
+                    .shortcut(Shortcut::ctrl(Key::Char('k')), || "bg-shortcut")
+                    .child(box_().id(ed_a).size(200.0, 40.0).focusable().on_key_local(
+                        move |ev, cx| {
+                            if let InputEvent::KeyDown { utf8: Some(s), .. } = ev {
+                                cx.state.update::<String, _>(ed_a, |v| v.push_str(s));
+                                return true;
+                            }
+                            false
+                        },
+                    ))
+                    .child(box_().id(ed_b).size(200.0, 40.0).focusable().on_key_local(
+                        move |ev, cx| {
+                            if let InputEvent::KeyDown { utf8: Some(s), .. } = ev {
+                                cx.state.update::<String, _>(ed_b, |v| v.push_str(s));
+                                return true;
+                            }
+                            false
+                        },
+                    ));
+            if modal_open {
+                // Empty focus trap (no focusable children inside modal).
+                root = root.portal(OverlaySpec::modal(
+                    box_().id("empty-modal").size(160.0, 80.0),
+                ));
+            }
+            root
+        };
+
+    // Nothing focused -> typing must NOT modify either editor!
+    session.render(|ctx| view(false, ctx));
+    session.dispatch(&InputEvent::KeyDown {
+        key: Key::Char('x'),
+        utf8: Some("x".into()),
+        modifiers: Modifiers::default(),
+    });
+    assert_eq!(
+        session
+            .widget_state()
+            .peek::<String>(ed_a)
+            .map(String::as_str),
+        Some("")
+    );
+    assert_eq!(
+        session
+            .widget_state()
+            .peek::<String>(ed_b)
+            .map(String::as_str),
+        Some("")
+    );
+
+    // Focus ed_a -> typing only modifies ed_a, never ed_b.
+    session.interaction_mut().focused = Some(ed_a);
+    session.dispatch(&InputEvent::KeyDown {
+        key: Key::Char('a'),
+        utf8: Some("a".into()),
+        modifiers: Modifiers::default(),
+    });
+    assert_eq!(
+        session
+            .widget_state()
+            .peek::<String>(ed_a)
+            .map(String::as_str),
+        Some("a")
+    );
+    assert_eq!(
+        session
+            .widget_state()
+            .peek::<String>(ed_b)
+            .map(String::as_str),
+        Some("")
+    );
+
+    // Open empty modal trap -> external focus must be cleared and background shortcut blocked!
+    session.render(|ctx| view(true, ctx));
+    assert_eq!(session.interaction().focused, None);
+    let msgs = session.dispatch(&InputEvent::KeyDown {
+        key: Key::Char('k'),
+        utf8: None,
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    assert!(
+        msgs.is_empty(),
+        "background shortcut must not fire under modal trap"
+    );
+
+    // Closing empty modal restores focus to ed_a.
+    session.render(|ctx| view(false, ctx));
+    assert_eq!(session.interaction().focused, Some(ed_a));
+}
+
+#[test]
+fn nested_overlays_preserve_global_layer_order_and_clamp_oversized_content() {
+    let mut session = HeadlessSession::<()>::new((300.0, 200.0), 1.0);
+    let frame = session.render(|_ctx| {
+        let nested_popover = box_().id("nested-pop").size(60.0, 40.0);
+        let outer_popover = box_()
+            .id("outer-pop")
+            .size(80.0, 50.0)
+            .portal(OverlaySpec::popover(
+                OverlayPlacement::RightStart,
+                nested_popover,
+            ));
+        let oversized_modal = box_().id("huge-modal").size(900.0, 700.0);
+        box_()
+            .id("root")
+            .size(300.0, 200.0)
+            .portal(OverlaySpec::popover(
+                OverlayPlacement::BottomStart,
+                outer_popover,
+            ))
+            .portal(OverlaySpec::modal(oversized_modal))
+    });
+
+    // Global layer order: both Popovers (layer 0) must precede Modal (layer 1).
+    let layers: Vec<OverlayLayer> = frame.overlays.iter().map(|o| o.layer).collect();
+    assert_eq!(
+        layers,
+        vec![
+            OverlayLayer::Popover,
+            OverlayLayer::Popover,
+            OverlayLayer::Modal
+        ]
+    );
+    // Oversized modal must be clamped inside the 300x200 viewport (margin 24 => max 252x152).
+    let modal = frame.overlays.last().unwrap();
+    assert!(modal.rect.w <= 252.1 && modal.rect.h <= 152.1);
+}
+
+#[test]
+fn virtual_list_gap_invariant_shrinking_and_reveal() {
+    // Exact gap accounting at start, middle, and end.
+    let spec = VirtualList::new("vl", 100, 30.0)
+        .gap(10.0)
+        .overscan(1)
+        .viewport_height(120.0);
+    let expected_total = spec.total_height();
+    for scroll_y in [0.0, 500.0, 2000.0, expected_total, expected_total + 5000.0] {
+        let (range, top, bottom) = spec.visible_window(scroll_y, 120.0);
+        assert!(
+            !range.is_empty(),
+            "visible range must not be empty at scroll_y={scroll_y}"
+        );
+        let k = range.len();
+        let win_h = k as f32 * 30.0 + (k - 1) as f32 * 10.0;
+        assert!(
+            ((top + win_h + bottom) - expected_total).abs() < 0.01,
+            "total height invariant violated at scroll_y={scroll_y}: {} != {}",
+            top + win_h + bottom,
+            expected_total
+        );
+    }
+
+    // Shrinking item_count below stale scroll offset must clamp and render items (never blank).
+    let mut session = HeadlessSession::<()>::new((300.0, 120.0), 1.0);
+    let key = NodeKey::named("shrink-list");
+    session.interaction_mut().set_scroll_offset(key, 10_000.0);
+    let mut built = 0usize;
+    session.render(|ctx| {
+        virtual_list(
+            ctx,
+            VirtualList::new(key, 5, 30.0)
+                .gap(6.0)
+                .viewport_height(120.0),
+            |i| {
+                built += 1;
+                box_().id(("srow", i)).w_full().h(30.0)
+            },
+        )
+        .size(300.0, 120.0)
+    });
+    assert!(
+        built > 0,
+        "shrunk list must still render items instead of blank"
+    );
+
+    // Offscreen reveal via virtual_scroll_to_index & keyboard navigation.
+    let nav_key = NodeKey::named("nav-list");
+    virtual_scroll_to_index(session.widget_state_mut(), nav_key, 500);
+    let frame = session.render(|ctx| {
+        virtual_list(
+            ctx,
+            VirtualList::new(nav_key, 1_000, 40.0).viewport_height(120.0),
+            |i| box_().id(("nrow", i)).w_full().h(40.0),
+        )
+        .size(300.0, 120.0)
+    });
+    assert!(frame.node_by_key(NodeKey::from_pair("nrow", 500)).is_some());
+
+    // Keyboard End jumps to last item (999).
+    session.interaction_mut().focused = Some(nav_key);
+    session.dispatch(&InputEvent::KeyDown {
+        key: Key::End,
+        utf8: None,
+        modifiers: Modifiers::default(),
+    });
+    assert_eq!(
+        session
+            .widget_state()
+            .peek::<VirtualScrollState>(nav_key)
+            .and_then(|s| s.active_index),
+        Some(999)
+    );
+
+    // Variable-height list with 1,000 items only builds visible window via O(log N) binary search.
+    let big_heights: Vec<f32> = (0..1_000).map(|i| 30.0 + (i % 5) as f32 * 10.0).collect();
+    let mut var_built = 0usize;
+    session.render(|ctx| {
+        virtual_list_variable(ctx, "big-vvar", &big_heights, 4.0, 2, Some(120.0), |i| {
+            var_built += 1;
+            box_().id(("bvrow", i)).w_full().h(big_heights[i])
+        })
+        .size(300.0, 120.0)
+    });
+    assert!(
+        var_built <= 12,
+        "1000-item variable list should only build visible window, built {var_built}"
+    );
 }

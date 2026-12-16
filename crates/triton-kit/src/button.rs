@@ -297,10 +297,29 @@ pub fn button<M: 'static>(
         el = el
             .state_layers(bg, fg)
             .press_scale(PRESS_SCALE)
+            .focusable()
+            .focus_ring(2.0, theme.scheme.primary)
             .cursor(triton_engine::CursorShape::Pointer);
     }
     if let Some(click) = spec.on_click.filter(|_| !spec.disabled) {
-        el = el.on_click(click);
+        let click = std::sync::Arc::new(click);
+        let key_click = std::sync::Arc::clone(&click);
+        el = el
+            .on_click(move || click.call())
+            .on_key_action(move |ev, _cx| {
+                if let triton_engine::InputEvent::KeyDown {
+                    key: triton_engine::Key::Enter | triton_engine::Key::Space,
+                    modifiers,
+                    ..
+                } = ev
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.logo
+                {
+                    return (true, Some(key_click.call()));
+                }
+                (false, None)
+            });
     }
     el
 }
@@ -450,10 +469,29 @@ pub fn icon_button<M: 'static>(
         el = el
             .state_layers(bg, fg)
             .press_scale(PRESS_SCALE)
+            .focusable()
+            .focus_ring(2.0, theme.scheme.primary)
             .cursor(triton_engine::CursorShape::Pointer);
     }
     if let Some(click) = spec.on_click.filter(|_| !spec.disabled) {
-        el = el.on_click(click);
+        let click = std::sync::Arc::new(click);
+        let key_click = std::sync::Arc::clone(&click);
+        el = el
+            .on_click(move || click.call())
+            .on_key_action(move |ev, _cx| {
+                if let triton_engine::InputEvent::KeyDown {
+                    key: triton_engine::Key::Enter | triton_engine::Key::Space,
+                    modifiers,
+                    ..
+                } = ev
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.logo
+                {
+                    return (true, Some(key_click.call()));
+                }
+                (false, None)
+            });
     }
     el
 }

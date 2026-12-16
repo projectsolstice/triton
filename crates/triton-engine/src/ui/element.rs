@@ -131,8 +131,27 @@ pub type ScrollHandler<M> = Box<dyn Fn(ScrollDelta) -> Option<M>>;
 pub type LocalClickHandler = Box<dyn Fn(&mut LocalEventCtx<'_>)>;
 pub type ClickActionHandler<M> = Box<dyn Fn(&mut LocalEventCtx<'_>) -> Option<M>>;
 pub type LocalKeyHandler = Box<dyn Fn(&InputEvent, &mut LocalEventCtx<'_>) -> bool>;
+pub type KeyActionHandler<M> =
+    Box<dyn Fn(&InputEvent, &mut LocalEventCtx<'_>) -> (bool, Option<M>)>;
 pub type LocalDragHandler = Box<dyn Fn(DragEvent, &mut LocalEventCtx<'_>)>;
 pub type LocalHoverHandler = Box<dyn Fn(bool, &mut LocalEventCtx<'_>)>;
+
+/// Pointer-down details delivered to [`Element::on_pointer_down_local`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerDownLocal {
+    /// Position relative to the element's top-left corner in logical px.
+    pub local: (f32, f32),
+    /// Position in logical surface coordinates.
+    pub surface: (f32, f32),
+    /// Pressed pointer button.
+    pub button: PointerButton,
+    /// Active keyboard modifiers at the moment of the press.
+    pub modifiers: super::Modifiers,
+    /// Consecutive click count (`1` = single, `2` = double, `3` = triple).
+    pub click_count: u8,
+}
+
+pub type LocalPointerDownHandler = Box<dyn Fn(PointerDownLocal, &mut LocalEventCtx<'_>)>;
 
 /// Click / drag / scroll / key callbacks attached to a declarative [`Element`].
 pub struct Handlers<M> {
@@ -142,6 +161,8 @@ pub struct Handlers<M> {
     pub on_click_local: Option<LocalClickHandler>,
     /// Primary click that can mutate widget-local state and optionally emit `M`.
     pub on_click_action: Option<ClickActionHandler<M>>,
+    /// Any button press with local/surface coords, modifiers, and click count.
+    pub on_pointer_down_local: Option<LocalPointerDownHandler>,
     /// Secondary (right) button click.
     pub on_secondary_click: Option<ClickHandler<M>>,
     /// Middle button click.
@@ -150,6 +171,9 @@ pub struct Handlers<M> {
     pub on_drag_local: Option<LocalDragHandler>,
     pub on_key: Option<KeyHandler<M>>,
     pub on_key_local: Option<LocalKeyHandler>,
+    /// Key/paste handler that mutates widget-local state and optionally emits `M`
+    /// in a single pass.
+    pub on_key_action: Option<KeyActionHandler<M>>,
     /// Keys nothing focused handled (see [`Element::on_surface_key`]).
     pub on_surface_key: Option<KeyHandler<M>>,
     pub on_hover: Option<HoverHandler<M>>,
@@ -163,12 +187,14 @@ impl<M> Default for Handlers<M> {
             on_click: None,
             on_click_local: None,
             on_click_action: None,
+            on_pointer_down_local: None,
             on_secondary_click: None,
             on_middle_click: None,
             on_drag_gesture: None,
             on_drag_local: None,
             on_key: None,
             on_key_local: None,
+            on_key_action: None,
             on_surface_key: None,
             on_hover: None,
             on_hover_local: None,
@@ -180,6 +206,9 @@ impl<M> Default for Handlers<M> {
 impl<M> Handlers<M> {
     /// Whether a press of `button` on this element does anything.
     pub fn handles_button(&self, button: PointerButton) -> bool {
+        if self.on_pointer_down_local.is_some() {
+            return true;
+        }
         match button {
             PointerButton::Primary => {
                 self.on_click.is_some()
@@ -198,6 +227,7 @@ impl<M> Handlers<M> {
         self.on_click.is_some()
             || self.on_click_local.is_some()
             || self.on_click_action.is_some()
+            || self.on_pointer_down_local.is_some()
             || self.on_secondary_click.is_some()
             || self.on_middle_click.is_some()
             || self.on_drag_gesture.is_some()
@@ -205,7 +235,10 @@ impl<M> Handlers<M> {
     }
 
     pub(super) fn wants_keys(&self) -> bool {
-        self.on_key.is_some() || self.on_key_local.is_some() || self.on_surface_key.is_some()
+        self.on_key.is_some()
+            || self.on_key_local.is_some()
+            || self.on_key_action.is_some()
+            || self.on_surface_key.is_some()
     }
 }
 
@@ -215,12 +248,17 @@ impl<M> std::fmt::Debug for Handlers<M> {
             .field("on_click", &self.on_click.is_some())
             .field("on_click_local", &self.on_click_local.is_some())
             .field("on_click_action", &self.on_click_action.is_some())
+            .field(
+                "on_pointer_down_local",
+                &self.on_pointer_down_local.is_some(),
+            )
             .field("on_secondary_click", &self.on_secondary_click.is_some())
             .field("on_middle_click", &self.on_middle_click.is_some())
             .field("on_drag_gesture", &self.on_drag_gesture.is_some())
             .field("on_drag_local", &self.on_drag_local.is_some())
             .field("on_key", &self.on_key.is_some())
             .field("on_key_local", &self.on_key_local.is_some())
+            .field("on_key_action", &self.on_key_action.is_some())
             .field("on_surface_key", &self.on_surface_key.is_some())
             .field("on_hover", &self.on_hover.is_some())
             .field("on_hover_local", &self.on_hover_local.is_some())
@@ -949,6 +987,20 @@ impl<M> Element<M> {
         self
     }
 
+    /// Attach an anchored popover with an explicit dismissal callback.
+    pub fn popover_with_dismiss(
+        mut self,
+        open: bool,
+        placement: OverlayPlacement,
+        on_dismiss: impl Into<ClickHandler<M>>,
+        content: impl FnOnce() -> Element<M>,
+    ) -> Self {
+        if open {
+            self = self.portal(OverlaySpec::popover(placement, content()).on_dismiss(on_dismiss));
+        }
+        self
+    }
+
     /// Attach a non-interactive tooltip overlay when `open` is `true`.
     pub fn tooltip_overlay(mut self, open: bool, content: impl FnOnce() -> Element<M>) -> Self {
         if open {
@@ -962,6 +1014,29 @@ impl<M> Element<M> {
         if open {
             self = self.portal(OverlaySpec::modal(content()));
         }
+        self
+    }
+
+    /// Attach a centered modal dialog overlay with an explicit dismissal callback.
+    pub fn modal_overlay_with_dismiss(
+        mut self,
+        open: bool,
+        on_dismiss: impl Into<ClickHandler<M>>,
+        content: impl FnOnce() -> Element<M>,
+    ) -> Self {
+        if open {
+            self = self.portal(OverlaySpec::modal(content()).on_dismiss(on_dismiss));
+        }
+        self
+    }
+
+    /// Mark a text element as user-selectable (sets text I-beam cursor and makes
+    /// it focusable for `Ctrl+A` / `Ctrl+C`).
+    pub fn selectable(mut self) -> Self {
+        self.cursor = Some(CursorShape::Text);
+        self.focusable = true;
+        self.subtree_has_keys = true;
+        self.captures_input = true;
         self
     }
 
@@ -1037,6 +1112,32 @@ impl<M> Element<M> {
     }
 
     /// Key handler mutating widget-local state without emitting `M`. Return
+    /// Pointer press handler receiving local and surface coordinates, button,
+    /// modifiers, and click count (1 = single, 2 = double, 3 = triple).
+    pub fn on_pointer_down_local(
+        mut self,
+        f: impl Fn(PointerDownLocal, &mut LocalEventCtx<'_>) + 'static,
+    ) -> Self {
+        self.handlers.on_pointer_down_local = Some(Box::new(f));
+        self.captures_input = true;
+        self
+    }
+
+    /// Secondary (right) button click handler mutating widget-local state with
+    /// the logical surface position `(x, y)` of the click.
+    pub fn on_secondary_click_local(
+        mut self,
+        f: impl Fn((f32, f32), &mut LocalEventCtx<'_>) + 'static,
+    ) -> Self {
+        self.handlers.on_pointer_down_local = Some(Box::new(move |ev, cx| {
+            if ev.button == PointerButton::Secondary {
+                f(ev.surface, cx);
+            }
+        }));
+        self.captures_input = true;
+        self
+    }
+
     /// `true` if the event was handled.
     pub fn on_key_local(
         mut self,
@@ -1044,6 +1145,20 @@ impl<M> Element<M> {
     ) -> Self {
         self.handlers.on_key_local = Some(Box::new(f));
         self.focusable = true;
+        self.subtree_has_keys = true;
+        self.captures_input = true;
+        self
+    }
+
+    /// Key/paste handler that mutates widget-local state and optionally emits
+    /// an application message `M` in a single atomic pass.
+    pub fn on_key_action(
+        mut self,
+        f: impl Fn(&InputEvent, &mut LocalEventCtx<'_>) -> (bool, Option<M>) + 'static,
+    ) -> Self {
+        self.handlers.on_key_action = Some(Box::new(f));
+        self.focusable = true;
+        self.subtree_has_keys = true;
         self.captures_input = true;
         self
     }
@@ -1088,6 +1203,7 @@ impl<M> Element<M> {
 
     pub fn focusable(mut self) -> Self {
         self.focusable = true;
+        self.subtree_has_keys = true;
         self.captures_input = true;
         self
     }
@@ -1116,6 +1232,8 @@ impl<M> Element<M> {
     pub fn shortcut(mut self, shortcut: Shortcut, f: impl Into<ClickHandler<M>>) -> Self {
         self.shortcuts.push(ShortcutBinding {
             shortcut,
+            scope: None,
+            trap: None,
             on_trigger: Some(f.into()),
             on_trigger_local: None,
         });
@@ -1131,6 +1249,8 @@ impl<M> Element<M> {
     ) -> Self {
         self.shortcuts.push(ShortcutBinding {
             shortcut,
+            scope: None,
+            trap: None,
             on_trigger: None,
             on_trigger_local: Some(Box::new(f)),
         });

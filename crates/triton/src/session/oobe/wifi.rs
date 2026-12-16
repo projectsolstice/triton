@@ -38,7 +38,7 @@ impl OobeApp {
                         });
                     } else {
                         self.wifi.selected_ssid = Some(ssid);
-                        self.wifi.wifi_password = TextInputState::new("");
+                        self.wifi.wifi_password = TextInputState::new_sensitive();
                         refocus = true;
                     }
                 }

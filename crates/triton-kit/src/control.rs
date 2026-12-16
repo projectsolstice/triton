@@ -212,8 +212,14 @@ pub fn switch<M: 'static>(
         .child_opt(state_halo(thumb_cx, thumb_cy, layer_col, halo_a))
         .child(thumb);
 
-    if !disabled {
-        track = track.on_click(on_toggle);
+    if disabled {
+        track = track.cursor(triton_engine::CursorShape::NotAllowed);
+    } else {
+        track = track
+            .cursor(triton_engine::CursorShape::Pointer)
+            .focusable()
+            .focus_ring(2.0, theme.scheme.primary)
+            .on_click(on_toggle);
     }
     track
 }

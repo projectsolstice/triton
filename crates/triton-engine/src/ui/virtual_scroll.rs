@@ -3,13 +3,37 @@
 //!
 //! Only builds, lays out, and paints the visible viewport range plus a small
 //! overscan buffer while preserving exact total content height, scrollbar thumb
-//! sizing/dragging, `ScrollMetrics`, and `tree_json()` inspection for
-//! collections of arbitrary size.
+//! sizing/dragging, `ScrollMetrics`, keyboard navigation, offscreen reveal, and
+//! `tree_json()` inspection for collections of arbitrary size.
 
 use std::ops::Range;
 
-use super::{Element, NodeKey, box_, col, row};
+use super::{Element, InputEvent, Key, LocalEventCtx, NodeKey, WidgetStateStore, box_, col, row};
 use crate::platform::ViewContext;
+
+/// Widget-local navigation & reveal state stored per virtual list/grid key.
+#[derive(Debug, Clone, Default)]
+pub struct VirtualScrollState {
+    /// Currently selected / active logical item index (for keyboard navigation).
+    pub active_index: Option<usize>,
+    /// Pending offscreen reveal request resolved before building the viewport.
+    pub pending_reveal: Option<usize>,
+}
+
+/// Request a virtual list or grid (`key`) to reveal `index` on the next frame.
+///
+/// The offset is resolved before computing the visible window so offscreen
+/// items that have not been constructed yet are materialized immediately.
+pub fn virtual_scroll_to_index(
+    state: &mut WidgetStateStore,
+    key: impl Into<NodeKey>,
+    index: usize,
+) {
+    let key = key.into();
+    let vs = state.get_or_default::<VirtualScrollState>(key);
+    vs.active_index = Some(index);
+    vs.pending_reveal = Some(index);
+}
 
 /// Configuration for a fixed-height [`virtual_list`].
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +51,8 @@ pub struct VirtualList {
     /// Optional explicit viewport height; when `None`, uses the last painted
     /// [`crate::ScrollMetrics::viewport_h`] or `ctx.logical_size.1`.
     pub viewport_height: Option<f32>,
+    /// Enable keyboard Up/Down/PageUp/PageDown/Home/End navigation when focused.
+    pub keyboard_navigation: bool,
 }
 
 impl VirtualList {
@@ -38,6 +64,7 @@ impl VirtualList {
             gap: 0.0,
             overscan: 3,
             viewport_height: None,
+            keyboard_navigation: true,
         }
     }
 
@@ -59,31 +86,54 @@ impl VirtualList {
         self
     }
 
+    #[must_use]
+    pub fn keyboard_navigation(mut self, enabled: bool) -> Self {
+        self.keyboard_navigation = enabled;
+        self
+    }
+
     /// Compute the visible item index range `(range, top_spacer_h, bottom_spacer_h)`
     /// for a given `scroll_y` and `viewport_h`.
+    ///
+    /// Clamps `scroll_y` against the current `total_height()` so shrinking
+    /// `item_count` never yields an empty viewport, and accounts for the exact
+    /// boundary gap so `top_spacer + window_height + bottom_spacer == total_height()`.
     pub fn visible_window(&self, scroll_y: f32, viewport_h: f32) -> (Range<usize>, f32, f32) {
         if self.item_count == 0 {
             return (0..0, 0.0, 0.0);
         }
+        let total = self.total_height();
+        let vp = viewport_h.max(1.0);
+        let max_scroll = (total - vp).max(0.0);
+        let clamped_scroll = scroll_y.clamp(0.0, max_scroll);
         let stride = (self.item_height + self.gap).max(1.0);
-        let first_visible = (scroll_y.max(0.0) / stride).floor() as usize;
-        let visible_count = (viewport_h.max(1.0) / stride).ceil() as usize + 1;
+
+        let first_visible =
+            ((clamped_scroll / stride).floor() as usize).min(self.item_count.saturating_sub(1));
+        let visible_count = (vp / stride).ceil() as usize + 1;
         let start = first_visible
             .saturating_sub(self.overscan)
-            .min(self.item_count);
-        let end = (first_visible + visible_count + self.overscan).min(self.item_count);
+            .min(self.item_count.saturating_sub(1));
+        let end = first_visible
+            .saturating_add(visible_count)
+            .saturating_add(self.overscan)
+            .min(self.item_count)
+            .max(start.saturating_add(1).min(self.item_count));
+
         let top_spacer = if start == 0 {
             0.0
         } else {
             start as f32 * stride
         };
-        let remaining = self.item_count.saturating_sub(end);
-        let bottom_spacer = if remaining == 0 {
+        let window_count = end.saturating_sub(start);
+        let window_height = if window_count == 0 {
             0.0
         } else {
-            remaining as f32 * stride - self.gap
+            window_count as f32 * self.item_height + (window_count - 1) as f32 * self.gap
         };
-        (start..end, top_spacer, bottom_spacer.max(0.0))
+        // Exact trailing extent including the gap between item `end - 1` and item `end`.
+        let bottom_spacer = (total - top_spacer - window_height).max(0.0);
+        (start..end, top_spacer, bottom_spacer)
     }
 
     /// Total content height in logical px.
@@ -125,11 +175,10 @@ impl VirtualList {
 /// Build a virtualized vertical list that only constructs, lays out, and paints
 /// the visible viewport window plus overscan.
 pub fn virtual_list<M>(
-    ctx: &ViewContext<'_>,
+    ctx: &mut ViewContext<'_>,
     spec: VirtualList,
     mut render_item: impl FnMut(usize) -> Element<M>,
 ) -> Element<M> {
-    let scroll_y = ctx.scroll_offset(spec.key);
     let viewport_h = spec.viewport_height.unwrap_or_else(|| {
         let m = ctx.scroll_metrics(spec.key);
         if m.viewport_h > 1.0 {
@@ -138,9 +187,28 @@ pub fn virtual_list<M>(
             ctx.logical_size.1 as f32
         }
     });
+
+    // Resolve any pending offscreen reveal request before computing the window.
+    let mut scroll_y = ctx.scroll_offset(spec.key);
+    if let Some(target_idx) = ctx
+        .state
+        .get_or_default::<VirtualScrollState>(spec.key)
+        .pending_reveal
+        .take()
+    {
+        scroll_y = spec.scroll_offset_for_index(target_idx, scroll_y, viewport_h);
+    }
+
     let (range, top_spacer, bottom_spacer) = spec.visible_window(scroll_y, viewport_h);
 
     let mut container = col().id(spec.key).scroll_y();
+    if spec.keyboard_navigation && spec.item_count > 0 {
+        let nav_spec = spec;
+        let nav_vp = viewport_h;
+        container = container
+            .focusable()
+            .on_key_local(move |ev, cx| handle_virtual_list_key(ev, cx, nav_spec, nav_vp));
+    }
     if top_spacer > 0.0 {
         container = container.child(box_().w_full().h(top_spacer).flex_shrink(0.0));
     }
@@ -157,11 +225,162 @@ pub fn virtual_list<M>(
     container
 }
 
+fn handle_virtual_list_key(
+    ev: &InputEvent,
+    cx: &mut LocalEventCtx<'_>,
+    spec: VirtualList,
+    viewport_h: f32,
+) -> bool {
+    let InputEvent::KeyDown { key, modifiers, .. } = ev else {
+        return false;
+    };
+    if modifiers.ctrl || modifiers.alt || modifiers.logo || spec.item_count == 0 {
+        return false;
+    }
+    let stride = (spec.item_height + spec.gap).max(1.0);
+    let page_step = ((viewport_h / stride).floor() as usize).max(1);
+    let cur = cx
+        .state
+        .get_or_default::<VirtualScrollState>(spec.key)
+        .active_index;
+    let last = spec.item_count - 1;
+    let next = match key {
+        Key::Down => cur.map_or(0, |i| (i + 1).min(last)),
+        Key::Up => cur.map_or(0, |i| i.saturating_sub(1)),
+        Key::PageDown => cur.map_or(0, |i| i.saturating_add(page_step).min(last)),
+        Key::PageUp => cur.map_or(0, |i| i.saturating_sub(page_step)),
+        Key::Home => 0,
+        Key::End => last,
+        _ => return false,
+    };
+    let vs = cx.state.get_or_default::<VirtualScrollState>(spec.key);
+    vs.active_index = Some(next);
+    vs.pending_reveal = None;
+    let cur_scroll = cx.interaction.scroll_offset(spec.key);
+    let target_scroll = spec.scroll_offset_for_index(next, cur_scroll, viewport_h);
+    cx.interaction.set_scroll_offset(spec.key, target_scroll);
+    cx.mark_dirty();
+    true
+}
+
+/// Cached cumulative item start positions for O(log N) variable-height lookup.
+#[derive(Debug, Default)]
+struct VariableHeightCache {
+    len: usize,
+    gap_bits: u32,
+    fingerprint: u64,
+    /// `starts[i]` is the top y-offset of item `i`; `starts.len() == len`.
+    starts: Vec<f32>,
+    total_h: f32,
+}
+
+impl VariableHeightCache {
+    fn fingerprint(heights: &[f32]) -> u64 {
+        // Fast FNV-1a over length + sampled/full heights.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (heights.len() as u64);
+        if heights.len() <= 256 {
+            for &v in heights {
+                h ^= v.to_bits() as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        } else {
+            // Sample head, tail, and evenly spaced points so scrolling stays O(1)
+            // while edits to the slice still invalidate.
+            let step = heights.len() / 64;
+            for i in (0..heights.len()).step_by(step.max(1)) {
+                h ^= heights[i].to_bits() as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            if let Some(&last) = heights.last() {
+                h ^= last.to_bits() as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        h
+    }
+
+    fn ensure(&mut self, heights: &[f32], gap: f32) {
+        let gap_bits = gap.to_bits();
+        let fp = Self::fingerprint(heights);
+        if self.len == heights.len() && self.gap_bits == gap_bits && self.fingerprint == fp {
+            return;
+        }
+        self.starts.clear();
+        self.starts.reserve(heights.len());
+        let mut y = 0.0f32;
+        for &h in heights {
+            self.starts.push(y);
+            y += h.max(1.0) + gap;
+        }
+        self.total_h = if heights.is_empty() {
+            0.0
+        } else {
+            (y - gap).max(0.0)
+        };
+        self.len = heights.len();
+        self.gap_bits = gap_bits;
+        self.fingerprint = fp;
+    }
+
+    /// Binary search for the first item whose bottom edge `>= scroll_y` and
+    /// last item whose top edge `<= scroll_y + viewport_h`.
+    fn visible_window(
+        &self,
+        heights: &[f32],
+        scroll_y: f32,
+        viewport_h: f32,
+        overscan: usize,
+    ) -> (Range<usize>, f32, f32) {
+        if heights.is_empty() {
+            return (0..0, 0.0, 0.0);
+        }
+        let vp = viewport_h.max(1.0);
+        let max_scroll = (self.total_h - vp).max(0.0);
+        let clamped_scroll = scroll_y.clamp(0.0, max_scroll);
+        let view_bottom = clamped_scroll + vp;
+
+        // First index `i` where `starts[i] + heights[i] >= clamped_scroll`.
+        let first_vis = self
+            .starts
+            .partition_point(|&start| start < clamped_scroll)
+            .saturating_sub(1);
+        let first_vis = if self.starts[first_vis] + heights[first_vis].max(1.0) < clamped_scroll
+            && first_vis + 1 < heights.len()
+        {
+            first_vis + 1
+        } else {
+            first_vis
+        };
+
+        // First index `i` where `starts[i] > view_bottom`.
+        let last_vis = self
+            .starts
+            .partition_point(|&start| start <= view_bottom)
+            .max(first_vis + 1)
+            .min(heights.len());
+
+        let start = first_vis.saturating_sub(overscan);
+        let end = last_vis.saturating_add(overscan).min(heights.len());
+
+        let top_spacer = self.starts[start];
+        let rendered_end_y = if start < end {
+            self.starts[end - 1] + heights[end - 1].max(1.0)
+        } else {
+            top_spacer
+        };
+        let bottom_spacer = (self.total_h - rendered_end_y).max(0.0);
+        (start..end, top_spacer, bottom_spacer)
+    }
+}
+
 /// Build a virtualized vertical list with per-item variable heights (`heights`),
 /// only constructing, laying out, and painting items intersecting the viewport
 /// plus `overscan` items on each side.
+///
+/// Caches cumulative prefix heights in `ctx.state` and uses O(log N) binary
+/// search on scroll frames.
 pub fn virtual_list_variable<M>(
-    ctx: &ViewContext<'_>,
+    ctx: &mut ViewContext<'_>,
     key: impl Into<NodeKey>,
     heights: &[f32],
     gap: f32,
@@ -181,55 +400,19 @@ pub fn virtual_list_variable<M>(
     });
     let gap = gap.max(0.0);
 
-    let mut y = 0.0f32;
-    let mut first_vis = heights.len();
-    let mut last_vis = 0usize;
-    let mut starts: Vec<f32> = Vec::with_capacity(heights.len());
-    for (i, &h) in heights.iter().enumerate() {
-        starts.push(y);
-        let h = h.max(1.0);
-        let bottom = y + h;
-        if bottom >= scroll_y && y <= scroll_y + viewport_h {
-            if first_vis == heights.len() {
-                first_vis = i;
-            }
-            last_vis = i + 1;
-        }
-        y = bottom + gap;
-    }
-    let total_h = if heights.is_empty() {
-        0.0
-    } else {
-        (y - gap).max(0.0)
+    let (range, top_spacer, bottom_spacer) = {
+        let cache = ctx.state.get_or_default::<VariableHeightCache>(key);
+        cache.ensure(heights, gap);
+        cache.visible_window(heights, scroll_y, viewport_h, overscan)
     };
-    let start = if first_vis == heights.len() {
-        0
-    } else {
-        first_vis.saturating_sub(overscan)
-    };
-    let end = if first_vis == heights.len() {
-        0
-    } else {
-        (last_vis + overscan).min(heights.len())
-    };
-
-    let top_spacer = starts.get(start).copied().unwrap_or(0.0);
-    let rendered_end_y = if end == 0 {
-        0.0
-    } else if end < heights.len() {
-        starts[end]
-    } else {
-        total_h
-    };
-    let bottom_spacer = (total_h - rendered_end_y).max(0.0);
 
     let mut container = col().id(key).scroll_y();
     if top_spacer > 0.0 {
         container = container.child(box_().w_full().h(top_spacer).flex_shrink(0.0));
     }
-    if start < end {
+    if !range.is_empty() {
         let mut window = col().w_full().gap(gap).flex_shrink(0.0);
-        for i in start..end {
+        for i in range {
             window = window.child(render_item(i).flex_shrink(0.0));
         }
         container = container.child(window);
@@ -251,6 +434,7 @@ pub struct VirtualGrid {
     pub gap_y: f32,
     pub overscan_rows: usize,
     pub viewport_height: Option<f32>,
+    pub keyboard_navigation: bool,
 }
 
 impl VirtualGrid {
@@ -269,6 +453,7 @@ impl VirtualGrid {
             gap_y: 0.0,
             overscan_rows: 2,
             viewport_height: None,
+            keyboard_navigation: true,
         }
     }
 
@@ -291,6 +476,12 @@ impl VirtualGrid {
         self
     }
 
+    #[must_use]
+    pub fn keyboard_navigation(mut self, enabled: bool) -> Self {
+        self.keyboard_navigation = enabled;
+        self
+    }
+
     pub fn row_count(&self) -> usize {
         self.item_count.div_ceil(self.columns.max(1))
     }
@@ -299,30 +490,110 @@ impl VirtualGrid {
 /// Build a virtualized grid that only constructs, lays out, and paints the
 /// visible rows plus overscan.
 pub fn virtual_grid<M>(
-    ctx: &ViewContext<'_>,
+    ctx: &mut ViewContext<'_>,
     spec: VirtualGrid,
     mut render_item: impl FnMut(usize) -> Element<M>,
 ) -> Element<M> {
     let cols = spec.columns.max(1);
+    let viewport_h = spec.viewport_height.unwrap_or_else(|| {
+        let m = ctx.scroll_metrics(spec.key);
+        if m.viewport_h > 1.0 {
+            m.viewport_h
+        } else {
+            ctx.logical_size.1 as f32
+        }
+    });
     let row_list = VirtualList {
         key: spec.key,
         item_count: spec.row_count(),
         item_height: spec.row_height,
         gap: spec.gap_y,
         overscan: spec.overscan_rows,
-        viewport_height: spec.viewport_height,
+        viewport_height: Some(viewport_h),
+        keyboard_navigation: false,
     };
-    virtual_list(ctx, row_list, |row_idx| {
-        let start = row_idx * cols;
-        let end = (start + cols).min(spec.item_count);
-        let mut r = row().w_full().h(spec.row_height).gap(spec.gap_x);
-        for item_idx in start..end {
-            r = r.child(render_item(item_idx).flex_1().min_w(0.0));
+
+    // Resolve pending item-level reveal by mapping item index -> row index.
+    let mut scroll_y = ctx.scroll_offset(spec.key);
+    if let Some(target_item) = ctx
+        .state
+        .get_or_default::<VirtualScrollState>(spec.key)
+        .pending_reveal
+        .take()
+    {
+        let target_row = target_item.min(spec.item_count.saturating_sub(1)) / cols;
+        scroll_y = row_list.scroll_offset_for_index(target_row, scroll_y, viewport_h);
+    }
+
+    let (row_range, top_spacer, bottom_spacer) = row_list.visible_window(scroll_y, viewport_h);
+
+    let mut container = col().id(spec.key).scroll_y();
+    if spec.keyboard_navigation && spec.item_count > 0 {
+        container = container.focusable().on_key_local(move |ev, cx| {
+            handle_virtual_grid_key(ev, cx, spec, row_list, viewport_h)
+        });
+    }
+    if top_spacer > 0.0 {
+        container = container.child(box_().w_full().h(top_spacer).flex_shrink(0.0));
+    }
+    if !row_range.is_empty() {
+        let mut window = col().w_full().gap(spec.gap_y).flex_shrink(0.0);
+        for row_idx in row_range {
+            let start = row_idx * cols;
+            let end = (start + cols).min(spec.item_count);
+            let mut r = row().w_full().h(spec.row_height).gap(spec.gap_x);
+            for item_idx in start..end {
+                r = r.child(render_item(item_idx).flex_shrink(0.0).flex_1().min_w(0.0));
+            }
+            // Fill trailing slots in a partial last row so item widths stay uniform.
+            for _ in end..(start + cols) {
+                r = r.child(box_().flex_1().min_w(0.0));
+            }
+            window = window.child(r.flex_shrink(0.0));
         }
-        // Fill trailing slots in a partial last row so item widths stay uniform.
-        for _ in end..(start + cols) {
-            r = r.child(box_().flex_1().min_w(0.0));
-        }
-        r
-    })
+        container = container.child(window);
+    }
+    if bottom_spacer > 0.0 {
+        container = container.child(box_().w_full().h(bottom_spacer).flex_shrink(0.0));
+    }
+    container
+}
+
+fn handle_virtual_grid_key(
+    ev: &InputEvent,
+    cx: &mut LocalEventCtx<'_>,
+    spec: VirtualGrid,
+    row_list: VirtualList,
+    viewport_h: f32,
+) -> bool {
+    let InputEvent::KeyDown { key, modifiers, .. } = ev else {
+        return false;
+    };
+    if modifiers.ctrl || modifiers.alt || modifiers.logo || spec.item_count == 0 {
+        return false;
+    }
+    let cols = spec.columns.max(1);
+    let last = spec.item_count - 1;
+    let cur = cx
+        .state
+        .get_or_default::<VirtualScrollState>(spec.key)
+        .active_index;
+    let next = match key {
+        Key::Right => cur.map_or(0, |i| (i + 1).min(last)),
+        Key::Left => cur.map_or(0, |i| i.saturating_sub(1)),
+        Key::Down => cur.map_or(0, |i| i.saturating_add(cols).min(last)),
+        Key::Up => cur.map_or(0, |i| i.saturating_sub(cols)),
+        Key::Home => 0,
+        Key::End => last,
+        _ => return false,
+    };
+    let vs = cx.state.get_or_default::<VirtualScrollState>(spec.key);
+    vs.active_index = Some(next);
+    vs.pending_reveal = None;
+    let target_row = next / cols;
+    let cur_scroll = cx.interaction.scroll_offset(spec.key);
+    let target_scroll = row_list.scroll_offset_for_index(target_row, cur_scroll, viewport_h);
+    cx.interaction.set_scroll_offset(spec.key, target_scroll);
+    cx.mark_dirty();
+    true
 }

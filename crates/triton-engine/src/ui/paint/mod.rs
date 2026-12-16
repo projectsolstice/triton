@@ -156,6 +156,9 @@ pub(super) fn paint_node<M>(
         focus_trap,
     } = inh;
     let pointer = pointer && !elem.input_transparent;
+    if let Some(k) = elem.key {
+        frame.mounted_keys.insert(k);
+    }
     let active_focus_scope = if elem.focus_scope {
         elem.key.or(focus_scope)
     } else {
@@ -202,6 +205,7 @@ pub(super) fn paint_node<M>(
         parent_tf.compose_about(own, cx, cy)
     };
     if tf.opacity <= 0.001 {
+        collect_subtree_mounted_keys(&elem, &mut frame.mounted_keys);
         // An entering surface starts out invisible: hold on to what it was
         // asked to scroll to.
         let hidden = interaction
@@ -247,6 +251,7 @@ pub(super) fn paint_node<M>(
             && at.screen.h > 0.0
             && at.screen.intersect(clip).is_empty()
         {
+            collect_subtree_mounted_keys(&elem, &mut frame.mounted_keys);
             return;
         }
     }
@@ -262,7 +267,11 @@ pub(super) fn paint_node<M>(
     }
 
     if !elem.shortcuts.is_empty() {
-        frame.shortcuts.append(&mut elem.shortcuts);
+        for mut binding in elem.shortcuts.drain(..) {
+            binding.scope = active_focus_scope;
+            binding.trap = active_focus_trap;
+            frame.shortcuts.push(binding);
+        }
     }
     if elem.focusable
         && pointer
@@ -330,6 +339,7 @@ pub(super) fn paint_node<M>(
         &mut elem,
         pointer,
         scroll_ancestor,
+        (active_focus_scope, active_focus_trap),
         (scroll.content_w, scroll.content_h),
         frame,
     );
@@ -339,7 +349,9 @@ pub(super) fn paint_node<M>(
         && pc.interaction.scroll_into_view.is_empty()
         && !elem.subtree_has_keys;
 
-    if !cull_children {
+    if cull_children {
+        collect_subtree_mounted_keys(&elem, &mut frame.mounted_keys);
+    } else {
         let child_origin = (local_rect.x - scroll.x, local_rect.y - scroll.y);
         let child_scroll_ancestor = if elem.scrollable || elem.scrollable_x {
             elem.key
@@ -417,6 +429,21 @@ fn intersect_edge_fade(outer: EdgeFade, inner: EdgeFade) -> EdgeFade {
         } else {
             outer.round
         },
+    }
+}
+
+fn collect_subtree_mounted_keys<M>(
+    elem: &Element<M>,
+    mounted: &mut std::collections::HashSet<NodeKey>,
+) {
+    if let Some(k) = elem.key {
+        mounted.insert(k);
+    }
+    for child in &elem.children {
+        collect_subtree_mounted_keys(child, mounted);
+    }
+    for ov in &elem.overlays {
+        collect_subtree_mounted_keys(&ov.content, mounted);
     }
 }
 

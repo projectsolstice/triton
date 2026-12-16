@@ -180,12 +180,15 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
     if highlighted && !disabled {
         el = el.bg(hover);
     }
-    if !disabled {
+    if disabled {
+        el = el.cursor(triton_engine::CursorShape::NotAllowed);
+    } else {
         // `input_opaque` keeps the row hit-visible for hover/press feedback
         // even without a click handler, and a press started
         // on it can never release onto content beneath the menu.
         el = el
             .input_opaque()
+            .cursor(triton_engine::CursorShape::Pointer)
             .hover_bg(hover)
             .press_bg(s.primary.with_alpha(MENU_PRESS_ALPHA));
         if let Some(click) = on_click {

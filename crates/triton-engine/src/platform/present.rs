@@ -56,11 +56,16 @@ impl<A: ShellApp> Runtime<A> {
                 .layout
                 .layout_and_paint(el, avail, &mut ctx, &mut self.draw_list);
             host.animator.end_frame();
-            host.widget_state.end_frame();
-            built.commit_scroll(&mut host.interaction);
-            built.sync_focus(&mut host.interaction);
-            // Glyphs left out for a full atlas are drawn by the next frame.
-            if self.text.wants_another_frame() {
+            host.widget_state
+                .end_frame_with_mounted(&built.mounted_keys);
+            let scroll_changed = built.commit_scroll(&mut host.interaction);
+            let focus_changed = built.sync_focus(&mut host.interaction);
+            if let Some((px, py)) = host.interaction.pointer_pos {
+                host.interaction.cursor = built.cursor_at(px, py);
+            }
+            // Glyphs left out for a full atlas, or post-paint focus/scroll state
+            // changes, are reflected on the follow-up frame.
+            if self.text.wants_another_frame() || scroll_changed || focus_changed {
                 host.needs_redraw = true;
             }
             built

@@ -368,9 +368,13 @@ impl<M> HeadlessSession<M> {
             .layout
             .layout_and_paint(elem, avail, &mut ctx, &mut self.draw_list);
         self.anim.end_frame();
-        self.widget_state.end_frame();
-        self.frame.commit_scroll(&mut self.interaction);
-        self.frame.sync_focus(&mut self.interaction);
+        self.widget_state
+            .end_frame_with_mounted(&self.frame.mounted_keys);
+        let _scroll_changed = self.frame.commit_scroll(&mut self.interaction);
+        let _focus_changed = self.frame.sync_focus(&mut self.interaction);
+        if let Some((px, py)) = self.interaction.pointer_pos {
+            self.interaction.cursor = self.frame.cursor_at(px, py);
+        }
         if adopt_content_size {
             self.size = (
                 self.frame.content_size.0.ceil().max(1.0),

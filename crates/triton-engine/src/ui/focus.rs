@@ -119,6 +119,8 @@ impl Shortcut {
 /// on [`super::BuiltFrame`].
 pub struct ShortcutBinding<M> {
     pub shortcut: Shortcut,
+    pub scope: Option<NodeKey>,
+    pub trap: Option<NodeKey>,
     pub on_trigger: Option<ClickHandler<M>>,
     pub on_trigger_local: Option<LocalClickHandler>,
 }
@@ -127,6 +129,8 @@ impl<M> std::fmt::Debug for ShortcutBinding<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShortcutBinding")
             .field("shortcut", &self.shortcut)
+            .field("scope", &self.scope)
+            .field("trap", &self.trap)
             .field("on_trigger", &self.on_trigger.is_some())
             .field("on_trigger_local", &self.on_trigger_local.is_some())
             .finish()
