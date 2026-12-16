@@ -165,7 +165,7 @@ impl GreeterApp {
             people,
             selected: 0,
             name: TextInputState::default(),
-            input: TextInputState::default(),
+            input: TextInputState::new_sensitive(),
             revealed: false,
             failures: 0,
             busy: false,
@@ -290,7 +290,7 @@ impl GreeterApp {
             return;
         }
         self.selected = index;
-        self.input = TextInputState::default();
+        self.input = TextInputState::new_sensitive();
         self.name = TextInputState::default();
         self.error = None;
         self.revealed = false;
@@ -328,7 +328,7 @@ impl GreeterApp {
                 self.close_menus();
                 return;
             }
-            self.input = TextInputState::default();
+            self.input = TextInputState::new_sensitive();
             self.error = None;
             return;
         }

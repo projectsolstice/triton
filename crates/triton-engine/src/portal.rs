@@ -403,40 +403,95 @@ async fn save_file_dialog_async(request: SaveFileRequest) -> Result<PathBuf, Por
         .ok_or_else(|| PortalError::Dbus("save dialog returned no destination path".into()))
 }
 
-async fn open_uri_async(uri: String) -> Result<(), PortalError> {
+fn decode_portal_status(code: u32) -> Result<(), PortalError> {
+    match code {
+        0 => Ok(()),
+        1 => Err(PortalError::Cancelled),
+        other => Err(PortalError::Dbus(format!(
+            "portal returned failure response code {other}"
+        ))),
+    }
+}
+
+async fn await_portal_status<F, Fut>(call: F) -> Result<(), PortalError>
+where
+    F: FnOnce(zbus::Connection, String) -> Fut,
+    Fut: std::future::Future<Output = Result<OwnedObjectPath, PortalError>>,
+{
     let conn = zbus::Connection::session()
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
-    let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
-        .await
-        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+    let unique_name = conn
+        .unique_name()
+        .ok_or_else(|| PortalError::Dbus("session bus connection has no unique name".into()))?
+        .as_str()
+        .to_owned();
+
     let token = next_handle_token();
-    let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
-    opts.insert("handle_token", Variant::from(token.as_str()));
-    let _handle: OwnedObjectPath = proxy
-        .call("OpenURI", &("", uri.as_str(), opts))
+    let expected_path = request_object_path(&unique_name, &token);
+
+    let req_proxy = zbus::Proxy::new(&conn, PORTAL_BUS, expected_path.as_str(), REQUEST_IFACE)
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
-    Ok(())
+    let responses = req_proxy
+        .receive_signal("Response")
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+
+    let actual_handle = call(conn.clone(), token).await?;
+
+    let mut active_responses = if actual_handle.as_str() == expected_path {
+        responses
+    } else {
+        let actual_proxy =
+            zbus::Proxy::new(&conn, PORTAL_BUS, actual_handle.as_str(), REQUEST_IFACE)
+                .await
+                .map_err(|e| PortalError::Dbus(e.to_string()))?;
+        actual_proxy
+            .receive_signal("Response")
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))?
+    };
+
+    let signal = active_responses.next().await.ok_or(PortalError::Closed)?;
+    let (code, _results): (u32, HashMap<String, OwnedVariant>) = signal
+        .body()
+        .deserialize()
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+
+    decode_portal_status(code)
+}
+
+async fn open_uri_async(uri: String) -> Result<(), PortalError> {
+    await_portal_status(move |conn, token| async move {
+        let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))?;
+        let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        opts.insert("handle_token", Variant::from(token.as_str()));
+        proxy
+            .call("OpenURI", &("", uri.as_str(), opts))
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))
+    })
+    .await
 }
 
 async fn open_directory_async(path: PathBuf) -> Result<(), PortalError> {
     let file = File::open(&path).map_err(|e| PortalError::Runtime(e.to_string()))?;
-    let conn = zbus::Connection::session()
-        .await
-        .map_err(|e| PortalError::Dbus(e.to_string()))?;
-    let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
-        .await
-        .map_err(|e| PortalError::Dbus(e.to_string()))?;
-    let token = next_handle_token();
-    let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
-    opts.insert("handle_token", Variant::from(token.as_str()));
-    let fd = Fd::from(&file);
-    let _handle: OwnedObjectPath = proxy
-        .call("OpenDirectory", &("", fd, opts))
-        .await
-        .map_err(|e| PortalError::Dbus(e.to_string()))?;
-    Ok(())
+    await_portal_status(move |conn, token| async move {
+        let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))?;
+        let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        opts.insert("handle_token", Variant::from(token.as_str()));
+        let fd = Fd::from(&file);
+        proxy
+            .call("OpenDirectory", &("", fd, opts))
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))
+    })
+    .await
 }
 
 fn next_handle_token() -> String {
@@ -618,5 +673,12 @@ mod tests {
         assert!(opts.contains_key("current_folder"));
         assert!(opts.contains_key("accept_label"));
         assert!(opts.contains_key("filters"));
+    }
+
+    #[test]
+    fn decodes_open_uri_portal_status_codes() {
+        assert_eq!(decode_portal_status(0), Ok(()));
+        assert_eq!(decode_portal_status(1), Err(PortalError::Cancelled));
+        assert!(matches!(decode_portal_status(2), Err(PortalError::Dbus(_))));
     }
 }

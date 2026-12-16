@@ -321,6 +321,93 @@ impl<Id> ActiveInputGrab<Id> {
 
 type DndPayload<Id> = (u64, Id, (f32, f32), Result<Vec<std::path::PathBuf>, String>);
 
+struct PasteDelivery<Id> {
+    surface: Id,
+    target: Option<crate::ui::NodeKey>,
+    generation: u64,
+    text: String,
+}
+
+fn read_pipe_bounded(
+    pipe: smithay_client_toolkit::data_device_manager::ReadPipe,
+    max_bytes: usize,
+    timeout: std::time::Duration,
+) -> Result<Vec<u8>, String> {
+    use smithay_client_toolkit::reexports::calloop::generic::Generic;
+    use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+    use smithay_client_toolkit::reexports::calloop::{Interest, Mode, PostAction};
+    use std::io::Read as _;
+
+    struct ReadState {
+        buf: Vec<u8>,
+        done: bool,
+        err: Option<String>,
+    }
+
+    let mut event_loop: EventLoop<'_, ReadState> =
+        EventLoop::try_new().map_err(|e| format!("paste event loop: {e}"))?;
+    let handle = event_loop.handle();
+    handle
+        .insert_source(
+            Timer::from_duration(timeout),
+            |_, _, state: &mut ReadState| {
+                state.err = Some("timed out waiting for clipboard sender".into());
+                state.done = true;
+                TimeoutAction::Drop
+            },
+        )
+        .map_err(|e| format!("paste timer: {e}"))?;
+
+    let file = std::fs::File::from(std::os::fd::OwnedFd::from(pipe));
+    handle
+        .insert_source(
+            Generic::new(file, Interest::READ, Mode::Level),
+            move |_readiness, file, state: &mut ReadState| {
+                let mut chunk = [0u8; 8192];
+                match (&**file).read(&mut chunk) {
+                    Ok(0) => {
+                        state.done = true;
+                        Ok(PostAction::Remove)
+                    }
+                    Ok(n) => {
+                        if state.buf.len().saturating_add(n) > max_bytes {
+                            state.err =
+                                Some(format!("clipboard payload exceeded {max_bytes} byte limit"));
+                            state.done = true;
+                            return Ok(PostAction::Remove);
+                        }
+                        state.buf.extend_from_slice(&chunk[..n]);
+                        Ok(PostAction::Continue)
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                        Ok(PostAction::Continue)
+                    }
+                    Err(e) => {
+                        state.err = Some(format!("clipboard pipe read failed: {e}"));
+                        state.done = true;
+                        Ok(PostAction::Remove)
+                    }
+                }
+            },
+        )
+        .map_err(|e| format!("paste pipe source: {e}"))?;
+
+    let mut state = ReadState {
+        buf: Vec::new(),
+        done: false,
+        err: None,
+    };
+    while !state.done {
+        event_loop
+            .dispatch(Some(timeout), &mut state)
+            .map_err(|e| format!("paste dispatch: {e}"))?;
+    }
+    if let Some(err) = state.err {
+        return Err(err);
+    }
+    Ok(state.buf)
+}
+
 struct Runtime<A: ShellApp> {
     app: A,
     registry_state: RegistryState,
@@ -342,7 +429,12 @@ struct Runtime<A: ShellApp> {
     /// Channel delivering parsed dropped file paths from the pipe-reader thread.
     dnd_tx: calloop_channel::SyncSender<DndPayload<A::SurfaceId>>,
     /// Channel delivering UTF-8 clipboard paste payloads from a non-blocking reader thread.
-    paste_tx: calloop_channel::SyncSender<(A::SurfaceId, String)>,
+    paste_tx: calloop_channel::SyncSender<PasteDelivery<A::SurfaceId>>,
+    /// Monotonic generation incremented on every paste request so stale
+    /// asynchronous transfers are discarded.
+    paste_generation: u64,
+    /// Number of active background clipboard reader threads (bounded).
+    paste_inflight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Wayland connection handle for flushing clipboard receive pipes immediately.
     conn: Connection,
     lock_state: SessionLockState,
@@ -496,12 +588,34 @@ impl<A: ShellApp> Runtime<A> {
                 }
             })
             .map_err(|e| EngineError::EventLoop(format!("insert dnd channel: {e}")))?;
-        let (paste_tx, paste_rx) = calloop_channel::sync_channel::<(A::SurfaceId, String)>(32);
+        let (paste_tx, paste_rx) = calloop_channel::sync_channel::<PasteDelivery<A::SurfaceId>>(32);
         let qh_paste = qh.clone();
         loop_handle
             .insert_source(paste_rx, move |event, (), rt: &mut Runtime<A>| {
-                if let calloop_channel::Event::Msg((id, text)) = event {
-                    rt.dispatch_ui_event(id, &InputEvent::Paste(text), &qh_paste);
+                if let calloop_channel::Event::Msg(delivery) = event {
+                    if delivery.generation != rt.paste_generation {
+                        tracing::debug!(
+                            delivery_gen = delivery.generation,
+                            current_gen = rt.paste_generation,
+                            "discarding stale clipboard paste transfer"
+                        );
+                        return;
+                    }
+                    let focus_matches = rt
+                        .hosts
+                        .get(&delivery.surface)
+                        .is_some_and(|h| h.interaction.focused == delivery.target);
+                    if !focus_matches {
+                        tracing::debug!(
+                            "discarding clipboard paste because focus moved before EOF"
+                        );
+                        return;
+                    }
+                    rt.dispatch_ui_event(
+                        delivery.surface,
+                        &InputEvent::Paste(delivery.text),
+                        &qh_paste,
+                    );
                 }
             })
             .map_err(|e| EngineError::EventLoop(format!("insert paste channel: {e}")))?;
@@ -574,6 +688,8 @@ impl<A: ShellApp> Runtime<A> {
             next_dnd_transfer_id: 1,
             dnd_tx,
             paste_tx,
+            paste_generation: 0,
+            paste_inflight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             conn: conn.clone(),
             lock_state,
             lock: LockPhase::Unlocked,
@@ -883,6 +999,12 @@ impl<A: ShellApp> Runtime<A> {
     }
 
     fn request_clipboard_paste(&mut self, id: A::SurfaceId) {
+        use std::sync::atomic::Ordering;
+        const MAX_PASTE_INFLIGHT: usize = 4;
+        const MAX_PASTE_BYTES: usize = 4 * 1024 * 1024;
+        const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+        let target = self.hosts.get(&id).and_then(|h| h.interaction.focused);
         let dd = self
             .seat
             .as_ref()
@@ -909,25 +1031,53 @@ impl<A: ShellApp> Runtime<A> {
         let Some(mime) = chosen else {
             return;
         };
+        let prev = self.paste_inflight.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_PASTE_INFLIGHT {
+            self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
+            tracing::warn!("dropping clipboard paste request: too many concurrent transfers");
+            return;
+        }
         let Ok(pipe) = offer.receive(mime) else {
+            self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
             return;
         };
         let _ = self.conn.flush();
+        self.paste_generation = self.paste_generation.wrapping_add(1);
+        let generation = self.paste_generation;
         let tx = self.paste_tx.clone();
+        let inflight = std::sync::Arc::clone(&self.paste_inflight);
         if let Err(err) = std::thread::Builder::new()
             .name("triton-paste-read".into())
             .spawn(move || {
-                use std::io::Read as _;
-                const MAX_PASTE_BYTES: u64 = 4 * 1024 * 1024;
-                let mut buf = Vec::new();
-                if pipe.take(MAX_PASTE_BYTES).read_to_end(&mut buf).is_ok()
-                    && let Ok(text) = String::from_utf8(buf)
-                    && !text.is_empty()
-                {
-                    let _ = tx.send((id, text));
+                struct Guard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                let _guard = Guard(inflight);
+                match read_pipe_bounded(pipe, MAX_PASTE_BYTES, PASTE_TIMEOUT) {
+                    Ok(buf) => match String::from_utf8(buf) {
+                        Ok(text) if !text.is_empty() => {
+                            let _ = tx.send(PasteDelivery {
+                                surface: id,
+                                target,
+                                generation,
+                                text,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(%err, "clipboard paste payload was not valid UTF-8");
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(%err, "clipboard paste read aborted");
+                    }
                 }
             })
         {
+            self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
             tracing::warn!(%err, "failed to spawn clipboard paste reader thread");
         }
     }

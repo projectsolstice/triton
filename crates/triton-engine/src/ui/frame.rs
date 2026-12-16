@@ -1,11 +1,15 @@
 //! Laid-out frame: hit targets, semantic node snapshot, and input dispatch.
 
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
 use super::{
     ActiveOverlay, BlurRect, ClickActionHandler, ClickHandler, CursorShape, DispatchResult,
     DragEvent, DragGestureHandler, DragPhase, EngineAction, FocusNode, HoverHandler, InputEvent,
-    InteractionState, Key, KeyHandler, LocalClickHandler, LocalDragHandler, LocalEventCtx,
-    LocalHoverHandler, LocalKeyHandler, NodeKey, OverlayLayer, PointerButton, ScrollDelta,
-    ScrollHandler, ScrollMetrics, ScrollbarStyle, ShortcutBinding, WidgetStateStore,
+    InteractionState, Key, KeyActionHandler, KeyHandler, LocalClickHandler, LocalDragHandler,
+    LocalEventCtx, LocalHoverHandler, LocalKeyHandler, LocalPointerDownHandler, NodeKey,
+    OverlayLayer, PointerButton, PointerDownLocal, ScrollDelta, ScrollHandler, ScrollMetrics,
+    ScrollbarStyle, ShortcutBinding, WidgetStateStore,
 };
 use crate::style::Rect;
 
@@ -39,18 +43,22 @@ pub struct HitEntry<M> {
     pub content_height: f32,
     pub content_width: f32,
     pub focusable: bool,
+    pub focus_scope: Option<NodeKey>,
+    pub focus_trap: Option<NodeKey>,
     pub hoverable: bool,
     pub track_pointer: bool,
     pub cursor: Option<CursorShape>,
     pub on_click: Option<ClickHandler<M>>,
     pub on_click_local: Option<LocalClickHandler>,
     pub on_click_action: Option<ClickActionHandler<M>>,
+    pub on_pointer_down_local: Option<LocalPointerDownHandler>,
     pub on_secondary_click: Option<ClickHandler<M>>,
     pub on_middle_click: Option<ClickHandler<M>>,
     pub on_drag_gesture: Option<DragGestureHandler<M>>,
     pub on_drag_local: Option<LocalDragHandler>,
     pub on_key: Option<KeyHandler<M>>,
     pub on_key_local: Option<LocalKeyHandler>,
+    pub on_key_action: Option<KeyActionHandler<M>>,
     pub on_surface_key: Option<KeyHandler<M>>,
     pub on_hover: Option<HoverHandler<M>>,
     pub on_hover_local: Option<LocalHoverHandler>,
@@ -91,6 +99,7 @@ impl<M> HitEntry<M> {
         self.on_click.is_some()
             || self.on_click_local.is_some()
             || self.on_click_action.is_some()
+            || self.on_pointer_down_local.is_some()
             || self.on_secondary_click.is_some()
             || self.on_middle_click.is_some()
             || self.is_draggable()
@@ -99,6 +108,9 @@ impl<M> HitEntry<M> {
     }
 
     fn handles(&self, button: PointerButton) -> bool {
+        if self.on_pointer_down_local.is_some() {
+            return true;
+        }
         match button {
             PointerButton::Primary => {
                 self.on_click.is_some()
@@ -230,8 +242,13 @@ pub struct BuiltFrame<M> {
     pub focus_order: Vec<FocusNode>,
     /// Active focus traps in stacking order (topmost trap is `last()`).
     pub focus_traps: Vec<NodeKey>,
+    /// Optional trigger key recorded for each active focus trap (for restoration).
+    pub trap_triggers: Vec<(NodeKey, Option<NodeKey>)>,
     /// Declarative shortcut bindings collected across the tree.
     pub shortcuts: Vec<ShortcutBinding<M>>,
+    /// Keys of every mounted element in the main tree and portal overlays
+    /// (used for mount-based [`WidgetStateStore`] garbage collection).
+    pub mounted_keys: HashSet<NodeKey>,
 }
 
 impl<M> Default for BuiltFrame<M> {
@@ -249,7 +266,9 @@ impl<M> Default for BuiltFrame<M> {
             overlays: Vec::new(),
             focus_order: Vec::new(),
             focus_traps: Vec::new(),
+            trap_triggers: Vec::new(),
             shortcuts: Vec::new(),
+            mounted_keys: HashSet::new(),
         }
     }
 }
@@ -304,17 +323,39 @@ impl<M> BuiltFrame<M> {
                 interaction.set_scroll_offset(u.container, u.offset);
             }
         }
+        // Prune scroll metrics for containers that unmounted this frame.
+        interaction
+            .scroll_metrics
+            .retain(|k, _| self.scroll_metrics.iter().any(|(sk, _)| sk == k));
         for &(key, metrics) in &self.scroll_metrics {
-            interaction.scroll_metrics.insert(key, metrics);
+            let prev = interaction.scroll_metrics.insert(key, metrics);
+            let metrics_changed = match prev {
+                None => metrics.can_scroll_y() || metrics.can_scroll_x(),
+                Some(old) => {
+                    old.is_scrolled_top() != metrics.is_scrolled_top()
+                        || old.is_scrolled_bottom() != metrics.is_scrolled_bottom()
+                        || (old.viewport_h - metrics.viewport_h).abs() > 0.5
+                        || (old.max_scroll_y - metrics.max_scroll_y).abs() > 0.5
+                }
+            };
+            if metrics_changed {
+                changed = true;
+            }
         }
         changed
     }
 
     /// Synchronize modal/popover focus traps with `interaction`:
-    /// - When a new focus trap opens, save the previous focus target and move
-    ///   focus into the trap if it is currently outside.
+    /// - When a new focus trap opens, save the previous focus target (or
+    ///   trigger key) and move focus into the trap if it is currently outside.
+    /// - If an active trap has no focusable children, clear external focus so
+    ///   background elements cannot receive keyboard input.
     /// - When a focus trap closes, restore focus to the saved trigger node.
-    pub fn sync_focus(&self, interaction: &mut InteractionState) {
+    ///
+    /// Returns `true` if `interaction.focused` changed (caller should schedule
+    /// a follow-up frame so focus visuals update immediately).
+    pub fn sync_focus(&self, interaction: &mut InteractionState) -> bool {
+        let before = interaction.focused;
         // Pop any closed traps from the top of the restore stack and restore focus.
         while let Some(&(trap_key, saved)) = interaction.focus_restore_stack.last() {
             if self.focus_traps.contains(&trap_key) {
@@ -335,7 +376,12 @@ impl<M> BuiltFrame<M> {
                 .iter()
                 .any(|(k, _)| *k == trap_key)
             {
-                let saved = interaction.focused;
+                let trigger = self
+                    .trap_triggers
+                    .iter()
+                    .find(|(k, _)| *k == trap_key)
+                    .and_then(|(_, trig)| *trig);
+                let saved = interaction.focused.or(trigger);
                 interaction.focus_restore_stack.push((trap_key, saved));
             }
         }
@@ -345,15 +391,15 @@ impl<M> BuiltFrame<M> {
                     .iter()
                     .any(|n| n.key == fk && n.trap == Some(active_trap))
             });
-            if !focused_in_trap
-                && let Some(first) = self
+            if !focused_in_trap {
+                interaction.focused = self
                     .focus_order
                     .iter()
                     .find(|n| n.trap == Some(active_trap))
-            {
-                interaction.focused = Some(first.key);
+                    .map(|first| first.key);
             }
         }
+        interaction.focused != before
     }
 
     /// Advance keyboard focus forward (`reverse = false`) or backward
@@ -739,6 +785,47 @@ impl<M> BuiltFrame<M> {
                         actions,
                     };
                 };
+                // Track multi-click count (single/double/triple within 400ms & 6px).
+                let click_count = if button == PointerButton::Primary {
+                    let now = Instant::now();
+                    let same_spot = interaction
+                        .last_click_pos
+                        .is_some_and(|(lx, ly)| (lx - x).hypot(ly - y) <= 6.0);
+                    let within_time = interaction
+                        .last_click_time
+                        .is_some_and(|t| now.duration_since(t) <= Duration::from_millis(400));
+                    let next = if same_spot && within_time {
+                        (interaction.click_count % 3) + 1
+                    } else {
+                        1
+                    };
+                    interaction.last_click_pos = Some((x, y));
+                    interaction.last_click_time = Some(now);
+                    interaction.click_count = next;
+                    next
+                } else {
+                    interaction.click_count = 1;
+                    1
+                };
+                if let Some(on_down) = &entry.on_pointer_down_local {
+                    let modifiers = interaction.modifiers;
+                    let mut cx = LocalEventCtx {
+                        state,
+                        interaction,
+                        actions: &mut actions,
+                        dirty: false,
+                    };
+                    on_down(
+                        PointerDownLocal {
+                            local: (x - entry.rect.x, y - entry.rect.y),
+                            surface: (x, y),
+                            button,
+                            modifiers,
+                            click_count,
+                        },
+                        &mut cx,
+                    );
+                }
                 interaction.pressed_button = Some(button);
                 if button == PointerButton::Primary && entry.is_draggable() {
                     interaction.dragging = entry.key;
@@ -928,12 +1015,7 @@ impl<M> BuiltFrame<M> {
                     dirty = true;
                 } else if cx.dirty {
                     dirty = true;
-                } else if let Some(binding) = self
-                    .shortcuts
-                    .iter()
-                    .rev()
-                    .find(|b| b.shortcut.matches(key, modifiers))
-                {
+                } else if let Some(binding) = self.match_shortcut(key, modifiers, cx.interaction) {
                     binding.fire(&mut cx, &mut msgs);
                     dirty |= cx.dirty;
                 } else if let Some(m) = self.route_surface_key(event) {
@@ -988,12 +1070,53 @@ impl<M> BuiltFrame<M> {
         }
     }
 
+    fn match_shortcut(
+        &self,
+        key: Key,
+        modifiers: super::Modifiers,
+        interaction: &InteractionState,
+    ) -> Option<&ShortcutBinding<M>> {
+        let active_trap = self.focus_traps.last().copied();
+        let active_scope = interaction.focused.and_then(|fk| {
+            self.focus_order
+                .iter()
+                .find(|n| n.key == fk)
+                .and_then(|n| n.scope)
+        });
+        // First prefer shortcuts inside the active focus scope (and trap).
+        if let Some(scope) = active_scope
+            && let Some(b) = self.shortcuts.iter().rev().find(|b| {
+                active_trap.is_none_or(|t| b.trap == Some(t))
+                    && b.scope == Some(scope)
+                    && b.shortcut.matches(key, modifiers)
+            })
+        {
+            return Some(b);
+        }
+        // Then unscoped shortcuts within the active trap (or global when no trap).
+        self.shortcuts.iter().rev().find(|b| {
+            active_trap.is_none_or(|t| b.trap == Some(t))
+                && b.scope.is_none()
+                && b.shortcut.matches(key, modifiers)
+        })
+    }
+
     fn route_focused_key(&self, event: &InputEvent, cx: &mut LocalEventCtx<'_>) -> Option<M> {
+        let active_trap = self.focus_traps.last().copied();
         let focused = cx.interaction.focused.and_then(|focused| {
             self.hits.iter().rev().find(|e| {
-                e.key == Some(focused) && (e.on_key.is_some() || e.on_key_local.is_some())
+                e.key == Some(focused)
+                    && active_trap.is_none_or(|t| e.focus_trap == Some(t))
+                    && (e.on_key.is_some() || e.on_key_local.is_some() || e.on_key_action.is_some())
             })
         })?;
+        if let Some(on_action) = &focused.on_key_action {
+            let (handled, msg) = on_action(event, cx);
+            if handled {
+                cx.dirty = true;
+                return msg;
+            }
+        }
         if let Some(on_local) = &focused.on_key_local
             && on_local(event, cx)
         {
@@ -1010,7 +1133,11 @@ impl<M> BuiltFrame<M> {
     }
 
     fn route_surface_key(&self, event: &InputEvent) -> Option<M> {
+        let active_trap = self.focus_traps.last().copied();
         for entry in self.hits.iter().rev() {
+            if active_trap.is_some_and(|t| entry.focus_trap != Some(t)) {
+                continue;
+            }
             if let Some(on_key) = &entry.on_surface_key
                 && let Some(m) = on_key(event)
             {
@@ -1021,24 +1148,22 @@ impl<M> BuiltFrame<M> {
     }
 
     fn route_remaining_keys(&self, event: &InputEvent, cx: &mut LocalEventCtx<'_>) -> Option<M> {
+        let active_trap = self.focus_traps.last().copied();
         let focused = cx.interaction.focused.and_then(|focused| {
             self.hits.iter().rev().find(|e| {
-                e.key == Some(focused) && (e.on_key.is_some() || e.on_key_local.is_some())
+                e.key == Some(focused)
+                    && (e.on_key.is_some() || e.on_key_local.is_some() || e.on_key_action.is_some())
             })
         });
         for entry in self.hits.iter().rev() {
             if focused.is_some_and(|f| std::ptr::eq(f, entry)) {
                 continue;
             }
-            if let Some(on_local) = &entry.on_key_local
-                && on_local(event, cx)
-            {
-                cx.dirty = true;
-                if let Some(on_key) = &entry.on_key {
-                    return on_key(event);
-                }
-                return None;
+            if active_trap.is_some_and(|t| entry.focus_trap != Some(t)) {
+                continue;
             }
+            // Widget-local key handlers (`on_key_local` / `on_key_action`) only
+            // fire on the focused element so unfocused editors never steal typing.
             if let Some(on_key) = &entry.on_key
                 && let Some(m) = on_key(event)
             {

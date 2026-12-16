@@ -10,6 +10,7 @@
 
 use crate::metric;
 use crate::{MaterialExt, Theme};
+use std::sync::Arc;
 use std::time::Duration;
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::material::{Material, ShadowToken};
@@ -23,7 +24,7 @@ use triton_engine::anim::Animator;
 use triton_engine::style::{Edges, FontSpec, Rgba, SubtreeTransform};
 use triton_engine::ui::{
     ClickHandler, CursorShape, DragEvent, DragPhase, Element, InputEvent, InteractionState, Key,
-    KeyHandler, NodeKey, OverlaySpec, box_, col, icon, row, text,
+    KeyHandler, NodeKey, OverlaySpec, PointerButton, PointerDownLocal, box_, col, icon, row, text,
 };
 
 use crate::button::{ButtonSize, ButtonTone, IconButton, icon_button};
@@ -56,6 +57,9 @@ pub struct TextInputState {
     pub anchor: Option<usize>,
     /// Allow newlines (`Enter` inserts `\n`, Up/Down navigate lines).
     pub multiline: bool,
+    /// Sensitive/password mode: disables undo/redo plaintext history and blocks
+    /// clipboard copy/cut extraction.
+    pub sensitive: bool,
     pub caret_visible: bool,
     history: Option<Box<EditHistory>>,
 }
@@ -89,6 +93,7 @@ impl TextInputState {
             cursor,
             anchor: None,
             multiline: false,
+            sensitive: false,
             caret_visible: true,
             history: None,
         }
@@ -101,14 +106,49 @@ impl TextInputState {
         s
     }
 
+    /// Create a sensitive/password [`TextInputState`] that never records
+    /// plaintext undo history and blocks `Ctrl+C`/`Ctrl+X` clipboard extraction.
+    pub fn new_sensitive() -> Self {
+        let mut s = Self::new("");
+        s.sensitive = true;
+        s
+    }
+
+    /// Enable or disable sensitive/password mode. Enabling immediately drops
+    /// any accumulated undo/redo history.
+    pub fn set_sensitive(&mut self, sensitive: bool) {
+        self.sensitive = sensitive;
+        if sensitive {
+            self.history = None;
+        }
+    }
+
+    /// Replace the buffer value safely, normalizing cursor and selection anchor
+    /// to valid UTF-8 character boundaries.
+    pub fn set_value(&mut self, value: impl Into<String>) {
+        self.value = value.into();
+        self.cursor = self.value.len();
+        self.anchor = None;
+    }
+
+    /// Ensure `cursor` and `anchor` lie on valid UTF-8 character boundaries
+    /// within `0..=self.value.len()`.
+    pub fn normalize_cursors(&mut self) {
+        self.cursor = clamp_char_boundary(&self.value, self.cursor);
+        if let Some(a) = self.anchor {
+            self.anchor = Some(clamp_char_boundary(&self.value, a));
+        }
+    }
+
     /// Active selection byte range, if non-empty.
     pub fn selection_range(&self) -> Option<std::ops::Range<usize>> {
-        let a = self.anchor?;
-        if a == self.cursor {
+        let a = clamp_char_boundary(&self.value, self.anchor?);
+        let c = clamp_char_boundary(&self.value, self.cursor);
+        if a == c {
             return None;
         }
-        let lo = a.min(self.cursor).min(self.value.len());
-        let hi = a.max(self.cursor).min(self.value.len());
+        let lo = a.min(c);
+        let hi = a.max(c);
         (lo < hi).then_some(lo..hi)
     }
 
@@ -168,6 +208,9 @@ impl TextInputState {
     }
 
     fn push_undo(&mut self) {
+        if self.sensitive {
+            return;
+        }
         let hist = self.history.get_or_insert_with(Box::default);
         if hist
             .undo_stack
@@ -220,6 +263,7 @@ impl TextInputState {
 
     /// Delete the active selection if non-empty. Returns `true` if deleted.
     pub fn delete_selection(&mut self) -> bool {
+        self.normalize_cursors();
         let Some(range) = self.selection_range() else {
             return false;
         };
@@ -232,6 +276,7 @@ impl TextInputState {
     }
 
     pub fn insert_str(&mut self, s: &str) {
+        self.normalize_cursors();
         let filtered: String = if self.multiline {
             s.replace("\r\n", "\n")
                 .chars()
@@ -256,6 +301,7 @@ impl TextInputState {
 
     /// Paste UTF-8 text at the cursor, replacing any active selection.
     pub fn paste(&mut self, s: &str) -> bool {
+        self.normalize_cursors();
         let normalized = if self.multiline {
             s.replace("\r\n", "\n")
         } else {
@@ -267,6 +313,7 @@ impl TextInputState {
     }
 
     pub fn backspace(&mut self) -> bool {
+        self.normalize_cursors();
         if self.delete_selection() {
             return true;
         }
@@ -282,6 +329,7 @@ impl TextInputState {
     }
 
     pub fn delete(&mut self) -> bool {
+        self.normalize_cursors();
         if self.delete_selection() {
             return true;
         }
@@ -296,6 +344,7 @@ impl TextInputState {
     }
 
     pub fn delete_word_backward(&mut self) -> bool {
+        self.normalize_cursors();
         if self.delete_selection() {
             return true;
         }
@@ -311,6 +360,7 @@ impl TextInputState {
     }
 
     pub fn delete_word_forward(&mut self) -> bool {
+        self.normalize_cursors();
         if self.delete_selection() {
             return true;
         }
@@ -329,6 +379,7 @@ impl TextInputState {
     }
 
     pub fn move_left_ext(&mut self, extend: bool) {
+        self.normalize_cursors();
         if !extend && let Some(r) = self.selection_range() {
             self.cursor = r.start;
             self.anchor = None;
@@ -344,6 +395,7 @@ impl TextInputState {
     }
 
     pub fn move_right_ext(&mut self, extend: bool) {
+        self.normalize_cursors();
         if !extend && let Some(r) = self.selection_range() {
             self.cursor = r.end;
             self.anchor = None;
@@ -355,11 +407,13 @@ impl TextInputState {
     }
 
     pub fn move_word_left(&mut self, extend: bool) {
+        self.normalize_cursors();
         let next = word_boundary_left(&self.value, self.cursor);
         self.set_cursor(next, extend);
     }
 
     pub fn move_word_right(&mut self, extend: bool) {
+        self.normalize_cursors();
         let next = word_boundary_right(&self.value, self.cursor);
         self.set_cursor(next, extend);
     }
@@ -369,6 +423,7 @@ impl TextInputState {
     }
 
     pub fn move_home_ext(&mut self, extend: bool) {
+        self.normalize_cursors();
         let next = if self.multiline {
             self.value[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
         } else {
@@ -382,6 +437,7 @@ impl TextInputState {
     }
 
     pub fn move_end_ext(&mut self, extend: bool) {
+        self.normalize_cursors();
         let next = if self.multiline {
             self.value[self.cursor..]
                 .find('\n')
@@ -393,6 +449,7 @@ impl TextInputState {
     }
 
     pub fn move_up(&mut self, extend: bool) {
+        self.normalize_cursors();
         if !self.multiline {
             return;
         }
@@ -409,6 +466,7 @@ impl TextInputState {
     }
 
     pub fn move_down(&mut self, extend: bool) {
+        self.normalize_cursors();
         if !self.multiline {
             return;
         }
@@ -427,7 +485,9 @@ impl TextInputState {
     }
 
     pub fn clear(&mut self) {
-        if !self.value.is_empty() {
+        if self.sensitive {
+            self.history = None;
+        } else if !self.value.is_empty() {
             self.push_undo();
         }
         self.value.clear();
@@ -438,6 +498,7 @@ impl TextInputState {
 
     /// Apply a keyboard or paste [`InputEvent`], returning what happened if handled.
     pub fn apply_key(&mut self, event: &InputEvent) -> Option<TextInputAction> {
+        self.normalize_cursors();
         if let InputEvent::Paste(text) = event {
             return self.paste(text).then_some(TextInputAction::Changed);
         }
@@ -458,12 +519,18 @@ impl TextInputState {
                     return Some(TextInputAction::Changed);
                 }
                 Key::Char('c' | 'C') => {
+                    if self.sensitive {
+                        return None;
+                    }
                     if let Some(sel) = self.selected_text() {
                         return Some(TextInputAction::Copy(sel.to_owned()));
                     }
                     return None;
                 }
                 Key::Char('x' | 'X') => {
+                    if self.sensitive {
+                        return None;
+                    }
                     if let Some(sel) = self.selected_text().map(str::to_owned) {
                         self.delete_selection();
                         return Some(TextInputAction::Cut(sel));
@@ -1477,7 +1544,7 @@ pub struct TextArea<M> {
     pub placeholder: String,
     pub min_height: f32,
     pub max_height: Option<f32>,
-    pub on_change: Option<Box<dyn Fn(String) -> M>>,
+    pub on_change: Option<Arc<dyn Fn(String) -> M>>,
 }
 
 impl<M> TextArea<M> {
@@ -1493,7 +1560,7 @@ impl<M> TextArea<M> {
 
     #[must_use]
     pub fn min_height(mut self, h: f32) -> Self {
-        self.min_height = h;
+        self.min_height = h.max(40.0);
         self
     }
 
@@ -1505,36 +1572,55 @@ impl<M> TextArea<M> {
 
     #[must_use]
     pub fn on_change(mut self, f: impl Fn(String) -> M + 'static) -> Self {
-        self.on_change = Some(Box::new(f));
+        self.on_change = Some(Arc::new(f));
         self
     }
 }
 
 /// Self-contained multiline text editor backed by [`triton_engine::WidgetStateStore`],
-/// supporting full selection, word jumps, undo/redo, clipboard copy/cut/paste,
-/// and a right-click context menu via the engine's overlay portal.
+/// supporting shaped pointer caret placement, double/triple-click & drag selection,
+/// word jumps, undo/redo, clipboard copy/cut/paste, and a right-click context menu
+/// via the engine's overlay portal.
 pub fn text_area<M: 'static>(
     ctx: &mut ViewContext<'_>,
     theme: &Theme,
     initial: &str,
     spec: TextArea<M>,
 ) -> Element<M> {
+    const PAD_X: f32 = 12.0;
+    const PAD_Y: f32 = 10.0;
+
     let key = spec.key;
-    let menu_key = key.child("context-menu");
     let focused = ctx.interaction.is_focused(key);
-    let state = ctx
-        .state_or(key, || TextInputState::new_multiline(initial))
-        .clone();
-    let menu_pos = ctx.state::<TextAreaUiState>(menu_key).menu_pos;
+    let (value, cursor, selection, caret_visible) = {
+        let st = ctx.state_or(key, || TextInputState::new_multiline(initial));
+        st.multiline = true;
+        st.normalize_cursors();
+        (
+            st.value.clone(),
+            st.cursor,
+            st.selection_range(),
+            st.caret_visible,
+        )
+    };
+    let menu_pos = ctx.state::<TextAreaUiState>(key).menu_pos;
 
     let font = field_font();
+    let metrics = ctx.scroll_metrics(key);
+    let wrap_width = if metrics.viewport_w > PAD_X * 2.0 + 1.0 {
+        Some(metrics.viewport_w - PAD_X * 2.0)
+    } else {
+        None
+    };
+    let hit_map = Arc::new(ctx.text.hit_map(&value, &font, wrap_width));
+
     let (bw, bc) = field_border(focused, false, theme);
-    let shown = if state.value.is_empty() {
+    let shown = if value.is_empty() {
         spec.placeholder.clone()
     } else {
-        state.value.clone()
+        value.clone()
     };
-    let text_color = if state.value.is_empty() {
+    let text_color = if value.is_empty() {
         theme
             .scheme
             .on_surface_variant
@@ -1545,26 +1631,27 @@ pub fn text_area<M: 'static>(
 
     let mut content = box_()
         .w_full()
-        .min_h(spec.min_height - 20.0)
+        .min_h(spec.min_height - PAD_Y * 2.0)
         .child(text(shown, font, text_color).wrap());
     if focused {
-        if let Some(range) = state.selection_range() {
+        if let Some(range) = selection {
             content = content.selection(range, theme.scheme.primary.with_alpha(0.28));
         }
-        if state.caret_visible {
-            content = content.caret(
-                state.cursor,
-                metric::field::CARET_HEIGHT,
-                theme.scheme.primary,
-            );
+        if caret_visible {
+            content = content.caret(cursor, metric::field::CARET_HEIGHT, theme.scheme.primary);
         }
     }
+
+    let on_change = spec.on_change;
+    let key_on_change = on_change.clone();
+    let down_hit_map = Arc::clone(&hit_map);
+    let drag_hit_map = Arc::clone(&hit_map);
 
     let mut el = col()
         .id(key)
         .w_full()
         .min_h(spec.min_height)
-        .p(Edges::xy(12.0, 10.0))
+        .p(Edges::xy(PAD_X, PAD_Y))
         .rounded(RADII.md)
         .bg(theme.scheme.surface_container_low)
         .border(bw, bc)
@@ -1572,31 +1659,79 @@ pub fn text_area<M: 'static>(
         .focusable()
         .cursor(CursorShape::Text)
         .semantic_role("textbox")
-        .on_key_local(move |ev, cx| {
-            let mut action = None;
-            cx.state.update::<TextInputState, _>(key, |st| {
+        .on_pointer_down_local(move |ev: PointerDownLocal, cx| match ev.button {
+            PointerButton::Secondary => {
+                cx.set_focus(Some(key));
+                cx.state.set(
+                    key,
+                    TextAreaUiState {
+                        menu_pos: Some(ev.surface),
+                    },
+                );
+                cx.mark_dirty();
+            }
+            PointerButton::Primary => {
+                cx.state.set(key, TextAreaUiState { menu_pos: None });
+                let scroll_y = cx.interaction.scroll_offset(key);
+                let lx = (ev.local.0 - PAD_X).max(0.0);
+                let ly = (ev.local.1 - PAD_Y + scroll_y).max(0.0);
+                let byte = down_hit_map.hit_test(lx, ly);
+                cx.state.update::<TextInputState, _>(key, |st| {
+                    st.multiline = true;
+                    match ev.click_count {
+                        2 => st.select_word_at(byte),
+                        3 => st.select_line_at(byte),
+                        _ => st.set_cursor(byte, ev.modifiers.shift),
+                    }
+                });
+                cx.mark_dirty();
+            }
+            _ => {}
+        })
+        .on_drag_local(move |ev: DragEvent, cx| {
+            let scroll_y = cx.interaction.scroll_offset(key);
+            let lx = (ev.pos.0 - ev.rect.x - PAD_X).max(0.0);
+            let ly = (ev.pos.1 - ev.rect.y - PAD_Y + scroll_y).max(0.0);
+            let byte = drag_hit_map.hit_test(lx, ly);
+            match ev.phase {
+                DragPhase::Move | DragPhase::End => {
+                    cx.state.update::<TextInputState, _>(key, |st| {
+                        st.multiline = true;
+                        st.set_cursor(byte, true);
+                    });
+                    cx.mark_dirty();
+                }
+                DragPhase::Start | DragPhase::Cancel => {}
+            }
+        })
+        .on_key_action(move |ev, cx| {
+            let (action, changed_val) = cx.state.update::<TextInputState, _>(key, |st| {
                 st.multiline = true;
-                action = st.apply_key(ev);
+                let before = st.value.clone();
+                let act = st.apply_key(ev);
+                let after = (st.value != before).then(|| st.value.clone());
+                (act, after)
             });
+            let msg = changed_val.and_then(|v| key_on_change.as_ref().map(|f| f(v)));
             match action {
                 Some(TextInputAction::Copy(s)) => {
                     cx.copy_clipboard(s);
-                    true
+                    (true, None)
                 }
                 Some(TextInputAction::Cut(s)) => {
                     cx.copy_clipboard(s);
                     cx.mark_dirty();
-                    true
+                    (true, msg)
                 }
                 Some(TextInputAction::RequestPaste) => {
                     cx.request_paste();
-                    true
+                    (true, None)
                 }
                 Some(TextInputAction::Changed) => {
                     cx.mark_dirty();
-                    true
+                    (true, msg)
                 }
-                _ => false,
+                _ => (false, None),
             }
         })
         .child(content);
@@ -1605,66 +1740,54 @@ pub fn text_area<M: 'static>(
         el = el.max_h(max_h);
     }
 
-    // Optional domain on_change emitter when state changed via key/paste.
-    if let Some(on_change) = spec.on_change {
-        let prev_val = state.value.clone();
-        el = el.on_key(move |ev| {
-            let mut copy = TextInputState::new_multiline(&prev_val);
-            copy.cursor = state.cursor;
-            copy.anchor = state.anchor;
-            if matches!(
-                copy.apply_key(ev),
-                Some(TextInputAction::Changed | TextInputAction::Cut(_))
-            ) && copy.value != prev_val
-            {
-                Some(on_change(copy.value))
-            } else {
-                None
-            }
-        });
-    }
-
     // Right-click opens Cut / Copy / Paste / Select All context menu via overlay portal.
     if let Some(pos) = menu_pos {
-        let menu_item =
-            |label: &'static str, action: Box<dyn Fn(&mut triton_engine::LocalEventCtx<'_>)>| {
-                row()
-                    .id(menu_key.child(label))
-                    .w(140.0)
-                    .h(32.0)
-                    .px(10.0)
-                    .items_center()
-                    .rounded(RADII.sm)
-                    .hover_bg(theme.scheme.on_surface.with_alpha(0.08))
-                    .cursor(CursorShape::Pointer)
-                    .on_click_local(move |cx| {
-                        action(cx);
-                        cx.state.set(menu_key, TextAreaUiState { menu_pos: None });
-                        cx.mark_dirty();
-                    })
-                    .child(text(label, TypeStyle::LABEL_M, theme.scheme.on_surface))
-            };
+        let menu_key = key.child("context-menu");
+        let cut_on_change = on_change.clone();
+        let make_item = |label: &'static str, action: triton_engine::ui::ClickActionHandler<M>| {
+            row()
+                .id(menu_key.child(label))
+                .w(140.0)
+                .h(32.0)
+                .px(10.0)
+                .items_center()
+                .rounded(RADII.sm)
+                .hover_bg(theme.scheme.on_surface.with_alpha(0.08))
+                .cursor(CursorShape::Pointer)
+                .focusable()
+                .on_click_action(move |cx| {
+                    let msg = action(cx);
+                    cx.state.set(key, TextAreaUiState { menu_pos: None });
+                    cx.set_focus(Some(key));
+                    cx.mark_dirty();
+                    msg
+                })
+                .child(text(label, TypeStyle::LABEL_M, theme.scheme.on_surface))
+        };
         let menu = col()
             .p(6.0)
             .gap(2.0)
             .rounded(RADII.md)
             .material(Material::Glass, theme)
-            .child(menu_item(
+            .child(make_item(
                 "Cut",
                 Box::new(move |cx| {
-                    let cut = cx.state.update::<TextInputState, _>(key, |st| {
+                    let (cut, new_val) = cx.state.update::<TextInputState, _>(key, |st| {
                         let s = st.selected_text().map(str::to_owned);
                         if s.is_some() {
                             st.delete_selection();
+                            (s, Some(st.value.clone()))
+                        } else {
+                            (None, None)
                         }
-                        s
                     });
                     if let Some(s) = cut {
                         cx.copy_clipboard(s);
                     }
+                    new_val.and_then(|v| cut_on_change.as_ref().map(|f| f(v)))
                 }),
             ))
-            .child(menu_item(
+            .child(make_item(
                 "Copy",
                 Box::new(move |cx| {
                     let copied = cx
@@ -1674,19 +1797,28 @@ pub fn text_area<M: 'static>(
                     if let Some(s) = copied {
                         cx.copy_clipboard(s);
                     }
+                    None
                 }),
             ))
-            .child(menu_item("Paste", Box::new(|cx| cx.request_paste())))
-            .child(menu_item(
+            .child(make_item(
+                "Paste",
+                Box::new(move |cx| {
+                    cx.set_focus(Some(key));
+                    cx.request_paste();
+                    None
+                }),
+            ))
+            .child(make_item(
                 "Select All",
                 Box::new(move |cx| {
                     cx.state
                         .update::<TextInputState, _>(key, TextInputState::select_all);
+                    None
                 }),
             ));
         el = el.portal(
             OverlaySpec::context_menu(pos, menu).on_dismiss_local(move |cx| {
-                cx.state.set(menu_key, TextAreaUiState { menu_pos: None });
+                cx.state.set(key, TextAreaUiState { menu_pos: None });
             }),
         );
     }
@@ -1713,8 +1845,9 @@ impl SelectableTextState {
     }
 }
 
-/// Read-only selectable label supporting `CursorShape::Text`, drag-select,
-/// `Ctrl+A`, and `Ctrl+C` clipboard copy without app-level state or messages.
+/// Read-only selectable label supporting `CursorShape::Text`, exact shaped-glyph
+/// click/double-click/triple-click/drag selection, `Ctrl+A`, and `Ctrl+C`
+/// clipboard copy without app-level state or messages.
 pub fn selectable_text<M: 'static>(
     ctx: &mut ViewContext<'_>,
     theme: &Theme,
@@ -1729,11 +1862,11 @@ pub fn selectable_text<M: 'static>(
     let focused = ctx.interaction.is_focused(key);
     let sel = ctx.state::<SelectableTextState>(key).clone();
     let len = content.len();
+    let hit_map = Arc::new(ctx.text.hit_map(&content, &font, None));
 
     let mut el = box_()
         .id(key)
-        .focusable()
-        .cursor(CursorShape::Text)
+        .selectable()
         .child(text(content.clone(), font, color));
 
     if focused && let Some(range) = sel.range() {
@@ -1741,6 +1874,10 @@ pub fn selectable_text<M: 'static>(
     }
 
     let copy_text = content.clone();
+    let click_text = content.clone();
+    let down_map = Arc::clone(&hit_map);
+    let drag_map = Arc::clone(&hit_map);
+
     el = el
         .on_key_local(move |ev, cx| {
             let InputEvent::KeyDown {
@@ -1771,35 +1908,64 @@ pub fn selectable_text<M: 'static>(
             }
             false
         })
-        .on_drag_local(move |ev: DragEvent, cx| {
-            let frac = |px: f32| -> usize {
-                if ev.rect.w <= 1.0 || content.is_empty() {
-                    return 0;
-                }
-                let t = ((px - ev.rect.x) / ev.rect.w).clamp(0.0, 1.0);
-                let raw = (t * content.len() as f32).round() as usize;
-                clamp_char_boundary(&content, raw)
-            };
-            match ev.phase {
-                DragPhase::Start => {
-                    let pos = frac(ev.pos.0);
+        .on_pointer_down_local(move |ev: PointerDownLocal, cx| {
+            if ev.button != PointerButton::Primary {
+                return;
+            }
+            let pos = down_map.hit_test(ev.local.0, ev.local.1);
+            match ev.click_count {
+                2 => {
+                    let start = word_boundary_left(&click_text, pos);
+                    let end = word_boundary_right(&click_text, pos);
                     cx.state.set(
                         key,
                         SelectableTextState {
-                            anchor: pos,
-                            cursor: pos,
+                            anchor: start,
+                            cursor: end,
                         },
                     );
-                    cx.set_focus(Some(key));
                 }
+                3 => {
+                    let start = click_text[..pos].rfind('\n').map_or(0, |i| i + 1);
+                    let end = click_text[pos..]
+                        .find('\n')
+                        .map_or(click_text.len(), |i| pos + i);
+                    cx.state.set(
+                        key,
+                        SelectableTextState {
+                            anchor: start,
+                            cursor: end,
+                        },
+                    );
+                }
+                _ => {
+                    if ev.modifiers.shift {
+                        cx.state.update::<SelectableTextState, _>(key, |st| {
+                            st.cursor = pos;
+                        });
+                    } else {
+                        cx.state.set(
+                            key,
+                            SelectableTextState {
+                                anchor: pos,
+                                cursor: pos,
+                            },
+                        );
+                    }
+                }
+            }
+            cx.set_focus(Some(key));
+        })
+        .on_drag_local(move |ev: DragEvent, cx| {
+            let pos = drag_map.hit_test(ev.pos.0 - ev.rect.x, ev.pos.1 - ev.rect.y);
+            match ev.phase {
                 DragPhase::Move | DragPhase::End => {
-                    let pos = frac(ev.pos.0);
                     cx.state.update::<SelectableTextState, _>(key, |st| {
                         st.cursor = pos;
                     });
                     cx.mark_dirty();
                 }
-                DragPhase::Cancel => {}
+                DragPhase::Start | DragPhase::Cancel => {}
             }
         });
 
@@ -1890,5 +2056,139 @@ mod tests {
         assert_eq!(ml.cursor, 5);
         ml.move_down(false);
         assert_eq!(ml.cursor, 11);
+    }
+
+    #[test]
+    fn sensitive_input_disables_undo_history_and_clipboard_extraction() {
+        let mut pw = TextInputState::new_sensitive();
+        pw.insert_str("s3cr3t");
+        pw.select_all();
+        // Ctrl+C and Ctrl+X must be blocked on sensitive inputs.
+        let ctrl = triton_engine::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            pw.apply_key(&InputEvent::KeyDown {
+                key: Key::Char('c'),
+                utf8: None,
+                modifiers: ctrl,
+            }),
+            None
+        );
+        assert_eq!(
+            pw.apply_key(&InputEvent::KeyDown {
+                key: Key::Char('x'),
+                utf8: None,
+                modifiers: ctrl,
+            }),
+            None
+        );
+        assert_eq!(pw.value, "s3cr3t");
+
+        // Clearing must not retain plaintext for undo.
+        pw.clear();
+        assert_eq!(pw.value, "");
+        assert!(!pw.undo());
+        assert_eq!(pw.value, "");
+    }
+
+    #[test]
+    fn utf8_boundary_normalization_prevents_panics_after_external_mutation() {
+        let mut ti = TextInputState::new("héllo 世界");
+        // Simulate external code mutating `value` while leaving `cursor`/`anchor` stale.
+        ti.cursor = 2; // mid-char in 'é' (bytes 1..3)
+        ti.anchor = Some(100); // past end
+        ti.insert_str("!");
+        assert!(ti.value.is_char_boundary(ti.cursor));
+        assert!(ti.value.contains('!'));
+    }
+
+    #[test]
+    fn text_area_emits_on_change_for_typing_undo_redo_and_context_menu_cut() {
+        let mut session = triton_engine::HeadlessSession::<String>::new((400.0, 260.0), 1.0);
+        let theme = Theme::default();
+        let key = NodeKey::named("notes");
+        let view = |ctx: &mut ViewContext<'_>| {
+            text_area(
+                ctx,
+                &theme,
+                "hello",
+                TextArea::new(key, "Notes").on_change(|v| v),
+            )
+        };
+
+        session.render(view);
+        session.interaction_mut().focused = Some(key);
+
+        // Typing emits on_change with exact updated value.
+        let msgs = session.dispatch(&InputEvent::KeyDown {
+            key: Key::Char('!'),
+            utf8: Some("!".into()),
+            modifiers: triton_engine::Modifiers::default(),
+        });
+        assert_eq!(msgs, vec!["hello!".to_string()]);
+
+        // Ctrl+Z (Undo) emits on_change with reverted value!
+        let ctrl = triton_engine::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let msgs = session.dispatch(&InputEvent::KeyDown {
+            key: Key::Char('z'),
+            utf8: None,
+            modifiers: ctrl,
+        });
+        assert_eq!(msgs, vec!["hello".to_string()]);
+
+        // Ctrl+Y (Redo) emits on_change with redone value!
+        let msgs = session.dispatch(&InputEvent::KeyDown {
+            key: Key::Char('y'),
+            utf8: None,
+            modifiers: ctrl,
+        });
+        assert_eq!(msgs, vec!["hello!".to_string()]);
+
+        // Select all, then secondary-click to open context menu and click Cut.
+        session.dispatch(&InputEvent::KeyDown {
+            key: Key::Char('a'),
+            utf8: None,
+            modifiers: ctrl,
+        });
+        let frame = session.render(view);
+        let rect = frame.rect_of(key).unwrap();
+        // Right-click (BTN_RIGHT = 273) opens context menu portal.
+        session.dispatch(&InputEvent::PointerDown {
+            x: rect.x + 20.0,
+            y: rect.y + 20.0,
+            button: 273,
+        });
+        session.dispatch(&InputEvent::PointerUp {
+            x: rect.x + 20.0,
+            y: rect.y + 20.0,
+            button: 273,
+        });
+        let frame = session.render(view);
+        assert_eq!(
+            frame.overlays.len(),
+            1,
+            "right-click should open context menu"
+        );
+
+        // Click "Cut" item -> copies selection and emits on_change("").
+        let cut_key = key.child("context-menu").child("Cut");
+        let cut_rect = frame.rect_of(cut_key).expect("Cut menu item rect");
+        session.dispatch(&InputEvent::PointerDown {
+            x: cut_rect.x + 10.0,
+            y: cut_rect.y + 10.0,
+            button: 272,
+        });
+        let msgs = session.dispatch(&InputEvent::PointerUp {
+            x: cut_rect.x + 10.0,
+            y: cut_rect.y + 10.0,
+            button: 272,
+        });
+        assert_eq!(msgs, vec!["".to_string()]);
+        assert_eq!(session.clipboard(), Some("hello!"));
     }
 }

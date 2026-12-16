@@ -698,74 +698,286 @@ impl TextEngine {
     /// Measure the x-advance of the prefix `text[..byte_index]` in logical px.
     /// Used by `TextInput` to place the text caret accurately.
     pub fn measure_caret_x(&mut self, text: &str, byte_index: usize, spec: &FontSpec) -> f32 {
-        let clamped = byte_index.min(text.len());
-        let mut idx = clamped;
-        while idx > 0 && !text.is_char_boundary(idx) {
-            idx -= 1;
-        }
-        if idx == 0 {
-            return 0.0;
-        }
-        self.measure(&text[..idx], spec, None).width
+        self.caret_pos_wrapped(text, byte_index, spec, None).0
     }
 
     /// Hit-test a single-line string at local `x` (logical px) and return the
-    /// nearest UTF-8 character boundary byte offset.
+    /// nearest UTF-8 character boundary byte offset, using cached shaped glyphs
+    /// in O(glyphs).
     pub fn hit_test_x(&mut self, text: &str, x: f32, spec: &FontSpec) -> usize {
-        if text.is_empty() || x <= 0.0 {
-            return 0;
-        }
-        let mut prev_idx = 0usize;
-        let mut prev_x = 0.0f32;
-        for (idx, ch) in text.char_indices() {
-            let end = idx + ch.len_utf8();
-            let cur_x = self.measure_caret_x(text, end, spec);
-            if x <= (prev_x + cur_x) * 0.5 {
-                return prev_idx;
-            }
-            prev_idx = end;
-            prev_x = cur_x;
-        }
-        text.len()
+        self.hit_test_point_wrapped(text, x, 0.0, spec, None)
     }
 
     /// Hit-test a (possibly multiline) string at local `(x, y)` (logical px)
     /// and return the nearest UTF-8 character boundary byte offset in `text`.
     pub fn hit_test_point(&mut self, text: &str, x: f32, y: f32, spec: &FontSpec) -> usize {
+        self.hit_test_point_wrapped(text, x, y, spec, None)
+    }
+
+    /// Hit-test a (possibly soft-wrapped) string at local `(x, y)` (logical px)
+    /// using the exact shaped [`Buffer`] runs.
+    pub fn hit_test_point_wrapped(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        spec: &FontSpec,
+        max_width: Option<f32>,
+    ) -> usize {
         if text.is_empty() {
             return 0;
         }
-        let line_h = (spec.size * spec.line_height).max(1.0);
-        let target_line = if y <= 0.0 {
-            0usize
-        } else {
-            (y / line_h).floor() as usize
+        let key = self.ensure_shaped(text, spec, max_width);
+        let Some(cached) = self.runs.get(&key) else {
+            return 0;
         };
-        let mut offset = 0usize;
-        for (line_idx, line) in text.split('\n').enumerate() {
-            if line_idx == target_line {
-                return offset + self.hit_test_x(line, x, spec);
+        let line_starts = line_byte_starts(text);
+
+        // Find the visual run whose vertical span contains `y` (or nearest).
+        let mut chosen_line_i = 0usize;
+        let mut chosen_offset = 0usize;
+        let mut best_dist = f32::INFINITY;
+        let mut found_run = false;
+
+        for run in cached.buffer.layout_runs() {
+            let top = run.line_top;
+            let bottom = run.line_top + run.line_height;
+            let dist = if y < top {
+                top - y
+            } else if y > bottom {
+                y - bottom
+            } else {
+                0.0
+            };
+            if dist < best_dist {
+                best_dist = dist;
+                chosen_line_i = run.line_i;
+                found_run = true;
+                // Find the glyph boundary closest to `x` in this visual run.
+                let mut local_idx = run.glyphs.first().map_or(0, |g| g.start);
+                if x <= 0.0 {
+                    local_idx = run.glyphs.first().map_or(0, |g| g.start);
+                } else {
+                    let mut placed = false;
+                    for g in run.glyphs {
+                        let mid = g.x + g.w * 0.5;
+                        if x <= mid {
+                            local_idx = g.start;
+                            placed = true;
+                            break;
+                        }
+                        local_idx = g.end;
+                    }
+                    if !placed {
+                        local_idx = run.glyphs.last().map_or(0, |g| g.end);
+                    }
+                }
+                chosen_offset = local_idx;
+                if dist == 0.0 {
+                    break;
+                }
             }
-            offset += line.len() + 1;
         }
-        // Past the last line: hit-test the final line.
-        let last_start = text.rfind('\n').map_or(0, |i| i + 1);
-        last_start + self.hit_test_x(&text[last_start..], x, spec)
+
+        if !found_run {
+            return 0;
+        }
+        let base = line_starts.get(chosen_line_i).copied().unwrap_or(0);
+        let mut idx = (base + chosen_offset).min(text.len());
+        while idx > 0 && !text.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
     }
 
     /// Resolve the local `(x, y)` logical position of `byte_index` in a
     /// (possibly multiline) string.
     pub fn caret_pos(&mut self, text: &str, byte_index: usize, spec: &FontSpec) -> (f32, f32) {
+        self.caret_pos_wrapped(text, byte_index, spec, None)
+    }
+
+    /// Resolve the local `(x, y)` logical position of `byte_index` in a
+    /// (possibly soft-wrapped) string using the exact shaped [`Buffer`] runs.
+    pub fn caret_pos_wrapped(
+        &mut self,
+        text: &str,
+        byte_index: usize,
+        spec: &FontSpec,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
         let mut idx = byte_index.min(text.len());
         while idx > 0 && !text.is_char_boundary(idx) {
             idx -= 1;
         }
-        let prefix = &text[..idx];
-        let line_idx = prefix.bytes().filter(|&b| b == b'\n').count();
-        let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
-        let x = self.measure_caret_x(&text[line_start..idx], idx - line_start, spec);
-        let line_h = (spec.size * spec.line_height).max(1.0);
-        (x, line_idx as f32 * line_h)
+        if text.is_empty() || idx == 0 {
+            return (0.0, 0.0);
+        }
+        let key = self.ensure_shaped(text, spec, max_width);
+        let Some(cached) = self.runs.get(&key) else {
+            return (0.0, 0.0);
+        };
+        let line_starts = line_byte_starts(text);
+        let target_line = line_starts.partition_point(|&s| s <= idx).saturating_sub(1);
+        let local_idx = idx.saturating_sub(line_starts[target_line]);
+
+        let mut fallback: Option<(f32, f32)> = None;
+        for run in cached.buffer.layout_runs() {
+            if run.line_i != target_line {
+                continue;
+            }
+            if run.glyphs.is_empty() {
+                return (0.0, run.line_top);
+            }
+            let run_start = run.glyphs.first().map_or(0, |g| g.start);
+            let run_end = run.glyphs.last().map_or(0, |g| g.end);
+            if local_idx <= run_start {
+                return (run.glyphs[0].x, run.line_top);
+            }
+            if local_idx <= run_end {
+                for g in run.glyphs {
+                    if local_idx <= g.start {
+                        return (g.x, run.line_top);
+                    }
+                    if local_idx <= g.end {
+                        // Inside a multi-byte or ligature cluster: snap to right edge if at end.
+                        let frac = if g.end > g.start {
+                            (local_idx - g.start) as f32 / (g.end - g.start) as f32
+                        } else {
+                            1.0
+                        };
+                        return (g.x + g.w * frac, run.line_top);
+                    }
+                }
+            }
+            fallback = Some((run.line_w, run.line_top));
+        }
+        fallback.unwrap_or((0.0, target_line as f32 * spec.line_height.max(1.0)))
+    }
+
+    /// Compute local logical selection rectangles for `range` in `text` (with
+    /// optional soft-wrapping `max_width`) from the exact shaped [`Buffer`] runs.
+    pub fn selection_rects(
+        &mut self,
+        text: &str,
+        range: std::ops::Range<usize>,
+        spec: &FontSpec,
+        max_width: Option<f32>,
+    ) -> Vec<crate::style::Rect> {
+        let mut start = range.start.min(text.len());
+        let mut end = range.end.min(text.len());
+        while start > 0 && !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if start >= end || text.is_empty() {
+            return Vec::new();
+        }
+        let key = self.ensure_shaped(text, spec, max_width);
+        let Some(cached) = self.runs.get(&key) else {
+            return Vec::new();
+        };
+        let line_starts = line_byte_starts(text);
+        let mut rects = Vec::new();
+
+        for run in cached.buffer.layout_runs() {
+            let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
+            let line_end_abs = line_starts
+                .get(run.line_i + 1)
+                .copied()
+                .unwrap_or(text.len());
+            if end <= line_base || start >= line_end_abs {
+                continue;
+            }
+            let mut x0 = f32::INFINITY;
+            let mut x1 = 0.0f32;
+            let mut any_glyph = false;
+            for g in run.glyphs {
+                let gs = line_base + g.start;
+                let ge = line_base + g.end;
+                if ge > start && gs < end {
+                    let left_frac = if start > gs && ge > gs {
+                        (start - gs) as f32 / (ge - gs) as f32
+                    } else {
+                        0.0
+                    };
+                    let right_frac = if end < ge && ge > gs {
+                        (end - gs) as f32 / (ge - gs) as f32
+                    } else {
+                        1.0
+                    };
+                    x0 = x0.min(g.x + g.w * left_frac);
+                    x1 = x1.max(g.x + g.w * right_frac);
+                    any_glyph = true;
+                }
+            }
+            if any_glyph {
+                rects.push(crate::style::Rect::new(
+                    x0,
+                    run.line_top,
+                    (x1 - x0).max(2.0),
+                    run.line_height,
+                ));
+            } else if run.glyphs.is_empty() && start <= line_base && end > line_base {
+                // Empty line inside a multiline selection: show a narrow highlight.
+                rects.push(crate::style::Rect::new(
+                    0.0,
+                    run.line_top,
+                    6.0,
+                    run.line_height,
+                ));
+            }
+        }
+        rects
+    }
+
+    /// Build a [`ShapedHitMap`] from the cached shaped [`Buffer`] so pointer
+    /// handlers can hit-test exact shaped glyphs without borrowing `TextEngine`.
+    pub fn hit_map(&mut self, text: &str, spec: &FontSpec, max_width: Option<f32>) -> ShapedHitMap {
+        if text.is_empty() {
+            return ShapedHitMap::default();
+        }
+        let key = self.ensure_shaped(text, spec, max_width);
+        let Some(cached) = self.runs.get(&key) else {
+            return ShapedHitMap::default();
+        };
+        let line_starts = line_byte_starts(text);
+        let mut lines = Vec::new();
+        for run in cached.buffer.layout_runs() {
+            let base = line_starts.get(run.line_i).copied().unwrap_or(0);
+            let first_byte = run
+                .glyphs
+                .first()
+                .map_or(base, |g| (base + g.start).min(text.len()));
+            let last_byte = run
+                .glyphs
+                .last()
+                .map_or(base, |g| (base + g.end).min(text.len()));
+            let glyphs = run
+                .glyphs
+                .iter()
+                .map(|g| {
+                    (
+                        g.x,
+                        g.x + g.w,
+                        (base + g.start).min(text.len()),
+                        (base + g.end).min(text.len()),
+                    )
+                })
+                .collect();
+            lines.push(HitLine {
+                top: run.line_top,
+                bottom: run.line_top + run.line_height,
+                first_byte,
+                last_byte,
+                glyphs,
+            });
+        }
+        ShapedHitMap {
+            lines,
+            text_len: text.len(),
+        }
     }
 
     /// Emit [`GlyphInstance`]s for `text` where and how `pen` says, and return
@@ -1072,6 +1284,78 @@ fn run_hash(text: &str, spec: &FontSpec, max_width: Option<f32>) -> u64 {
     spec.tabular.hash(&mut h);
     max_width.map(f32::to_bits).hash(&mut h);
     h.finish()
+}
+
+/// Compact glyph-position snapshot extracted from a shaped [`Buffer`] so
+/// pointer event handlers (`on_pointer_down_local`, `on_drag_local`) can
+/// hit-test exact shaped glyphs (including proportional fonts, Unicode, and
+/// soft-wrapped lines) without borrowing [`TextEngine`].
+#[derive(Debug, Clone, Default)]
+pub struct ShapedHitMap {
+    /// Per-visual-line `(line_top, line_bottom, first_byte, last_byte, glyph_spans)`.
+    lines: Vec<HitLine>,
+    text_len: usize,
+}
+
+#[derive(Debug, Clone)]
+struct HitLine {
+    top: f32,
+    bottom: f32,
+    first_byte: usize,
+    last_byte: usize,
+    /// `(x_left, x_right, start_byte, end_byte)` in absolute byte offsets.
+    glyphs: Vec<(f32, f32, usize, usize)>,
+}
+
+impl ShapedHitMap {
+    /// Hit-test local `(x, y)` (logical px relative to the text box origin) and
+    /// return the nearest UTF-8 character boundary byte offset.
+    pub fn hit_test(&self, x: f32, y: f32) -> usize {
+        if self.lines.is_empty() {
+            return 0;
+        }
+        let mut best = &self.lines[0];
+        let mut best_dist = f32::INFINITY;
+        for line in &self.lines {
+            let dist = if y < line.top {
+                line.top - y
+            } else if y > line.bottom {
+                y - line.bottom
+            } else {
+                0.0
+            };
+            if dist < best_dist {
+                best_dist = dist;
+                best = line;
+                if dist == 0.0 {
+                    break;
+                }
+            }
+        }
+        if x <= 0.0 || best.glyphs.is_empty() {
+            return best.first_byte.min(self.text_len);
+        }
+        for &(gx0, gx1, start, end) in &best.glyphs {
+            let mid = (gx0 + gx1) * 0.5;
+            if x <= mid {
+                return start.min(self.text_len);
+            }
+            if x <= gx1 {
+                return end.min(self.text_len);
+            }
+        }
+        best.last_byte.min(self.text_len)
+    }
+}
+
+fn line_byte_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(i + 1);
+        }
+    }
+    starts
 }
 
 #[cfg(test)]

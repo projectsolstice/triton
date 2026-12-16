@@ -167,145 +167,170 @@ impl LayoutTree {
         }
 
         // Pass 2: measure, anchor, flip/clamp, and paint portal overlays on top
-        // of the main tree (supporting nested overlays up to 4 levels deep).
+        // of the main tree using a globally layer-ordered worklist so nested
+        // overlays can never paint above a higher layer (e.g. a nested popover
+        // never paints above a modal or tooltip).
         let viewport = Rect::new(
             0.0,
             0.0,
             available.0.unwrap_or(frame.content_size.0).max(1.0),
             available.1.unwrap_or(frame.content_size.1).max(1.0),
         );
-        let mut depth = 0usize;
-        while !pending_overlays.is_empty() && depth < 4 {
-            depth += 1;
-            let mut batch = std::mem::take(&mut pending_overlays);
-            batch.sort_by_key(|ov| ov.spec.layer);
-            for ov in batch {
-                if let Some(scrim) = ov.spec.backdrop {
-                    draw_list.push_quad(
-                        None,
-                        QuadInstance {
-                            dst: [
-                                viewport.x * scale,
-                                viewport.y * scale,
-                                viewport.w * scale,
-                                viewport.h * scale,
-                            ],
-                            radii: [0.0; 4],
-                            fill: scrim.to_array(),
-                            border: [0.0; 4],
-                            misc: [KIND_FILL, 0.0, 0.0, 1.0],
-                            xf: [0.0; 4],
-                        },
-                    );
-                    frame.hits.push(HitEntry {
-                        key: None,
-                        rect: viewport,
-                        rotation: 0.0,
-                        clip: None,
-                        pointer_events: true,
-                        scrollable: false,
-                        scrollable_x: false,
-                        scrollbar: ScrollbarStyle::default(),
-                        scroll_ancestor: None,
-                        input_opaque: true,
-                        content_height: viewport.h,
-                        content_width: viewport.w,
-                        focusable: false,
-                        hoverable: false,
-                        track_pointer: false,
-                        cursor: None,
-                        on_click: None,
-                        on_click_local: None,
-                        on_click_action: None,
-                        on_secondary_click: None,
-                        on_middle_click: None,
-                        on_drag_gesture: None,
-                        on_drag_local: None,
-                        on_key: None,
-                        on_key_local: None,
-                        on_surface_key: None,
-                        on_hover: None,
-                        on_hover_local: None,
-                        on_scroll: None,
-                    });
-                }
-
-                let margin = match ov.spec.anchor {
-                    OverlayAnchor::Trigger {
-                        viewport_margin, ..
-                    }
-                    | OverlayAnchor::ViewportCenter { viewport_margin }
-                    | OverlayAnchor::Point {
-                        viewport_margin, ..
-                    } => viewport_margin,
-                    OverlayAnchor::Viewport { margin, .. } => margin,
-                };
-                let max_avail = (
-                    Some((viewport.w - margin * 2.0).max(1.0)),
-                    Some((viewport.h - margin * 2.0).max(1.0)),
+        const MAX_OVERLAYS_PER_FRAME: usize = 64;
+        let mut painted_overlays = 0usize;
+        while !pending_overlays.is_empty() {
+            if painted_overlays >= MAX_OVERLAYS_PER_FRAME {
+                tracing::warn!(
+                    remaining = pending_overlays.len(),
+                    "overlay limit ({MAX_OVERLAYS_PER_FRAME}) reached; dropping remaining nested overlays"
                 );
-                let mut ov_tree = LayoutTree {
-                    tree: TaffyTree::new(),
-                    root: None,
-                    scratch: Vec::new(),
-                    record_nodes: self.record_nodes,
-                };
-                let ov_root_id = ov_tree.solve(&ov.spec.content, max_avail, text);
-                let ov_layout = ov_tree
-                    .tree
-                    .layout(ov_root_id)
-                    .expect("overlay root layout");
-                let measured = (ov_layout.size.width, ov_layout.size.height);
-                let placed = place_overlay(ov.spec.anchor, ov.trigger_rect, measured, viewport);
+                break;
+            }
+            // Pick the earliest pending overlay with the lowest OverlayLayer.
+            let next_idx = pending_overlays
+                .iter()
+                .enumerate()
+                .min_by_key(|&(idx, ov)| (ov.spec.layer, idx))
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            let ov = pending_overlays.remove(next_idx);
+            painted_overlays += 1;
 
-                let trap_key = if ov.spec.focus_trap {
-                    let k = ov.spec.content.key.or(ov.trigger_key).unwrap_or_else(|| {
-                        NodeKey::from_pair("__overlay_trap", frame.overlays.len())
-                    });
-                    if !frame.focus_traps.contains(&k) {
-                        frame.focus_traps.push(k);
-                    }
-                    Some(k)
-                } else {
-                    None
-                };
-
-                {
-                    let mut ov_cx = PaintCtx {
-                        tree: &ov_tree.tree,
-                        scale,
-                        interaction,
-                        anim,
-                        text,
-                        images,
-                        scratch_glyphs: Vec::new(),
-                        key_path: Vec::new(),
-                        record_nodes: self.record_nodes,
-                    };
-                    paint_node(
-                        &mut ov_cx,
-                        ov_root_id,
-                        ov.spec.content,
-                        Inherited {
-                            origin: (placed.x, placed.y),
-                            focus_trap: trap_key,
-                            ..Inherited::ROOT
-                        },
-                        draw_list,
-                        &mut frame,
-                        &mut pending_overlays,
-                    );
-                }
-
-                frame.overlays.push(ActiveOverlay {
-                    rect: placed,
-                    trigger_rect: ov.trigger_rect,
-                    trigger_key: ov.trigger_key,
-                    layer: ov.spec.layer,
-                    focus_trap: ov.spec.focus_trap,
-                    dismiss: ov.spec.dismiss,
+            if let Some(scrim) = ov.spec.backdrop {
+                draw_list.push_quad(
+                    None,
+                    QuadInstance {
+                        dst: [
+                            viewport.x * scale,
+                            viewport.y * scale,
+                            viewport.w * scale,
+                            viewport.h * scale,
+                        ],
+                        radii: [0.0; 4],
+                        fill: scrim.to_array(),
+                        border: [0.0; 4],
+                        misc: [KIND_FILL, 0.0, 0.0, 1.0],
+                        xf: [0.0; 4],
+                    },
+                );
+                frame.hits.push(HitEntry {
+                    key: None,
+                    rect: viewport,
+                    rotation: 0.0,
+                    clip: None,
+                    pointer_events: true,
+                    scrollable: false,
+                    scrollable_x: false,
+                    scrollbar: ScrollbarStyle::default(),
+                    scroll_ancestor: None,
+                    input_opaque: true,
+                    content_height: viewport.h,
+                    content_width: viewport.w,
+                    focusable: false,
+                    focus_scope: None,
+                    focus_trap: None,
+                    hoverable: false,
+                    track_pointer: false,
+                    cursor: None,
+                    on_click: None,
+                    on_click_local: None,
+                    on_click_action: None,
+                    on_pointer_down_local: None,
+                    on_secondary_click: None,
+                    on_middle_click: None,
+                    on_drag_gesture: None,
+                    on_drag_local: None,
+                    on_key: None,
+                    on_key_local: None,
+                    on_key_action: None,
+                    on_surface_key: None,
+                    on_hover: None,
+                    on_hover_local: None,
+                    on_scroll: None,
                 });
             }
+
+            let margin = match ov.spec.anchor {
+                OverlayAnchor::Trigger {
+                    viewport_margin, ..
+                }
+                | OverlayAnchor::ViewportCenter { viewport_margin }
+                | OverlayAnchor::Point {
+                    viewport_margin, ..
+                } => viewport_margin,
+                OverlayAnchor::Viewport { margin, .. } => margin,
+            };
+            let max_w = (viewport.w - margin * 2.0).max(1.0);
+            let max_h = (viewport.h - margin * 2.0).max(1.0);
+            let max_avail = (Some(max_w), Some(max_h));
+            let mut ov_tree = LayoutTree {
+                tree: TaffyTree::new(),
+                root: None,
+                scratch: Vec::new(),
+                record_nodes: self.record_nodes,
+            };
+            let ov_root_id = ov_tree.solve(&ov.spec.content, max_avail, text);
+            let ov_layout = ov_tree
+                .tree
+                .layout(ov_root_id)
+                .expect("overlay root layout");
+            let measured = (
+                ov_layout.size.width.min(max_w),
+                ov_layout.size.height.min(max_h),
+            );
+            let placed = place_overlay(ov.spec.anchor, ov.trigger_rect, measured, viewport);
+
+            let trap_key = if ov.spec.focus_trap {
+                let k =
+                    ov.spec.content.key.or(ov.trigger_key).unwrap_or_else(|| {
+                        NodeKey::from_pair("__overlay_trap", frame.overlays.len())
+                    });
+                if !frame.focus_traps.contains(&k) {
+                    frame.focus_traps.push(k);
+                    frame.trap_triggers.push((k, ov.trigger_key));
+                }
+                Some(k)
+            } else {
+                None
+            };
+
+            let viewport_clip = Rect::new(viewport.x + margin, viewport.y + margin, max_w, max_h);
+            {
+                let mut ov_cx = PaintCtx {
+                    tree: &ov_tree.tree,
+                    scale,
+                    interaction,
+                    anim,
+                    text,
+                    images,
+                    scratch_glyphs: Vec::new(),
+                    key_path: Vec::new(),
+                    record_nodes: self.record_nodes,
+                };
+                paint_node(
+                    &mut ov_cx,
+                    ov_root_id,
+                    ov.spec.content,
+                    Inherited {
+                        origin: (placed.x, placed.y),
+                        clip: Some(viewport_clip),
+                        focus_trap: trap_key,
+                        ..Inherited::ROOT
+                    },
+                    draw_list,
+                    &mut frame,
+                    &mut pending_overlays,
+                );
+            }
+
+            frame.overlays.push(ActiveOverlay {
+                rect: placed,
+                trigger_rect: ov.trigger_rect,
+                trigger_key: ov.trigger_key,
+                layer: ov.spec.layer,
+                focus_trap: ov.spec.focus_trap,
+                dismiss: ov.spec.dismiss,
+            });
         }
 
         draw_list.coalesce();

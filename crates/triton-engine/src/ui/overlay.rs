@@ -139,7 +139,7 @@ pub struct OverlaySpec<M> {
 
 impl<M> OverlaySpec<M> {
     /// A popover anchored to its host element, auto-flipped and clamped to the
-    /// viewport, with click-outside and `Esc` dismissal enabled.
+    /// viewport, with click-outside and `Esc` dismissal and focus trapping enabled.
     pub fn popover(placement: OverlayPlacement, content: Element<M>) -> Self {
         Self {
             layer: OverlayLayer::Popover,
@@ -150,7 +150,7 @@ impl<M> OverlaySpec<M> {
             },
             content: content.input_opaque(),
             backdrop: None,
-            focus_trap: false,
+            focus_trap: true,
             dismiss: OverlayDismiss {
                 outside_click: true,
                 escape: true,
@@ -273,6 +273,30 @@ impl<M> OverlaySpec<M> {
         self
     }
 
+    /// Wrap the overlay's content in a standard floating glass/surface frame
+    /// (translucent fill, subtle specular rim, backdrop blur, rounded corners,
+    /// floating shadow, and overflow clip).
+    #[must_use]
+    pub fn floating_surface(mut self, bg: Rgba, rim: Rgba, radius: f32) -> Self {
+        let inner = std::mem::replace(&mut self.content, super::box_());
+        self.content = super::box_()
+            .bg(bg)
+            .blur_behind()
+            .border(1.0, rim)
+            .rounded(radius)
+            .shadow(crate::style::DropShadow {
+                offset_x: 0.0,
+                offset_y: 10.0,
+                blur: 28.0,
+                spread: 0.0,
+                color: Rgba::BLACK.with_alpha(0.32),
+            })
+            .clip()
+            .input_opaque()
+            .child(inner);
+        self
+    }
+
     #[must_use]
     pub fn on_dismiss_local(mut self, f: impl Fn(&mut LocalEventCtx<'_>) + 'static) -> Self {
         self.dismiss.on_dismiss_local = Some(Box::new(f));
@@ -310,15 +334,13 @@ pub fn place_overlay(
 ) -> Rect {
     match anchor {
         OverlayAnchor::ViewportCenter { viewport_margin } => {
-            let x = (viewport.x + (viewport.w - w) * 0.5).clamp(
-                viewport.x + viewport_margin,
-                (viewport.x + viewport.w - w - viewport_margin).max(viewport.x + viewport_margin),
-            );
-            let y = (viewport.y + (viewport.h - h) * 0.5).clamp(
-                viewport.y + viewport_margin,
-                (viewport.y + viewport.h - h - viewport_margin).max(viewport.y + viewport_margin),
-            );
-            Rect::new(x, y, w, h)
+            let max_w = (viewport.w - viewport_margin * 2.0).max(1.0);
+            let max_h = (viewport.h - viewport_margin * 2.0).max(1.0);
+            let cw = w.min(max_w);
+            let ch = h.min(max_h);
+            let x = viewport.x + (viewport.w - cw) * 0.5;
+            let y = viewport.y + (viewport.h - ch) * 0.5;
+            clamp_rect(Rect::new(x, y, cw, ch), viewport, viewport_margin)
         }
         OverlayAnchor::Viewport {
             align_x,
@@ -438,9 +460,13 @@ pub fn place_overlay(
 }
 
 fn clamp_rect(r: Rect, viewport: Rect, margin: f32) -> Rect {
+    let max_w = (viewport.w - margin * 2.0).max(1.0);
+    let max_h = (viewport.h - margin * 2.0).max(1.0);
+    let w = r.w.min(max_w);
+    let h = r.h.min(max_h);
     let min_x = viewport.x + margin;
-    let max_x = (viewport.x + viewport.w - r.w - margin).max(min_x);
+    let max_x = (viewport.x + viewport.w - w - margin).max(min_x);
     let min_y = viewport.y + margin;
-    let max_y = (viewport.y + viewport.h - r.h - margin).max(min_y);
-    Rect::new(r.x.clamp(min_x, max_x), r.y.clamp(min_y, max_y), r.w, r.h)
+    let max_y = (viewport.y + viewport.h - h - margin).max(min_y);
+    Rect::new(r.x.clamp(min_x, max_x), r.y.clamp(min_y, max_y), w, h)
 }

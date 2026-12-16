@@ -63,6 +63,17 @@ impl WidgetStateStore {
         self.entries.retain(|(k, _), _| self.seen.contains(k));
     }
 
+    /// Garbage-collect state based on the set of keys actually mounted in the
+    /// laid-out tree (including portal overlays).
+    ///
+    /// - A mounted widget retains its state even if `view()` skipped reading it
+    ///   for one frame.
+    /// - A key read during `view()` that was never mounted on any element is
+    ///   collected immediately.
+    pub fn end_frame_with_mounted(&mut self, mounted: &HashSet<NodeKey>) {
+        self.entries.retain(|(k, _), _| mounted.contains(k));
+    }
+
     /// Mark `key` as alive for the current frame without reading or writing it.
     pub fn touch(&mut self, key: NodeKey) {
         self.seen.insert(key);
