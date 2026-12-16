@@ -37,11 +37,16 @@ impl<A: ShellApp> Runtime<A> {
                 return;
             };
             host.animator.begin_frame(now, self.reduce_motion);
+            host.widget_state.begin_frame();
             let mut ctx = ViewContext {
                 now,
                 logical_size: logical,
                 scale,
+                window_focused: host.window_focused,
+                window_tiled: host.window_tiled,
                 interaction: &host.interaction,
+                state: &mut host.widget_state,
+                scope: None,
                 text: &mut self.text,
                 anim: &mut host.animator,
                 images: &self.images,
@@ -51,7 +56,9 @@ impl<A: ShellApp> Runtime<A> {
                 .layout
                 .layout_and_paint(el, avail, &mut ctx, &mut self.draw_list);
             host.animator.end_frame();
+            host.widget_state.end_frame();
             built.commit_scroll(&mut host.interaction);
+            built.sync_focus(&mut host.interaction);
             // Glyphs left out for a full atlas are drawn by the next frame.
             if self.text.wants_another_frame() {
                 host.needs_redraw = true;

@@ -385,7 +385,7 @@ impl<A: ShellApp> KeyboardHandler for Runtime<A> {
     fn enter(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
         _: u32,
@@ -396,6 +396,14 @@ impl<A: ShellApp> KeyboardHandler for Runtime<A> {
         // sends right after `enter`; until then `self.modifiers` is stale.
         self.keyboard_surface = self.surface_id_for_wl(surface);
         self.report_modifiers_on_enter = self.keyboard_surface.is_some();
+        if let Some(id) = self.keyboard_surface
+            && let Some(host) = self.hosts.get_mut(&id)
+            && !host.window_focused
+        {
+            host.window_focused = true;
+            host.needs_redraw = true;
+            queue_frame(host, qh);
+        }
         self.sync_text_input();
     }
 
@@ -422,6 +430,15 @@ impl<A: ShellApp> KeyboardHandler for Runtime<A> {
             self.keyboard_surface = None;
             self.report_modifiers_on_enter = false;
             self.sync_text_input();
+        }
+        if let Some(id) = left_id
+            && let Some(host) = self.hosts.get_mut(&id)
+            && host.window_focused
+            && !matches!(host.role, Role::Window(_))
+        {
+            host.window_focused = false;
+            host.needs_redraw = true;
+            queue_frame(host, qh);
         }
     }
 
@@ -585,10 +602,13 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
             let dirty = match event.kind {
                 PointerEventKind::Enter { serial } => {
                     self.pointer_enter_serial = Some((id, serial));
-                    self.sync_cursor_visibility();
+                    self.last_cursor_shape = None;
                     let cmds = self.app.on_pointer_enter(id, (x, y), Instant::now());
                     self.flush_app_commands(cmds, qh, "pointer enter");
-                    self.dispatch_ui_event_deferred(id, &InputEvent::PointerMove { x, y }, qh)
+                    let dirty =
+                        self.dispatch_ui_event_deferred(id, &InputEvent::PointerMove { x, y }, qh);
+                    self.sync_cursor_visibility();
+                    dirty
                 }
                 PointerEventKind::Motion { .. } => {
                     if self.input_grab.as_ref().is_some_and(|g| g.surface == id) {
@@ -599,11 +619,15 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
                         );
                         self.flush_app_commands(cmds, qh, "raw pointer motion");
                     }
-                    self.dispatch_ui_event_deferred(id, &InputEvent::PointerMove { x, y }, qh)
+                    let dirty =
+                        self.dispatch_ui_event_deferred(id, &InputEvent::PointerMove { x, y }, qh);
+                    self.sync_cursor_visibility();
+                    dirty
                 }
                 PointerEventKind::Leave { .. } => {
                     if self.pointer_enter_serial.is_some_and(|(s, _)| s == id) {
                         self.pointer_enter_serial = None;
+                        self.last_cursor_shape = None;
                     }
                     let ui_dirty =
                         self.dispatch_ui_event_deferred(id, &InputEvent::PointerLeave, qh);
@@ -775,6 +799,12 @@ impl<A: ShellApp> WindowHandler for Runtime<A> {
             .new_size
             .1
             .map_or(cur.1, std::num::NonZeroU32::get);
+        let focused = configure.is_activated();
+        let tiled = configure.is_tiled();
+        if let Some(host) = self.hosts.get_mut(&id) {
+            host.window_focused = focused;
+            host.window_tiled = tiled;
+        }
         self.resize_host(id, w, h);
         self.present(id, qh);
     }

@@ -6,7 +6,7 @@ use taffy::prelude::*;
 
 use super::super::frame::compute_scrollbar_geometry;
 use super::super::layout::TextMeasureContext;
-use super::super::{BuiltFrame, Element, NodeKey, ScrollAlign, ScrollUpdate};
+use super::super::{BuiltFrame, Element, NodeKey, ScrollAlign, ScrollMetrics, ScrollUpdate};
 use super::{PaintCtx, Placement, intersect_edge_fade, rect_to_scissor};
 use crate::gpu::{DrawList, EdgeFade, KIND_FILL, QuadInstance, RoundClip};
 use crate::style::Rect;
@@ -133,6 +133,23 @@ pub(super) fn resolve<M>(
                 }
             }
         }
+    }
+    if (elem.scrollable || elem.scrollable_x)
+        && let Some(container) = elem.key
+    {
+        frame.scroll_metrics.push((
+            container,
+            ScrollMetrics {
+                offset_y: scroll_y,
+                max_scroll_y: (content_height - local_rect.h).max(0.0),
+                viewport_h: local_rect.h,
+                content_h: content_height,
+                offset_x: scroll_x,
+                max_scroll_x: (content_width - local_rect.w).max(0.0),
+                viewport_w: local_rect.w,
+                content_w: content_width,
+            },
+        ));
     }
     Scroll {
         x: scroll_x,

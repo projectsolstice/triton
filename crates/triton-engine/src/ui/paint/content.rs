@@ -225,6 +225,37 @@ fn paint_box<M>(
             },
         );
     }
+
+    // Automatic `:focus-visible` ring (only painted during keyboard navigation).
+    if let (Some((ring_w, ring_color)), Some(key)) = (elem.visual.focus_ring, elem.key)
+        && ring_w > 0.0
+        && pc.interaction.is_focus_visible(key)
+        && at.in_viewport()
+    {
+        let pad = ring_w;
+        draw_list.push_quad_faded(
+            scissor,
+            edge_fade,
+            QuadInstance {
+                dst: [
+                    (placed.x - pad) * scale,
+                    (placed.y - pad) * scale,
+                    (placed.w + pad * 2.0) * scale,
+                    (placed.h + pad * 2.0) * scale,
+                ],
+                radii: clamped_radii.map(|r| (r + pad) * eff_scale),
+                fill: [0.0; 4],
+                border: ring_color.to_array(),
+                misc: [
+                    KIND_FILL,
+                    elem.visual.smoothing,
+                    ring_w * eff_scale,
+                    tf.opacity,
+                ],
+                xf: [0.0; 4],
+            },
+        );
+    }
 }
 
 /// A text leaf, ellipsized or faded where it overflows.
@@ -512,18 +543,73 @@ fn paint_polyline<M>(at: &Placement, elem: &Element<M>, draw_list: &mut DrawList
     }
 }
 
-/// Resolve the cursor once for both rendering and input-method geometry.
+/// Resolve the cursor (and optional selection highlight) once for both
+/// rendering and input-method geometry.
 pub(super) fn paint_caret<M>(
     pc: &mut PaintCtx<'_>,
     at: &Placement,
     elem: &Element<M>,
     draw_list: &mut DrawList,
 ) -> Option<Rect> {
+    let text_child = elem.children.first().and_then(|c| match &c.content {
+        ElementContent::Text { text, font, .. } => Some((text.as_str(), font)),
+        _ => None,
+    });
+    if let (Some((range, sel_color)), Some((text, font))) = (&elem.visual.selection, text_child)
+        && range.start < range.end
+        && sel_color.a > 0.0
+    {
+        let Placement {
+            placed,
+            tf,
+            scale,
+            eff_scale,
+            scissor,
+            edge_fade,
+            ..
+        } = *at;
+        let line_h = (font.size * font.line_height).max(font.size);
+        let mut offset = 0usize;
+        let is_multiline = text.contains('\n');
+        for (line_idx, line) in text.split('\n').enumerate() {
+            let line_end = offset + line.len();
+            if range.end > offset && range.start < line_end {
+                let seg_start = range.start.saturating_sub(offset).min(line.len());
+                let seg_end = range.end.saturating_sub(offset).min(line.len());
+                let x0 = pc.text.measure_caret_x(line, seg_start, font);
+                let x1 = pc.text.measure_caret_x(line, seg_end, font);
+                let sel_w = (x1 - x0).max(2.0);
+                let y = if is_multiline {
+                    placed.y + line_idx as f32 * line_h * tf.scale
+                } else {
+                    placed.y + (placed.h - line_h * tf.scale) * 0.5
+                };
+                draw_list.push_quad_faded(
+                    scissor,
+                    edge_fade,
+                    QuadInstance {
+                        dst: [
+                            (placed.x + x0 * tf.scale) * scale,
+                            y * scale,
+                            sel_w * eff_scale,
+                            line_h * eff_scale,
+                        ],
+                        radii: [3.0 * eff_scale; 4],
+                        fill: sel_color.to_array(),
+                        border: [0.0; 4],
+                        misc: [KIND_FILL, 0.0, 0.0, tf.opacity],
+                        xf: [0.0; 4],
+                    },
+                );
+            }
+            offset = line_end + 1;
+        }
+    }
+
     let (byte, ch, ccol) = elem.visual.caret?;
-    let ElementContent::Text { text, font, .. } = &elem.children.first()?.content else {
-        return None;
-    };
-    let cx_off = pc.text.measure_caret_x(text, byte, font) + 1.0;
+    let (text, font) = text_child?;
+    let (cx_off, cy_off) = pc.text.caret_pos(text, byte, font);
+    let cx_off = cx_off + 1.0;
     let Placement {
         placed,
         tf,
@@ -534,7 +620,11 @@ pub(super) fn paint_caret<M>(
         ..
     } = *at;
     let caret_x = placed.x + cx_off * tf.scale;
-    let caret_y = placed.y + (placed.h - ch * tf.scale) * 0.5;
+    let caret_y = if text.contains('\n') {
+        placed.y + cy_off * tf.scale
+    } else {
+        placed.y + (placed.h - ch * tf.scale) * 0.5
+    };
     draw_list.push_quad_faded(
         scissor,
         edge_fade,

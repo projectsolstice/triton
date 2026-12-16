@@ -709,6 +709,65 @@ impl TextEngine {
         self.measure(&text[..idx], spec, None).width
     }
 
+    /// Hit-test a single-line string at local `x` (logical px) and return the
+    /// nearest UTF-8 character boundary byte offset.
+    pub fn hit_test_x(&mut self, text: &str, x: f32, spec: &FontSpec) -> usize {
+        if text.is_empty() || x <= 0.0 {
+            return 0;
+        }
+        let mut prev_idx = 0usize;
+        let mut prev_x = 0.0f32;
+        for (idx, ch) in text.char_indices() {
+            let end = idx + ch.len_utf8();
+            let cur_x = self.measure_caret_x(text, end, spec);
+            if x <= (prev_x + cur_x) * 0.5 {
+                return prev_idx;
+            }
+            prev_idx = end;
+            prev_x = cur_x;
+        }
+        text.len()
+    }
+
+    /// Hit-test a (possibly multiline) string at local `(x, y)` (logical px)
+    /// and return the nearest UTF-8 character boundary byte offset in `text`.
+    pub fn hit_test_point(&mut self, text: &str, x: f32, y: f32, spec: &FontSpec) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        let line_h = (spec.size * spec.line_height).max(1.0);
+        let target_line = if y <= 0.0 {
+            0usize
+        } else {
+            (y / line_h).floor() as usize
+        };
+        let mut offset = 0usize;
+        for (line_idx, line) in text.split('\n').enumerate() {
+            if line_idx == target_line {
+                return offset + self.hit_test_x(line, x, spec);
+            }
+            offset += line.len() + 1;
+        }
+        // Past the last line: hit-test the final line.
+        let last_start = text.rfind('\n').map_or(0, |i| i + 1);
+        last_start + self.hit_test_x(&text[last_start..], x, spec)
+    }
+
+    /// Resolve the local `(x, y)` logical position of `byte_index` in a
+    /// (possibly multiline) string.
+    pub fn caret_pos(&mut self, text: &str, byte_index: usize, spec: &FontSpec) -> (f32, f32) {
+        let mut idx = byte_index.min(text.len());
+        while idx > 0 && !text.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        let prefix = &text[..idx];
+        let line_idx = prefix.bytes().filter(|&b| b == b'\n').count();
+        let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
+        let x = self.measure_caret_x(&text[line_start..idx], idx - line_start, spec);
+        let line_h = (spec.size * spec.line_height).max(1.0);
+        (x, line_idx as f32 * line_h)
+    }
+
     /// Emit [`GlyphInstance`]s for `text` where and how `pen` says, and return
     /// its size. A glyph with no atlas room this frame is left out; see
     /// [`Self::wants_another_frame`].

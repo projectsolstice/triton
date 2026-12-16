@@ -398,6 +398,8 @@ impl<A: ShellApp> Runtime<A> {
                 buffer: initial_buffer,
                 scale: initial_scale,
                 configured: false,
+                window_focused: true,
+                window_tiled: false,
                 frame_pending: false,
                 needs_redraw: true,
                 interaction: InteractionState {
@@ -405,6 +407,7 @@ impl<A: ShellApp> Runtime<A> {
                     modifiers: to_modifiers(self.modifiers),
                     ..InteractionState::default()
                 },
+                widget_state: WidgetStateStore::new(),
                 layout: LayoutTree::new().without_node_records(),
                 animator: Animator::new(),
                 built: BuiltFrame::default(),

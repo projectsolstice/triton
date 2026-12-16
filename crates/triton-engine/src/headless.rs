@@ -23,8 +23,8 @@ use crate::platform::{
 use crate::style::{Rect, Rgba};
 use crate::text::TextEngine;
 use crate::ui::{
-    BuiltFrame, Element, InputEvent, InteractionState, Key, LayoutTree, Modifiers, NodeKey,
-    PointerButton, ScrollAlign,
+    BuiltFrame, Element, EngineAction, InputEvent, InteractionState, Key, LayoutTree, Modifiers,
+    NodeKey, PointerButton, ScrollAlign, WidgetStateStore,
 };
 
 /// Default left mouse button code (Linux `BTN_LEFT`).
@@ -38,7 +38,11 @@ pub struct HeadlessSession<M> {
     scale: f32,
     now: Instant,
     reduce_motion: bool,
+    window_focused: bool,
+    window_tiled: bool,
     interaction: InteractionState,
+    widget_state: WidgetStateStore,
+    clipboard: Option<String>,
     layout: LayoutTree,
     anim: Animator,
     text: TextEngine,
@@ -68,7 +72,11 @@ impl<M> HeadlessSession<M> {
             scale: scale.max(0.5),
             now: Instant::now(),
             reduce_motion: false,
+            window_focused: true,
+            window_tiled: false,
             interaction: InteractionState::default(),
+            widget_state: WidgetStateStore::new(),
+            clipboard: None,
             layout: LayoutTree::new(),
             anim: Animator::new(),
             text: TextEngine::new(),
@@ -113,12 +121,46 @@ impl<M> HeadlessSession<M> {
         self.reduce_motion
     }
 
+    pub fn window_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+    }
+
+    pub fn window_tiled(&self) -> bool {
+        self.window_tiled
+    }
+
+    pub fn set_window_tiled(&mut self, tiled: bool) {
+        self.window_tiled = tiled;
+    }
+
     pub fn interaction(&self) -> &InteractionState {
         &self.interaction
     }
 
     pub fn interaction_mut(&mut self) -> &mut InteractionState {
         &mut self.interaction
+    }
+
+    pub fn widget_state(&self) -> &WidgetStateStore {
+        &self.widget_state
+    }
+
+    pub fn widget_state_mut(&mut self) -> &mut WidgetStateStore {
+        &mut self.widget_state
+    }
+
+    /// Last text copied via [`EngineAction::CopyClipboard`], if any.
+    pub fn clipboard(&self) -> Option<&str> {
+        self.clipboard.as_deref()
+    }
+
+    /// Seed the headless clipboard buffer (used by paste tests).
+    pub fn set_clipboard(&mut self, text: impl Into<String>) {
+        self.clipboard = Some(text.into());
     }
 
     pub fn images(&self) -> &ImageStore {
@@ -303,6 +345,7 @@ impl<M> HeadlessSession<M> {
     ) -> &BuiltFrame<M> {
         self.text.begin_frame();
         self.anim.begin_frame(self.now, self.reduce_motion);
+        self.widget_state.begin_frame();
         let logical_size = (
             avail.0.unwrap_or(self.size.0).round().max(1.0) as u32,
             avail.1.unwrap_or(self.size.1).round().max(1.0) as u32,
@@ -311,7 +354,11 @@ impl<M> HeadlessSession<M> {
             now: self.now,
             logical_size,
             scale: self.scale,
+            window_focused: self.window_focused,
+            window_tiled: self.window_tiled,
             interaction: &self.interaction,
+            state: &mut self.widget_state,
+            scope: None,
             text: &mut self.text,
             anim: &mut self.anim,
             images: &self.images,
@@ -321,7 +368,9 @@ impl<M> HeadlessSession<M> {
             .layout
             .layout_and_paint(elem, avail, &mut ctx, &mut self.draw_list);
         self.anim.end_frame();
+        self.widget_state.end_frame();
         self.frame.commit_scroll(&mut self.interaction);
+        self.frame.sync_focus(&mut self.interaction);
         if adopt_content_size {
             self.size = (
                 self.frame.content_size.0.ceil().max(1.0),
@@ -370,14 +419,54 @@ impl<M> HeadlessSession<M> {
         cmds
     }
 
+    /// Dispatch an [`InputEvent::Paste`] into the currently focused element.
+    pub fn paste(&mut self, text: impl Into<String>) -> Vec<M> {
+        self.dispatch(&InputEvent::Paste(text.into()))
+    }
+
     /// Dispatch a raw [`InputEvent`] against the last rendered frame.
     pub fn dispatch(&mut self, event: &InputEvent) -> Vec<M> {
-        self.frame.dispatch_event(event, &mut self.interaction).0
+        self.dispatch_dirty(event).0
     }
 
     /// Dispatch a raw [`InputEvent`], also returning whether interaction state changed.
     pub fn dispatch_dirty(&mut self, event: &InputEvent) -> (Vec<M>, bool) {
-        self.frame.dispatch_event(event, &mut self.interaction)
+        let res = self.frame.dispatch_event_with_state(
+            event,
+            &mut self.interaction,
+            &mut self.widget_state,
+        );
+        let mut messages = res.messages;
+        let mut dirty = res.dirty;
+        let mut requested_paste = false;
+        for action in res.actions {
+            match action {
+                EngineAction::CopyClipboard(text) => {
+                    self.clipboard = Some(text);
+                }
+                EngineAction::RequestPaste => {
+                    requested_paste = true;
+                }
+                EngineAction::SetFocus(key) => {
+                    self.interaction.focused = key;
+                    dirty = true;
+                }
+                EngineAction::ScrollIntoView(key) => {
+                    self.interaction.request_scroll_into_view(key);
+                    dirty = true;
+                }
+            }
+        }
+        if requested_paste && let Some(clip) = self.clipboard.clone() {
+            let paste_res = self.frame.dispatch_event_with_state(
+                &InputEvent::Paste(clip),
+                &mut self.interaction,
+                &mut self.widget_state,
+            );
+            messages.extend(paste_res.messages);
+            dirty |= paste_res.dirty;
+        }
+        (messages, dirty)
     }
 
     /// Resolve a string key or slash-separated key path (e.g. `"slider/knob"`)

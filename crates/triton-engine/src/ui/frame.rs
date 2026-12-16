@@ -1,9 +1,11 @@
 //! Laid-out frame: hit targets, semantic node snapshot, and input dispatch.
 
 use super::{
-    BlurRect, ClickHandler, DragEvent, DragGestureHandler, DragPhase, HoverHandler, InputEvent,
-    InteractionState, KeyHandler, NodeKey, PointerButton, ScrollDelta, ScrollHandler,
-    ScrollbarStyle,
+    ActiveOverlay, BlurRect, ClickActionHandler, ClickHandler, CursorShape, DispatchResult,
+    DragEvent, DragGestureHandler, DragPhase, EngineAction, FocusNode, HoverHandler, InputEvent,
+    InteractionState, Key, KeyHandler, LocalClickHandler, LocalDragHandler, LocalEventCtx,
+    LocalHoverHandler, LocalKeyHandler, NodeKey, OverlayLayer, PointerButton, ScrollDelta,
+    ScrollHandler, ScrollMetrics, ScrollbarStyle, ShortcutBinding, WidgetStateStore,
 };
 use crate::style::Rect;
 
@@ -39,13 +41,19 @@ pub struct HitEntry<M> {
     pub focusable: bool,
     pub hoverable: bool,
     pub track_pointer: bool,
+    pub cursor: Option<CursorShape>,
     pub on_click: Option<ClickHandler<M>>,
+    pub on_click_local: Option<LocalClickHandler>,
+    pub on_click_action: Option<ClickActionHandler<M>>,
     pub on_secondary_click: Option<ClickHandler<M>>,
     pub on_middle_click: Option<ClickHandler<M>>,
     pub on_drag_gesture: Option<DragGestureHandler<M>>,
+    pub on_drag_local: Option<LocalDragHandler>,
     pub on_key: Option<KeyHandler<M>>,
+    pub on_key_local: Option<LocalKeyHandler>,
     pub on_surface_key: Option<KeyHandler<M>>,
     pub on_hover: Option<HoverHandler<M>>,
+    pub on_hover_local: Option<LocalHoverHandler>,
     pub on_scroll: Option<ScrollHandler<M>>,
 }
 
@@ -75,12 +83,14 @@ impl<M> HitEntry<M> {
 
 impl<M> HitEntry<M> {
     fn is_draggable(&self) -> bool {
-        self.on_drag_gesture.is_some()
+        self.on_drag_gesture.is_some() || self.on_drag_local.is_some()
     }
 
     /// Takes part in the primary-button press / hover / focus hit test.
     fn is_interactive(&self) -> bool {
         self.on_click.is_some()
+            || self.on_click_local.is_some()
+            || self.on_click_action.is_some()
             || self.on_secondary_click.is_some()
             || self.on_middle_click.is_some()
             || self.is_draggable()
@@ -90,7 +100,12 @@ impl<M> HitEntry<M> {
 
     fn handles(&self, button: PointerButton) -> bool {
         match button {
-            PointerButton::Primary => self.on_click.is_some() || self.is_draggable(),
+            PointerButton::Primary => {
+                self.on_click.is_some()
+                    || self.on_click_local.is_some()
+                    || self.on_click_action.is_some()
+                    || self.is_draggable()
+            }
             PointerButton::Secondary => self.on_secondary_click.is_some(),
             PointerButton::Middle => self.on_middle_click.is_some(),
             PointerButton::Other(_) => false,
@@ -204,9 +219,19 @@ pub struct BuiltFrame<M> {
     /// Requested elements inside a fully transparent subtree, which was not
     /// painted: their requests wait for a frame that shows them.
     pub scroll_deferred: Vec<NodeKey>,
+    /// Live scroll metrics for every keyed scroll container painted this frame.
+    pub scroll_metrics: Vec<(NodeKey, ScrollMetrics)>,
     /// Where a text field's caret was drawn (logical surface px): a field
     /// has focus and takes typing, so an input method may pop up there.
     pub caret: Option<Rect>,
+    /// Portal overlays laid out in Pass 2 (bottom-to-top stacking order).
+    pub overlays: Vec<ActiveOverlay<M>>,
+    /// Focusable keyed elements in visual/tree order (for Tab / Shift+Tab).
+    pub focus_order: Vec<FocusNode>,
+    /// Active focus traps in stacking order (topmost trap is `last()`).
+    pub focus_traps: Vec<NodeKey>,
+    /// Declarative shortcut bindings collected across the tree.
+    pub shortcuts: Vec<ShortcutBinding<M>>,
 }
 
 impl<M> Default for BuiltFrame<M> {
@@ -219,7 +244,12 @@ impl<M> Default for BuiltFrame<M> {
             nodes: Vec::new(),
             scroll_updates: Vec::new(),
             scroll_deferred: Vec::new(),
+            scroll_metrics: Vec::new(),
             caret: None,
+            overlays: Vec::new(),
+            focus_order: Vec::new(),
+            focus_traps: Vec::new(),
+            shortcuts: Vec::new(),
         }
     }
 }
@@ -274,7 +304,116 @@ impl<M> BuiltFrame<M> {
                 interaction.set_scroll_offset(u.container, u.offset);
             }
         }
+        for &(key, metrics) in &self.scroll_metrics {
+            interaction.scroll_metrics.insert(key, metrics);
+        }
         changed
+    }
+
+    /// Synchronize modal/popover focus traps with `interaction`:
+    /// - When a new focus trap opens, save the previous focus target and move
+    ///   focus into the trap if it is currently outside.
+    /// - When a focus trap closes, restore focus to the saved trigger node.
+    pub fn sync_focus(&self, interaction: &mut InteractionState) {
+        // Pop any closed traps from the top of the restore stack and restore focus.
+        while let Some(&(trap_key, saved)) = interaction.focus_restore_stack.last() {
+            if self.focus_traps.contains(&trap_key) {
+                break;
+            }
+            interaction.focus_restore_stack.pop();
+            interaction.focused = saved;
+        }
+        // Also prune any non-topmost traps that vanished.
+        interaction
+            .focus_restore_stack
+            .retain(|(k, _)| self.focus_traps.contains(k));
+
+        // Push any newly opened traps and move focus into the topmost active trap.
+        for &trap_key in &self.focus_traps {
+            if !interaction
+                .focus_restore_stack
+                .iter()
+                .any(|(k, _)| *k == trap_key)
+            {
+                let saved = interaction.focused;
+                interaction.focus_restore_stack.push((trap_key, saved));
+            }
+        }
+        if let Some(&active_trap) = self.focus_traps.last() {
+            let focused_in_trap = interaction.focused.is_some_and(|fk| {
+                self.focus_order
+                    .iter()
+                    .any(|n| n.key == fk && n.trap == Some(active_trap))
+            });
+            if !focused_in_trap
+                && let Some(first) = self
+                    .focus_order
+                    .iter()
+                    .find(|n| n.trap == Some(active_trap))
+            {
+                interaction.focused = Some(first.key);
+            }
+        }
+    }
+
+    /// Advance keyboard focus forward (`reverse = false`) or backward
+    /// (`reverse = true`) through [`Self::focus_order`], constrained to the
+    /// topmost active focus trap if one exists.
+    pub fn traverse_focus(&self, reverse: bool, interaction: &mut InteractionState) -> bool {
+        let active_trap = self.focus_traps.last().copied();
+        let candidates: Vec<NodeKey> = self
+            .focus_order
+            .iter()
+            .filter(|n| active_trap.is_none_or(|t| n.trap == Some(t)))
+            .map(|n| n.key)
+            .collect();
+        if candidates.is_empty() {
+            return false;
+        }
+        let next = match interaction
+            .focused
+            .and_then(|fk| candidates.iter().position(|&k| k == fk))
+        {
+            Some(idx) => {
+                if reverse {
+                    if idx == 0 {
+                        candidates[candidates.len() - 1]
+                    } else {
+                        candidates[idx - 1]
+                    }
+                } else {
+                    candidates[(idx + 1) % candidates.len()]
+                }
+            }
+            None => {
+                if reverse {
+                    candidates[candidates.len() - 1]
+                } else {
+                    candidates[0]
+                }
+            }
+        };
+        interaction.focused = Some(next);
+        interaction.last_input_was_keyboard = true;
+        interaction.request_scroll_into_view(next);
+        true
+    }
+
+    /// Cursor shape requested by the topmost hit entry at `(x, y)`, stopping at
+    /// any `input_opaque` barrier.
+    pub fn cursor_at(&self, x: f32, y: f32) -> CursorShape {
+        for e in self.hits.iter().rev() {
+            if !e.contains(x, y) {
+                continue;
+            }
+            if let Some(shape) = e.cursor {
+                return shape;
+            }
+            if e.input_opaque {
+                break;
+            }
+        }
+        CursorShape::Default
     }
 
     /// Find the topmost laid-out node matching `key`.
@@ -364,15 +503,30 @@ impl<M> BuiltFrame<M> {
         serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_owned())
     }
 
-    /// Dispatch an [`InputEvent`] against the laid-out hit tree, updating
-    /// `interaction` and returning any emitted app messages plus whether a redraw
-    /// is required.
+    /// Dispatch an [`InputEvent`] against the laid-out hit tree without a
+    /// persistent [`WidgetStateStore`]. Prefer [`Self::dispatch_event_with_state`]
+    /// when widgets may mutate local state.
     pub fn dispatch_event(
         &self,
         event: &InputEvent,
         interaction: &mut InteractionState,
     ) -> (Vec<M>, bool) {
+        let mut scratch = WidgetStateStore::new();
+        let res = self.dispatch_event_with_state(event, interaction, &mut scratch);
+        (res.messages, res.dirty)
+    }
+
+    /// Dispatch an [`InputEvent`] against the laid-out hit tree, updating
+    /// `interaction` and `state` and returning any emitted app messages,
+    /// dirty flag, and engine actions.
+    pub fn dispatch_event_with_state(
+        &self,
+        event: &InputEvent,
+        interaction: &mut InteractionState,
+        state: &mut WidgetStateStore,
+    ) -> DispatchResult<M> {
         let mut msgs = Vec::new();
+        let mut actions: Vec<EngineAction> = Vec::new();
         let mut dirty = false;
 
         match *event {
@@ -392,23 +546,41 @@ impl<M> BuiltFrame<M> {
                             dirty = true;
                         }
                     }
-                    return (msgs, dirty);
+                    return DispatchResult {
+                        messages: msgs,
+                        dirty,
+                        actions,
+                    };
                 }
                 if let Some(drag_key) = interaction.dragging {
                     if let Some(entry) = self.drag_entry(drag_key) {
+                        let ev = DragEvent {
+                            phase: DragPhase::Move,
+                            origin: interaction.drag_origin.unwrap_or((x, y)),
+                            pos: (x, y),
+                            rect: entry.rect,
+                        };
+                        if let Some(on_local) = &entry.on_drag_local {
+                            let mut cx = LocalEventCtx {
+                                state,
+                                interaction,
+                                actions: &mut actions,
+                                dirty: false,
+                            };
+                            on_local(ev, &mut cx);
+                        }
                         if let Some(on_gesture) = &entry.on_drag_gesture
-                            && let Some(m) = on_gesture(DragEvent {
-                                phase: DragPhase::Move,
-                                origin: interaction.drag_origin.unwrap_or((x, y)),
-                                pos: (x, y),
-                                rect: entry.rect,
-                            })
+                            && let Some(m) = on_gesture(ev)
                         {
                             msgs.push(m);
                         }
                         dirty = true;
                     }
-                    return (msgs, dirty);
+                    return DispatchResult {
+                        messages: msgs,
+                        dirty,
+                        actions,
+                    };
                 }
                 let new_hover = self.top_interactive_at(x, y).and_then(|e| e.key);
                 if new_hover != interaction.hovered {
@@ -417,19 +589,28 @@ impl<M> BuiltFrame<M> {
                 }
                 let new_hovered_keys = self.hovered_keys_at(x, y);
                 if new_hovered_keys != interaction.hovered_keys {
+                    let old_keys =
+                        std::mem::replace(&mut interaction.hovered_keys, new_hovered_keys);
+                    let mut cx = LocalEventCtx {
+                        state,
+                        interaction,
+                        actions: &mut actions,
+                        dirty: false,
+                    };
                     self.emit_hover_changes(
-                        &interaction.hovered_keys,
-                        &new_hovered_keys,
+                        &old_keys,
+                        &cx.interaction.hovered_keys.clone(),
                         &mut msgs,
+                        &mut cx,
                     );
-                    interaction.hovered_keys = new_hovered_keys;
-                    dirty = true;
+                    dirty |= cx.dirty || true;
                 }
                 let new_scroll_hover = self.top_scrollable_at(x, y).and_then(|e| e.key);
                 if new_scroll_hover != interaction.scroll_hovered {
                     interaction.scroll_hovered = new_scroll_hover;
                     dirty = true;
                 }
+                interaction.cursor = self.cursor_at(x, y);
                 if !dirty
                     && self
                         .hits
@@ -449,16 +630,26 @@ impl<M> BuiltFrame<M> {
                     interaction.pressed = None;
                     interaction.pressed_button = None;
                     let origin = interaction.drag_origin.take();
-                    if let Some(entry) = self.drag_entry(drag_key)
-                        && let Some(on_gesture) = &entry.on_drag_gesture
-                    {
+                    if let Some(entry) = self.drag_entry(drag_key) {
                         let origin = origin.or(last).unwrap_or_default();
-                        if let Some(m) = on_gesture(DragEvent {
+                        let ev = DragEvent {
                             phase: DragPhase::Cancel,
                             origin,
                             pos: last.unwrap_or(origin),
                             rect: entry.rect,
-                        }) {
+                        };
+                        if let Some(on_local) = &entry.on_drag_local {
+                            let mut cx = LocalEventCtx {
+                                state,
+                                interaction,
+                                actions: &mut actions,
+                                dirty: false,
+                            };
+                            on_local(ev, &mut cx);
+                        }
+                        if let Some(on_gesture) = &entry.on_drag_gesture
+                            && let Some(m) = on_gesture(ev)
+                        {
                             msgs.push(m);
                         }
                     }
@@ -469,18 +660,53 @@ impl<M> BuiltFrame<M> {
                     dirty = true;
                 }
                 if !interaction.hovered_keys.is_empty() {
-                    self.emit_hover_changes(&interaction.hovered_keys, &[], &mut msgs);
-                    interaction.hovered_keys.clear();
+                    let old_keys = std::mem::take(&mut interaction.hovered_keys);
+                    let mut cx = LocalEventCtx {
+                        state,
+                        interaction,
+                        actions: &mut actions,
+                        dirty: false,
+                    };
+                    self.emit_hover_changes(&old_keys, &[], &mut msgs, &mut cx);
                     dirty = true;
                 }
                 if interaction.scroll_hovered.is_some() {
                     interaction.scroll_hovered = None;
                     dirty = true;
                 }
+                interaction.cursor = CursorShape::Default;
             }
             InputEvent::PointerDown { x, y, button } => {
                 let button = PointerButton::from_code(button);
                 interaction.pointer_pos = Some((x, y));
+                if interaction.last_input_was_keyboard {
+                    interaction.last_input_was_keyboard = false;
+                    dirty = true;
+                }
+                // Dismiss topmost dismissible portal overlay if pointer lands outside it.
+                if let Some(ov) = self
+                    .overlays
+                    .iter()
+                    .rev()
+                    .find(|ov| ov.dismiss.outside_click)
+                    && !ov.rect.contains(x, y)
+                {
+                    let mut cx = LocalEventCtx {
+                        state,
+                        interaction,
+                        actions: &mut actions,
+                        dirty: false,
+                    };
+                    ov.dismiss.fire(&mut cx, &mut msgs);
+                    dirty |= cx.dirty;
+                    if ov.layer == OverlayLayer::Modal || ov.focus_trap {
+                        return DispatchResult {
+                            messages: msgs,
+                            dirty,
+                            actions,
+                        };
+                    }
+                }
                 if button == PointerButton::Primary
                     && let Some((key, grab_offset, initial_scroll)) =
                         self.scrollbar_hit_at(x, y, interaction)
@@ -490,7 +716,11 @@ impl<M> BuiltFrame<M> {
                     interaction.set_scroll_offset(key, initial_scroll);
                     interaction.pressed_button = Some(button);
                     dirty = true;
-                    return (msgs, dirty);
+                    return DispatchResult {
+                        messages: msgs,
+                        dirty,
+                        actions,
+                    };
                 }
                 let top = self.top_interactive_at(x, y);
                 if let Some(entry) = top {
@@ -503,20 +733,34 @@ impl<M> BuiltFrame<M> {
                     dirty = true;
                 }
                 let Some(entry) = self.top_handler_at(x, y, button) else {
-                    return (msgs, dirty);
+                    return DispatchResult {
+                        messages: msgs,
+                        dirty,
+                        actions,
+                    };
                 };
                 interaction.pressed_button = Some(button);
                 if button == PointerButton::Primary && entry.is_draggable() {
                     interaction.dragging = entry.key;
                     interaction.pressed = entry.key;
                     interaction.drag_origin = Some((x, y));
+                    let ev = DragEvent {
+                        phase: DragPhase::Start,
+                        origin: (x, y),
+                        pos: (x, y),
+                        rect: entry.rect,
+                    };
+                    if let Some(on_local) = &entry.on_drag_local {
+                        let mut cx = LocalEventCtx {
+                            state,
+                            interaction,
+                            actions: &mut actions,
+                            dirty: false,
+                        };
+                        on_local(ev, &mut cx);
+                    }
                     if let Some(on_gesture) = &entry.on_drag_gesture
-                        && let Some(m) = on_gesture(DragEvent {
-                            phase: DragPhase::Start,
-                            origin: (x, y),
-                            pos: (x, y),
-                            rect: entry.rect,
-                        })
+                        && let Some(m) = on_gesture(ev)
                     {
                         msgs.push(m);
                     }
@@ -535,7 +779,11 @@ impl<M> BuiltFrame<M> {
                 if pressed_button.is_some_and(|b| b != button) {
                     // Another button let go mid-press: keep the press alive.
                     interaction.pressed_button = pressed_button;
-                    return (msgs, dirty);
+                    return DispatchResult {
+                        messages: msgs,
+                        dirty,
+                        actions,
+                    };
                 }
                 let was_sb_dragging = interaction.scrollbar_dragging.take();
                 let was_dragging = interaction.dragging.take();
@@ -545,40 +793,72 @@ impl<M> BuiltFrame<M> {
                     dirty = true;
                 }
                 if was_sb_dragging.is_some() {
-                    return (msgs, dirty);
+                    return DispatchResult {
+                        messages: msgs,
+                        dirty,
+                        actions,
+                    };
                 }
                 if let Some(drag_key) = was_dragging {
-                    if let Some(entry) = self.drag_entry(drag_key)
-                        && let Some(on_gesture) = &entry.on_drag_gesture
-                    {
+                    if let Some(entry) = self.drag_entry(drag_key) {
                         let origin = origin.unwrap_or((x, y));
-                        if let Some(m) = on_gesture(DragEvent {
+                        let ev = DragEvent {
                             phase: DragPhase::End,
                             origin,
                             pos: (x, y),
                             rect: entry.rect,
-                        }) {
+                        };
+                        if let Some(on_local) = &entry.on_drag_local {
+                            let mut cx = LocalEventCtx {
+                                state,
+                                interaction,
+                                actions: &mut actions,
+                                dirty: false,
+                            };
+                            on_local(ev, &mut cx);
+                        }
+                        if let Some(on_gesture) = &entry.on_drag_gesture
+                            && let Some(m) = on_gesture(ev)
+                        {
                             msgs.push(m);
                         }
                         let moved = (x - origin.0).hypot(y - origin.1);
-                        if moved <= CLICK_SLOP
-                            && entry.contains(x, y)
-                            && let Some(on_click) = &entry.on_click
-                        {
-                            msgs.push(on_click.call());
+                        if moved <= CLICK_SLOP && entry.contains(x, y) {
+                            let mut cx = LocalEventCtx {
+                                state,
+                                interaction,
+                                actions: &mut actions,
+                                dirty: false,
+                            };
+                            fire_primary_click(entry, &mut cx, &mut msgs);
+                            dirty |= cx.dirty;
                         }
                     }
-                    return (msgs, dirty);
+                    return DispatchResult {
+                        messages: msgs,
+                        dirty,
+                        actions,
+                    };
                 }
                 if let Some(entry) = self.top_handler_at(x, y, button)
                     && (was_pressed.is_none() || entry.key == was_pressed)
-                    && let Some(on_click) = entry.click_handler(button)
                 {
-                    msgs.push(on_click.call());
+                    if button == PointerButton::Primary {
+                        let mut cx = LocalEventCtx {
+                            state,
+                            interaction,
+                            actions: &mut actions,
+                            dirty: false,
+                        };
+                        fire_primary_click(entry, &mut cx, &mut msgs);
+                        dirty |= cx.dirty;
+                    } else if let Some(on_click) = entry.click_handler(button) {
+                        msgs.push(on_click.call());
+                    }
                 }
             }
             InputEvent::Scroll { x, y, delta_y } => {
-                return self.route_scroll(
+                let (m, d) = self.route_scroll(
                     x,
                     y,
                     ScrollDelta {
@@ -587,9 +867,14 @@ impl<M> BuiltFrame<M> {
                     },
                     interaction,
                 );
+                return DispatchResult {
+                    messages: m,
+                    dirty: d,
+                    actions,
+                };
             }
             InputEvent::ScrollX { x, y, delta_x } => {
-                return self.route_scroll(
+                let (m, d) = self.route_scroll(
                     x,
                     y,
                     ScrollDelta {
@@ -598,45 +883,133 @@ impl<M> BuiltFrame<M> {
                     },
                     interaction,
                 );
+                return DispatchResult {
+                    messages: m,
+                    dirty: d,
+                    actions,
+                };
             }
-            InputEvent::KeyDown { modifiers, .. } => {
+            InputEvent::KeyDown { key, modifiers, .. } => {
                 if interaction.caps_lock != modifiers.caps_lock {
                     interaction.caps_lock = modifiers.caps_lock;
                     dirty = true;
                 }
+                if !interaction.last_input_was_keyboard {
+                    interaction.last_input_was_keyboard = true;
+                    dirty = true;
+                }
                 interaction.modifiers = modifiers;
-                if let Some(m) = self.route_key(event, interaction) {
+                // Escape dismisses the topmost escape-dismissible portal overlay first.
+                if key == Key::Escape
+                    && let Some(ov) = self.overlays.iter().rev().find(|ov| ov.dismiss.escape)
+                {
+                    let mut cx = LocalEventCtx {
+                        state,
+                        interaction,
+                        actions: &mut actions,
+                        dirty: false,
+                    };
+                    ov.dismiss.fire(&mut cx, &mut msgs);
+                    dirty |= cx.dirty;
+                    return DispatchResult {
+                        messages: msgs,
+                        dirty,
+                        actions,
+                    };
+                }
+                let mut cx = LocalEventCtx {
+                    state,
+                    interaction,
+                    actions: &mut actions,
+                    dirty: false,
+                };
+                if let Some(m) = self.route_focused_key(event, &mut cx) {
+                    msgs.push(m);
+                    dirty = true;
+                } else if cx.dirty {
+                    dirty = true;
+                } else if let Some(binding) = self
+                    .shortcuts
+                    .iter()
+                    .rev()
+                    .find(|b| b.shortcut.matches(key, modifiers))
+                {
+                    binding.fire(&mut cx, &mut msgs);
+                    dirty |= cx.dirty;
+                } else if let Some(m) = self.route_surface_key(event) {
+                    msgs.push(m);
+                    dirty = true;
+                } else if key == Key::Tab
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.logo
+                    && self.traverse_focus(modifiers.shift, cx.interaction)
+                {
+                    dirty = true;
+                } else if let Some(m) = self.route_remaining_keys(event, &mut cx) {
                     msgs.push(m);
                     dirty = true;
                 }
+                dirty |= cx.dirty;
             }
             InputEvent::KeyUp { modifiers, .. } => {
                 interaction.modifiers = modifiers;
-                if let Some(m) = self.route_key(event, interaction) {
+                let mut cx = LocalEventCtx {
+                    state,
+                    interaction,
+                    actions: &mut actions,
+                    dirty: false,
+                };
+                if let Some(m) = self.route_key(event, &mut cx) {
                     msgs.push(m);
                     dirty = true;
                 }
+                dirty |= cx.dirty;
+            }
+            InputEvent::Paste(_) => {
+                let mut cx = LocalEventCtx {
+                    state,
+                    interaction,
+                    actions: &mut actions,
+                    dirty: false,
+                };
+                if let Some(m) = self.route_focused_key(event, &mut cx) {
+                    msgs.push(m);
+                    dirty = true;
+                }
+                dirty |= cx.dirty;
             }
         }
 
-        (msgs, dirty)
+        DispatchResult {
+            messages: msgs,
+            dirty,
+            actions,
+        }
     }
 
-    /// Focused `on_key`, then the topmost `on_surface_key` handlers, then the
-    /// remaining `on_key` handlers from the top of the paint order.
-    fn route_key(&self, event: &InputEvent, interaction: &InteractionState) -> Option<M> {
-        let focused = interaction.focused.and_then(|focused| {
-            self.hits
-                .iter()
-                .rev()
-                .find(|e| e.key == Some(focused) && e.on_key.is_some())
-        });
-        if let Some(entry) = focused
-            && let Some(on_key) = &entry.on_key
-            && let Some(m) = on_key(event)
+    fn route_focused_key(&self, event: &InputEvent, cx: &mut LocalEventCtx<'_>) -> Option<M> {
+        let focused = cx.interaction.focused.and_then(|focused| {
+            self.hits.iter().rev().find(|e| {
+                e.key == Some(focused) && (e.on_key.is_some() || e.on_key_local.is_some())
+            })
+        })?;
+        if let Some(on_local) = &focused.on_key_local
+            && on_local(event, cx)
         {
-            return Some(m);
+            cx.dirty = true;
+            if let Some(on_key) = &focused.on_key {
+                return on_key(event);
+            }
+            return None;
         }
+        if let Some(on_key) = &focused.on_key {
+            return on_key(event);
+        }
+        None
+    }
+
+    fn route_surface_key(&self, event: &InputEvent) -> Option<M> {
         for entry in self.hits.iter().rev() {
             if let Some(on_key) = &entry.on_surface_key
                 && let Some(m) = on_key(event)
@@ -644,9 +1017,27 @@ impl<M> BuiltFrame<M> {
                 return Some(m);
             }
         }
+        None
+    }
+
+    fn route_remaining_keys(&self, event: &InputEvent, cx: &mut LocalEventCtx<'_>) -> Option<M> {
+        let focused = cx.interaction.focused.and_then(|focused| {
+            self.hits.iter().rev().find(|e| {
+                e.key == Some(focused) && (e.on_key.is_some() || e.on_key_local.is_some())
+            })
+        });
         for entry in self.hits.iter().rev() {
             if focused.is_some_and(|f| std::ptr::eq(f, entry)) {
                 continue;
+            }
+            if let Some(on_local) = &entry.on_key_local
+                && on_local(event, cx)
+            {
+                cx.dirty = true;
+                if let Some(on_key) = &entry.on_key {
+                    return on_key(event);
+                }
+                return None;
             }
             if let Some(on_key) = &entry.on_key
                 && let Some(m) = on_key(event)
@@ -655,6 +1046,24 @@ impl<M> BuiltFrame<M> {
             }
         }
         None
+    }
+
+    fn route_unfocused_key(&self, event: &InputEvent, cx: &mut LocalEventCtx<'_>) -> Option<M> {
+        self.route_surface_key(event)
+            .or_else(|| self.route_remaining_keys(event, cx))
+    }
+
+    /// Focused `on_key` / `on_key_local`, then the topmost `on_surface_key`
+    /// handlers, then the remaining `on_key` / `on_key_local` handlers from
+    /// the top of the paint order.
+    fn route_key(&self, event: &InputEvent, cx: &mut LocalEventCtx<'_>) -> Option<M> {
+        if let Some(m) = self.route_focused_key(event, cx) {
+            return Some(m);
+        }
+        if cx.dirty {
+            return None;
+        }
+        self.route_unfocused_key(event, cx)
     }
 
     /// Offer a wheel step to the topmost `on_scroll` handler or scroll
@@ -697,23 +1106,37 @@ impl<M> BuiltFrame<M> {
         (Vec::new(), false)
     }
 
-    /// Hover enter/leave messages for keyed `on_hover` elements.
-    fn emit_hover_changes(&self, old: &[NodeKey], new: &[NodeKey], msgs: &mut Vec<M>) {
-        let handler = |key: NodeKey| {
-            self.hits
-                .iter()
-                .rev()
-                .find(|e| e.key == Some(key) && e.on_hover.is_some())
-                .and_then(|e| e.on_hover.as_ref())
+    /// Hover enter/leave messages and local callbacks for keyed `on_hover` elements.
+    fn emit_hover_changes(
+        &self,
+        old: &[NodeKey],
+        new: &[NodeKey],
+        msgs: &mut Vec<M>,
+        cx: &mut LocalEventCtx<'_>,
+    ) {
+        let entry_for = |key: NodeKey| {
+            self.hits.iter().rev().find(|e| {
+                e.key == Some(key) && (e.on_hover.is_some() || e.on_hover_local.is_some())
+            })
         };
         for &k in old.iter().filter(|k| !new.contains(k)) {
-            if let Some(f) = handler(k) {
-                msgs.push(f(false));
+            if let Some(e) = entry_for(k) {
+                if let Some(f) = &e.on_hover_local {
+                    f(false, cx);
+                }
+                if let Some(f) = &e.on_hover {
+                    msgs.push(f(false));
+                }
             }
         }
         for &k in new.iter().filter(|k| !old.contains(k)) {
-            if let Some(f) = handler(k) {
-                msgs.push(f(true));
+            if let Some(e) = entry_for(k) {
+                if let Some(f) = &e.on_hover_local {
+                    f(true, cx);
+                }
+                if let Some(f) = &e.on_hover {
+                    msgs.push(f(true));
+                }
             }
         }
     }
@@ -824,6 +1247,23 @@ impl<M> BuiltFrame<M> {
             (grab, scrollbar_offset_for_y(entry, y, grab))
         };
         Some((key, grab_offset, initial_scroll))
+    }
+}
+
+/// Fire all primary-button click callbacks (`on_click_local`, `on_click_action`, `on_click`).
+fn fire_primary_click<M>(entry: &HitEntry<M>, cx: &mut LocalEventCtx<'_>, msgs: &mut Vec<M>) {
+    if let Some(on_local) = &entry.on_click_local {
+        on_local(cx);
+        cx.dirty = true;
+    }
+    if let Some(on_action) = &entry.on_click_action {
+        if let Some(m) = on_action(cx) {
+            msgs.push(m);
+        }
+        cx.dirty = true;
+    }
+    if let Some(on_click) = &entry.on_click {
+        msgs.push(on_click.call());
     }
 }
 
