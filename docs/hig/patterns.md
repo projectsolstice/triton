@@ -1,75 +1,73 @@
 # Triton HIG — Patterns & Component Selection
 
-Choose components by **user intent**, not by habit. Every row maps to `triton-kit` — and marks known gaps where a component does not exist yet so you don’t fake it with a bad substitute.
+Choose components by **user intent**, not by habit. Every row maps to `triton-kit` — prioritizing the **desktop-first Libadwaita-class layer** (items marked *(Phase 2)* are being built in `#113`, `#105–#108` right on top of Phase 1 engine primitives; do not invent surface-local workarounds for them).
 
 ---
 
-## 1. Selection & Input
+## 1. Window Skeleton & Navigation
 
-| User intent | Pattern / `triton-kit` | Placement & guidance |
+| User intent | Canonical `triton-kit` primitive | Guidance |
 | --- | --- | --- |
-| **Instant On / Off** (Wi-Fi, Night Light, Auto-connect) | `switch` | Trailing edge of `list_row`. Immediate effect — no Save button. |
-| **2–5 short, static, mutually exclusive options** (`Light / Dark / Auto`, `12h / 24h`) | `segmented` / `segmented_animated` | Trailing (2–3 very short labels) or `.below()` (3–5). Keep cells comfortably wide; stop at 5. |
-| **2 independent filter toggles** (e.g. Tree + All users) | `chip` (`ChipKind::Filter`) / `chip_strip` | Avoid long rows of loose chips for mutually exclusive choice — use `segmented` or a dropdown. |
-| **6+ discrete ordered steps** (long timeout/size ladders) | `slider` (`SliderMode::Stepped`) or Dropdown *(gap)* | `.below()` with `.tabular()` readout. Don’t stuff 6+ options into `segmented`. |
-| **6+ categorical or dynamic items** (Audio device, Resolution, Timezone, Font) | `menu` (short list) or selectable `list_group` / drill-in subpage (rich items, search) | Never cram dynamic hardware/locale lists into `segmented`. *(Kit gap: dedicated `dropdown` / `select` trigger+popover.)* |
-| **Multi-select or deferred form option** | *(Kit gap: `checkbox`)* | Leading edge of row when changes wait for Save/Apply. |
-| **Continuous numeric value** (Volume, Brightness, Scale) | `slider` or `wavy_slider` | Pair with a `.tabular()` readout when precision matters. |
-| **Freeform text, search, or password** | `text_input`, `search_field`, `password_field` | Use `SearchMode::Search` only when it filters results. |
+| **Any standalone desktop app window** | `ApplicationWindow` *(Phase 2 · #113)* | Batteries-included root: `F11` fullscreen, `Tab`/`Shift+Tab` + `:focus-visible`, `Esc` overlay/nav dismiss, `Ctrl+Q`/`Ctrl+W`/`Alt+Left`, CSD drag/maximize/tiling awareness, live Triton theme + `reduce_motion`, and managed overlay host (`ToastOverlay`, `AlertDialog`, `Popover`, `Tooltip`). |
+| **Window top/bottom chrome over scrollable content** | `ToolbarView` + `HeaderBar` *(Phase 2 · #105)* | True 3-slot optical centering (`start`, dead-center `title` or `ViewSwitcher`, `end`). Flat at `scroll = 0`; transitions to frosted scroll-under blur + hairline on scroll. Floating `Glass` HUD mode for full-bleed canvases (VM display, media). |
+| **Comfortable form/reading width** | `Clamp` *(Phase 2 · #105)* | Centered column (`720px` default, configurable) — never hardcode `max_w(720.0)` per page. |
+| **Sidebar + content master-detail** | `SplitView` *(Phase 2 · #106)* | Docked `Material::Mica` sidebar (`primary_container` active pill `NavItem`s, quiet uppercase section headers) beside a solid `surface` content canvas. Auto-collapses to a drill-in stack on `SizeClass::Compact`. Supports trailing inspector pane. *(Replaces `window_sidebar`.)* |
+| **Multi-level drill-in pages** | `NavigationView` *(Phase 2 · #106)* | Push/pop stack with automatic `HeaderBar` back button, `Esc` / `Alt+Left` / mouse-back pop, and interruptible spring slide/fade transitions. |
+| **2–4 top-level peer views in a window** | `ViewSwitcher` / `ViewStack` *(Phase 2 · #105)* | Connected pill-capped switcher centered in `HeaderBar`; adapts cleanly on `SizeClass::Compact`. |
 
 ---
 
-## 2. Actions & Emphasis
+## 2. Preferences, Forms & Input
+
+| User intent | Canonical `triton-kit` primitive | Placement & guidance |
+| --- | --- | --- |
+| **Grouped settings or form section** | `PreferencesPage` + `PreferencesGroup` *(Phase 2 · #107)* | Titled connected squircle card group (`16px` outer / `4px` inner, `2px` gap, 1px top rim, no wireframe border) inside `Clamp`. *(Replaces ad-hoc `list_group` + `section_header` boilerplate in desktop apps.)* |
+| **Clickable row / subpage trigger / info row** | `ActionRow` *(Phase 2 · #107)* | Title, optional subtitle, optional leading icon, trailing widget or chevron; hover-revealed secondary actions. |
+| **Instant On / Off** (Wi-Fi, Night Light, Mica backdrop) | `SwitchRow` *(Phase 2 · #107)* / `switch` | Whole-row click target with M3E checkmark switch (`40×22px`). Immediate effect — no Save button. |
+| **6+ categorical or dynamic choices** (Audio device, Resolution, Timezone) | `ComboRow` *(Phase 2 · #107)* | Inline value trigger opening an engine-anchored `Material::Glass` popover with checkmark selection and keyboard arrow/`Esc` nav. Never cram 6+ options into `segmented`. |
+| **Bounded numeric stepper** (Scale %, Timeout, Port, Cores) | `SpinRow` *(Phase 2 · #107)* | Decrement/increment pill stepper with `Google Sans Flex` `.tabular()` readout (zero monospace). |
+| **Inline text or secret editing in a form** | `EntryRow` / `PasswordRow` *(Phase 2 · #107)*, `text_input`, `text_area`, `search_field`, `password_field` | Full selection, clipboard paste/copy, undo/redo, and `:focus-visible` ring. Use `SearchMode::Search` only when filtering results. |
+| **2–5 contextual details nested under one row** | `ExpanderRow` *(Phase 2 · #107)* | Animated chevron + inline disclosure of indented `surface_container_low` child rows backed by engine widget-local state (`#101`). |
+| **2–5 short, static, mutually exclusive options** (`Light / Dark / Auto`, `Frost / Raised / Flat`) | `segmented` / `segmented_animated` | Trailing (2–3 very short labels) or `.below()` (3–5). Keep cells comfortably wide; stop at 5. |
+| **Multi-select or deferred-save boolean** | `Checkbox` / `CheckRow` *(Phase 2 · #108)* | Use when choices wait for Save/Apply or allow multiple selection (use `SwitchRow` for instant toggles). |
+| **2 independent filter toggles** (e.g. Tree + All users) | `chip` (`ChipKind::Filter`) | Avoid long rows of loose chips for mutually exclusive choice — use `segmented` or `ComboRow`. |
+| **Continuous or stepped numeric slider** (Volume, Brightness) | `slider` or `wavy_slider` | Pair with a `Google Sans Flex` `.tabular()` readout when precision matters. |
+
+---
+
+## 3. Actions & Emphasis
 
 | Intent | `triton-kit` | Rule |
 | --- | --- | --- |
 | Primary commit (Connect, Apply, Save) | `button` (`ButtonTone::Filled`) | At most **one** `Filled` button per dialog, form, or toolbar. |
 | Secondary action (Cancel, Join, Add) | `button` (`ButtonTone::Tonal`) | Pair beside `Filled` or use standalone for non-hero actions. |
-| Low-emphasis inline action (Forget, Reset) | `button` (`ButtonTone::Text`) | Right-aligned inside detail panels or dialogs. |
-| Irreversible / destructive (Delete, Format, Power Off) | `button` (`ButtonTone::Destructive`) | Uses `error_container` — never `Filled`. Confirm only genuinely irreversible actions. |
-| Icon-only toolbar or row action | `icon_button` | `ButtonTone::Veil` on `Glass`/`Thick`; `ButtonTone::Text` on solid surfaces. |
-| Quick-toggle hardware tile (Quick Settings) | `toggle_tile` | Pair icon + label + optional live sublabel; keep grids balanced. |
+| Low-emphasis inline / hover-revealed action (Resync, Inspect, Forget) | `button` (`ButtonTone::Text`) | Right-aligned inside rows, detail panels, or dialogs. |
+| Irreversible / destructive (Delete, Reset, Format, Power Off) | `button` (`ButtonTone::Destructive`) | Uses `error_container` / `on_error_container` — never `Filled`. Confirm only genuinely irreversible actions. |
+| Icon-only toolbar or row action | `icon_button` | `ButtonTone::Veil` on `Glass`/`Thick`; `ButtonTone::Text` on solid surfaces. Pair with `Tooltip`. |
+| Context / overflow menu | `menu` (via engine overlay portal) | Anchored `Material::Glass` popover; keyboard arrow/`Esc` nav; shortcut hints in `Google Sans Flex` (no monospace). |
+| Quick-toggle hardware tile (Quick Settings shell panel) | `toggle_tile` | Shell-only; pair icon + label + optional live sublabel in balanced grids. |
 
 ---
 
-## 3. Navigation, Grouping & Disclosure
+## 4. Data, Feedback, Overlays & Empty States
 
-| Complexity | Pattern / `triton-kit` | Example |
+| Situation | Canonical `triton-kit` primitive | Guidance |
 | --- | --- | --- |
-| Top-level window areas (5–20 sections) | `window_sidebar` (`nav_item`, `section_header(SectionStyle::List)`) + `page_heading` | Settings, System Monitor |
-| Related settings or items | `list_group` + `list_row` (`ListFill::Container` / `Raised` / `Veil`) | Settings sections, device lists |
-| 2–5 contextual details for one row | Inline disclosure inside the same `list_group` | Expanded Wi-Fi details, Join network *(Kit gap: reusable `disclosure_row`)* |
-| Deep config, multi-step edit, or searchable list | Drill-in subpage (`page_heading` with back button) | Shortcuts, Window rules, Displays |
-| Dense tabular metrics | `table_header` + `table_row`, `area_chart`, `chart_card` | System Monitor processes & graphs |
-| Monospace log / serial console | `console_view` | VM serial console drawer, live command/build logs |
-| Blocking confirmation or credentials | `modal_overlay` + `dialog_card` / `confirm_dialog` + `scrim` | Password prompt, destructive confirm |
-| Non-blocking top-bar panel | `panel` / `island` (`Material::Glass`, `ListFill::Veil`) | Quick Settings, Notifications, Centre |
+| **Dense tabular telemetry / processes** | `table_header` + `table_row` (`Density::Compact`), `area_chart`, `chart_card`, `virtual_list` / `virtual_grid` | `Jost` hero numerals + `Google Sans Flex` `.tabular()` columns (zero monospace). Use `virtual_list` for large collections. |
+| **Code, logs, or serial console** | `console_view` | The **only** place `JetBrains Mono` belongs. |
+| **Control explanation & shortcut hint** | `Tooltip` *(Phase 2 · #108)* | Engine-anchored `Material::Glass` pill: delayed first hover, `0ms` instant handoff across adjacent controls, `Google Sans Flex` shortcut badge. |
+| **Non-blocking status or undo feedback** | `ToastOverlay` *(Phase 2 · #108)* | Managed `Material::Glass` pill queue with hover-pause, auto-dismiss, and optional inline action. Never steals focus. |
+| **Blocking confirmation or alert** | `AlertDialog` / `Dialog` *(Phase 2 · #108)* | Managed `Material::Thick` modal over `scrim` with focus trap, `Esc` dismiss, `Jost` title, and `ButtonTone::Destructive` for destructive actions. |
+| **Empty, welcome, or error state** | `StatusPage` *(Phase 2 · #108)* | Centered icon container, `Jost` heading, concise description, optional `Filled`/`Tonal` actions. *(Supersedes `empty_state` for full pages.)* |
+| **Progress & loading** | `loading_state` / `wavy_ring` / `wavy_progress` | Static sculptural wave at rest (0fps); freezes cleanly under `reduce_motion`. |
+| **Shell hardware feedback & panels** | OSD `island` + `wavy_progress`, `panel` (`Material::Glass`, `ListFill::Veil`), `toast_card` | Expressive Shell surfaces only; keep desktop apps on `ToastOverlay` and `ApplicationWindow`. |
 
 ---
 
-## 4. Feedback, Progress & Empty States
+## 5. Remaining Gaps (Post–Phase 1)
 
-| Situation | Pattern / `triton-kit` | Guidance |
-| --- | --- | --- |
-| Instant hardware feedback (Volume, Brightness, Layout) | OSD `island` + `wavy_progress` | Auto-hides cleanly; rests at 0fps when settled. |
-| Background event or completion | `toast_card` | Never steals focus; actions use `Tonal`/`Text`. |
-| Short wait (`< 5s`) | `loading_state` / `wavy_ring` | Finishes smoothly or fades out when done. |
-| Known-progress transfer/install | `wavy_progress(Determinate)` | Static sculptural wave at rest (0fps); ripples on change. |
-| Unknown-duration ongoing work | `wavy_progress(Indeterminate)` | Freezes cleanly under `reduce_motion`. |
-| Empty collection | `empty_state` | Outlined `TritonSymbols` icon + concise `TITLE_M` + optional `BODY_S` hint. |
+Phase 1 engine fundamentals (keyed widget state, anchored overlay portal, focus traversal & `:focus-visible`, scroll-edge & `SizeClass`, clipboard/text editing/`TextArea`, per-element cursors & XDG portals, and `virtual_list`/`virtual_grid`) are complete. Remaining tracked gaps:
 
----
-
-## 5. Known Kit & Engine Gaps
-
-Track real missing building blocks here so agents recognize them instead of inventing surface-local workarounds. Delete an entry as soon as the primitive lands and callers are migrated:
-
-- **`triton-kit`: `dropdown` / `select`** — trigger button + anchored `menu` popover for 6+ categorical choices.
-- **`triton-kit`: `checkbox`** — multi-select / deferred-save boolean control.
-- **`triton-kit`: `tooltip`** — delayed first hover, instant subsequent hovers (`0ms` swap across adjacent controls).
-- **`triton-kit`: `app_icon_button`** — image-backed app launcher button with middle-click, secondary-click, drag-to-reorder, and magnification support (currently composed in `surfaces/dock`).
-- **`triton-kit`: `disclosure_row`** — standardized expandable list row with animated chevron and aligned detail rail.
-- **`triton-kit`: `reorder_list` / `reorder_grid`** — styled drag-to-reorder row/tile chrome with animated drop slots (coordinate math is shared in `triton_engine::ui::reorder`).
-- **`triton-engine`: anchored overlay placement** — automatic viewport-clamped positioning relative to a trigger key so popovers/menus don’t hand-roll coordinates (use `Rect::popover` + `measure_tree_keyed` with a stable per-site `NodeKey` when measuring unkeyed trees across frames, or `measure_tree` when the root already has a unique `.id(...)`, until keyed anchoring lands).
-- **`triton-engine`: `Element::track_pointer()`** — opt-in continuous pointer tracking for smooth pointer-driven effects (such as Dock bell-curve magnification) that still rest at 0fps when the pointer is stationary or absent.
-- **`triton-engine`: scroll-edge fade** — soft top/bottom gradient mask when scrollable content passes beneath floating chrome.
+- **Phase 2 (`triton-kit` — `#113`, `#105–#108`):** `ApplicationWindow`, `ToolbarView`, `HeaderBar`, `Clamp`, `ViewSwitcher`, `SplitView`, `NavigationView`, `PreferencesPage`/`PreferencesGroup` + typed rows (`ActionRow`, `SwitchRow`, `ComboRow`, `SpinRow`, `EntryRow`, `PasswordRow`, `ExpanderRow`), `Tooltip`, `Checkbox`/`CheckRow`, `StatusPage`, `ToastOverlay`, `AlertDialog`.
+- **Phase 5 (`triton-engine` / `triton-kit` — `#117–#120`):** Multi-window `DesktopApp` host & `AboutDialog`, Wayland `xdg_popup` for overflowing menus/tooltips, kinetic touchpad physics & resizable `SplitView` panes, native AT-SPI accessibility bridge (AccessKit).
+- **Shell-specific gaps:** `app_icon_button` (Dock), `reorder_list`/`reorder_grid` chrome, `Element::track_pointer()` (Dock magnification).

@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phase 0 — Futura Desktop Visual Balance</title>
+<script src="./_runtime/react.js"></script>
+<script src="./_runtime/react-dom.js"></script>
+<script src="./_runtime/support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:wght@400..700&family=Jost:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Phase 0 (#121) locked visual direction:
+ * - Dial: B · Balanced Futura (Libadwaita structure + Triton 16px/4px grouped rows, 2px gap, pill->10px press)
+ * - Window chrome: Mica sidebar + solid content canvas + frosted scroll-under HeaderBar; settles opaque/desaturated when unfocused
+ * - Typography & density: Jost headings/hero numerals + Google Sans Flex .tabular() everywhere (zero monospace in UI chrome);
+ *   Default (48px min row / 44px HeaderBar) and Compact (38px min row / 38px HeaderBar)
+ * - Surface craft: tonal elevation + 1px directional top rim highlight + hover-revealed secondary row actions
+ */
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; font-family: 'Google Sans Flex', system-ui, -apple-system, sans-serif; }
+.board {
+  position: relative;
+  width: 1646px;
+  height: 1029px;
+  overflow: hidden;
+  background: #0d1d3a;
+  color: #E2E2E9;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr auto;
+  gap: 28px;
+  padding: 48px 56px 40px;
+}
+.wall {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.col-wrap { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.badge-row { display: flex; align-items: center; gap: 10px; }
+.pill-tag {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: rgba(17, 19, 24, 0.80);
+  backdrop-filter: blur(20px);
+  color: #E2E2E9;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+.pill-tag.primary { background: #B0C6FF; color: #002D6E; border: 0; }
+
+.win {
+  flex: 1;
+  min-height: 0;
+  border-radius: 20px;
+  overflow: hidden;
+  display: flex;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.10);
+  --primary: #B0C6FF;
+  --on-primary: #002D6E;
+  --primary-container: #00429B;
+  --on-primary-container: #D9E2FF;
+  --secondary-container: #3F4759;
+  --on-secondary-container: #DBE2F9;
+  --tertiary: #FFB59B;
+  --error-container: #93000A;
+  --on-error-container: #FFDAD6;
+  --surface: #111318;
+  --surface-low: #191C20;
+  --surface-container: #1D2024;
+  --surface-high: #282A2F;
+  --surface-highest: #33353A;
+  --on-surface: #E2E2E9;
+  --on-surface-variant: #C4C6D0;
+  --outline: #8E9099;
+  --outline-variant: rgba(255, 255, 255, 0.08);
+  --rim: rgba(255, 255, 255, 0.09);
+  --mica: rgba(25, 28, 32, 0.72);
+  --header-scrolled: rgba(25, 28, 32, 0.82);
+  --glass: rgba(40, 42, 47, 0.78);
+  color: var(--on-surface);
+}
+.win.light {
+  box-shadow: 0 22px 54px rgba(15, 20, 35, 0.28), 0 0 0 1px rgba(25, 27, 32, 0.10);
+  --primary: #2F5AC0;
+  --on-primary: #FFFFFF;
+  --primary-container: #D9E2FF;
+  --on-primary-container: #001945;
+  --secondary-container: #DBE2F9;
+  --on-secondary-container: #131C2B;
+  --tertiary: #8C4A2B;
+  --error-container: #FFDAD6;
+  --on-error-container: #410002;
+  --surface: #F7F7FC;
+  --surface-low: #EFEFF7;
+  --surface-container: #FFFFFF;
+  --surface-high: #E8E9F1;
+  --surface-highest: #DFE0EA;
+  --on-surface: #191B20;
+  --on-surface-variant: #50535D;
+  --outline: #74777F;
+  --outline-variant: rgba(25, 27, 32, 0.08);
+  --rim: rgba(255, 255, 255, 0.80);
+  --mica: rgba(242, 243, 250, 0.80);
+  --header-scrolled: rgba(247, 247, 252, 0.86);
+  --glass: rgba(248, 249, 254, 0.88);
+}
+.sidebar {
+  width: 210px;
+  flex: none;
+  background: var(--mica);
+  backdrop-filter: blur(48px) saturate(1.4);
+  border-right: 1px solid var(--outline-variant);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px;
+  gap: 3px;
+}
+.sb-title { font-weight: 600; font-size: 14px; padding: 6px 10px 12px; display: flex; align-items: center; justify-content: space-between; }
+.sb-sec { font-size: 10.5px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--on-surface-variant); opacity: 0.72; padding: 12px 10px 4px; }
+.nav { height: 36px; border-radius: 999px; padding: 0 12px; display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 500; color: var(--on-surface-variant); }
+.nav.on { background: var(--primary-container); color: var(--on-primary-container); font-weight: 600; }
+.main { flex: 1; background: var(--surface); display: flex; flex-direction: column; position: relative; overflow: hidden; }
+.hb {
+  height: 44px;
+  flex: none;
+  padding: 0 14px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  border-bottom: 1px solid transparent;
+}
+.hb.scrolled {
+  background: var(--header-scrolled);
+  backdrop-filter: blur(22px) saturate(1.3);
+  border-bottom-color: var(--outline-variant);
+}
+.hb-t { justify-self: center; font-size: 13.5px; font-weight: 600; }
+.content { flex: 1; padding: 18px 24px; display: flex; flex-direction: column; gap: 18px; }
+.h1 { font-family: 'Jost', 'Google Sans Flex', sans-serif; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin: 0; }
+.desc { font-size: 12.5px; color: var(--on-surface-variant); margin: 3px 0 0; }
+.g-title { font-size: 12px; font-weight: 600; color: var(--on-surface-variant); padding: 0 12px 6px; }
+.rows { display: flex; flex-direction: column; gap: 2px; border-radius: 16px; overflow: hidden; }
+.row {
+  min-height: 48px;
+  padding: 9px 14px;
+  background: var(--surface-container);
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-shadow: inset 0 1px 0 var(--rim);
+}
+.rows > .row:first-child { border-top-left-radius: 16px; border-top-right-radius: 16px; }
+.rows > .row:last-child { border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
+.rt { font-size: 13px; font-weight: 500; }
+.rs { font-size: 11.5px; color: var(--on-surface-variant); margin-top: 1px; }
+.sw { width: 40px; height: 22px; border-radius: 999px; background: var(--primary); position: relative; margin-left: auto; flex: none; }
+.sw::after { content: ""; position: absolute; right: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--on-primary); }
+.seg { display: inline-flex; gap: 2px; margin-left: auto; }
+.seg span { height: 26px; padding: 0 10px; border-radius: 4px; background: var(--surface-high); color: var(--on-surface-variant); font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; }
+.seg span:first-child { border-radius: 13px 4px 4px 13px; }
+.seg span:last-child { border-radius: 4px 13px 13px 4px; }
+.seg span.on { background: var(--primary); color: var(--on-primary); }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.mcard { background: var(--surface-container); border-radius: 16px; padding: 12px 14px; box-shadow: inset 0 1px 0 var(--rim); }
+.mval { font-family: 'Jost', sans-serif; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.msub { font-size: 11px; color: var(--on-surface-variant); font-variant-numeric: tabular-nums; }
+.footer-specs {
+  position: relative;
+  z-index: 1;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+.spec {
+  background: rgba(17, 19, 24, 0.82);
+  backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 16px;
+  padding: 14px 18px;
+}
+.spec-k { font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: #B0C6FF; }
+.spec-v { font-size: 15px; font-weight: 600; margin-top: 4px; }
+.spec-d { font-size: 12.5px; color: #C4C6D0; margin-top: 3px; }
+</style>
+</helmet>
+<div class="board">
+  <img class="wall" src="./assets/wallpaper.jpg" alt="">
+
+  <!-- Dark · Default Density (Settings / Preferences) -->
+  <div class="col-wrap">
+    <div class="badge-row">
+      <span class="pill-tag primary">B · Balanced Futura (Locked Default)</span>
+      <span class="pill-tag">Dark · Default Density (48px rows / 44px HeaderBar)</span>
+    </div>
+    <div class="win">
+      <aside class="sidebar">
+        <div class="sb-title"><span>Settings</span></div>
+        <div class="sb-sec">Desktop</div>
+        <div class="nav on">Appearance</div>
+        <div class="nav">Processes</div>
+        <div class="nav">Extensions</div>
+        <div class="sb-sec">System</div>
+        <div class="nav">Network</div>
+        <div class="nav">Displays</div>
+        <div class="nav">Power</div>
+      </aside>
+      <main class="main">
+        <header class="hb scrolled"><div></div><div class="hb-t">Appearance</div><div></div></header>
+        <div class="content">
+          <div>
+            <h1 class="h1">Appearance</h1>
+            <p class="desc">Libadwaita structure with Futura 16px/4px connected squircles, Mica sidebar, and frosted scroll-under HeaderBar.</p>
+          </div>
+          <div>
+            <div class="g-title">Materials &amp; Window Chrome</div>
+            <div class="rows">
+              <div class="row"><div><div class="rt">Mica Sidebar Backdrop</div><div class="rs">Samples wallpaper; settles opaque when unfocused</div></div><div class="sw"></div></div>
+              <div class="row"><div><div class="rt">Header Style</div><div class="rs">Transitions on scroll-under</div></div><div class="seg"><span class="on">Frost</span><span>Raised</span><span>Flat</span></div></div>
+              <div class="row"><div><div class="rt">Interface Scale</div><div class="rs">SpinRow · tabular numerals</div></div><span style="margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums">125%</span></div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Light · Compact Density (System Monitor / Data-heavy) -->
+  <div class="col-wrap">
+    <div class="badge-row">
+      <span class="pill-tag">Light · Compact Density (38px rows / 38px HeaderBar)</span>
+      <span class="pill-tag">Zero monospace in UI chrome</span>
+    </div>
+    <div class="win light">
+      <aside class="sidebar">
+        <div class="sb-title"><span>Monitor</span></div>
+        <div class="sb-sec">Telemetry</div>
+        <div class="nav on">Processes</div>
+        <div class="nav">Resources</div>
+        <div class="nav">Storage</div>
+      </aside>
+      <main class="main">
+        <header class="hb"><div></div><div class="hb-t">Processes</div><div></div></header>
+        <div class="content">
+          <div>
+            <h1 class="h1">Processes</h1>
+            <p class="desc">Jost display hero numerals + Google Sans Flex tabular columns.</p>
+          </div>
+          <div class="metrics">
+            <div class="mcard"><div class="rs">CPU</div><div class="mval">14.2%</div><div class="msub">3.84 GHz · 48 °C</div></div>
+            <div class="mcard"><div class="rs">Memory</div><div class="mval">9.4 GB</div><div class="msub">of 32.0 GB</div></div>
+            <div class="mcard"><div class="rs">GPU</div><div class="mval">6.1%</div><div class="msub">1.2 GB VRAM</div></div>
+          </div>
+          <div class="rows">
+            <div class="row" style="min-height:38px"><span class="rt">triton-shell</span><span style="margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600">3.4% · 142 MB</span></div>
+            <div class="row" style="min-height:38px"><span class="rt">niri</span><span style="margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600">2.1% · 88 MB</span></div>
+            <div class="row" style="min-height:38px"><span class="rt">rust-analyzer</span><span style="margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600">6.8% · 1.84 GB</span></div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Locked Phase 0 Decisions -->
+  <div class="footer-specs">
+    <div class="spec"><div class="spec-k">1 · Desktop Dial</div><div class="spec-v">Balanced Futura (16px / 4px)</div><div class="spec-d">2px intra-group gap, pill→10px press morph, primary_container active nav pill.</div></div>
+    <div class="spec"><div class="spec-k">2 · Blur &amp; Materials</div><div class="spec-v">Mica Sidebar + Scroll Frost</div><div class="spec-d">Solid content canvas; Mica settles opaque &amp; accents soften when unfocused.</div></div>
+    <div class="spec"><div class="spec-k">3 · Typography &amp; Density</div><div class="spec-v">Jost + Google Sans Flex</div><div class="spec-d">.tabular() everywhere, zero monospace in UI chrome. Default (48px) &amp; Compact (38px).</div></div>
+    <div class="spec"><div class="spec-k">4 · Surface Craft</div><div class="spec-v">Tonal + 1px Top Rim</div><div class="spec-d">Concentric radii, directional top rim instead of wireframe borders, hover disclosure.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1646,"height":1029}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
