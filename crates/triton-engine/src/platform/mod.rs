@@ -243,6 +243,8 @@ struct SurfaceHost<A: ShellApp> {
     configured: bool,
     window_focused: bool,
     window_tiled: bool,
+    window_fullscreen: bool,
+    window_maximized: bool,
     frame_pending: bool,
     needs_redraw: bool,
     interaction: InteractionState,
@@ -954,6 +956,32 @@ impl<A: ShellApp> Runtime<A> {
                         }
                     }
                 }
+                AppCommand::SetMaximized(id, maximized) => {
+                    if let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        if maximized {
+                            window.set_maximized();
+                        } else {
+                            window.unset_maximized();
+                        }
+                    }
+                }
+                AppCommand::MinimizeWindow(id) => {
+                    if let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        window.set_minimized();
+                    }
+                }
+                AppCommand::StartWindowMove(id) => {
+                    if let (Some(seat), Some((serial, _))) = (&self.seat, &self.last_input)
+                        && let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        window.move_(seat, *serial);
+                    }
+                }
                 AppCommand::SetReduceMotion(enabled) => {
                     if self.reduce_motion != enabled {
                         self.reduce_motion = enabled;
@@ -1232,6 +1260,54 @@ impl<A: ShellApp> Runtime<A> {
                         host.interaction.request_scroll_into_view(key);
                         dirty = true;
                     }
+                }
+                EngineAction::StartWindowMove => {
+                    if let (Some(seat), Some((serial, _))) = (&self.seat, &self.last_input)
+                        && let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        window.move_(seat, *serial);
+                    }
+                }
+                EngineAction::ToggleMaximized => {
+                    if let Some(host) = self.hosts.get_mut(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        let next = !host.window_maximized;
+                        host.window_maximized = next;
+                        if next {
+                            window.set_maximized();
+                        } else {
+                            window.unset_maximized();
+                        }
+                        dirty = true;
+                    }
+                }
+                EngineAction::ToggleFullscreen => {
+                    if let Some(host) = self.hosts.get_mut(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        let next = !host.window_fullscreen;
+                        host.window_fullscreen = next;
+                        if next {
+                            window.set_fullscreen(None);
+                        } else {
+                            window.unset_fullscreen();
+                        }
+                        dirty = true;
+                    }
+                }
+                EngineAction::MinimizeWindow => {
+                    if let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        window.set_minimized();
+                    }
+                }
+                EngineAction::CloseWindow => {
+                    let cmds = self.app.on_close_requested(id, now);
+                    self.flush_app_commands(cmds, qh, "close_action");
+                    dirty = true;
                 }
             }
         }

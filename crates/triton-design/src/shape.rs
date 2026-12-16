@@ -77,6 +77,70 @@ pub struct Size {
 
 pub const SIZE: Size = tokens::SIZE;
 
+/// Desktop UI density tier (HIG Foundations §3).
+///
+/// - [`Density::Default`]: Settings, Preferences, forms, browsers (`44px`
+///   `HeaderBar`, `48px` minimum row height, `34px` nav items, `16px` group gap).
+/// - [`Density::Compact`]: Data-heavy desktop apps such as System Monitor,
+///   Files, or Crucible (`38px` `HeaderBar`, `38px` minimum row height, `30px`
+///   nav items, `12px` group gap).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Density {
+    #[default]
+    Default,
+    Compact,
+}
+
+impl Density {
+    /// Height of a desktop `HeaderBar` in logical px.
+    pub const fn header_bar(self) -> f32 {
+        match self {
+            Self::Default => 44.0,
+            Self::Compact => 38.0,
+        }
+    }
+
+    /// Minimum height of a grouped preferences/list row in logical px.
+    pub const fn row_min(self) -> f32 {
+        match self {
+            Self::Default => SIZE.list_row_min,
+            Self::Compact => 38.0,
+        }
+    }
+
+    /// Height of a sidebar navigation item in logical px.
+    pub const fn nav_item(self) -> f32 {
+        match self {
+            Self::Default => 34.0,
+            Self::Compact => 30.0,
+        }
+    }
+
+    /// Standard inline control height (buttons, inputs, steppers) in logical px.
+    pub const fn control(self) -> f32 {
+        match self {
+            Self::Default => SIZE.control_m,
+            Self::Compact => SIZE.control_s,
+        }
+    }
+
+    /// Vertical gap between sibling `PreferencesGroup` sections in logical px.
+    pub const fn group_gap(self) -> f32 {
+        match self {
+            Self::Default => SPACE[3], // 16px
+            Self::Compact => SPACE[2], // 12px
+        }
+    }
+
+    /// Horizontal inset inside rows and headers in logical px.
+    pub const fn pad_x(self) -> f32 {
+        match self {
+            Self::Default => 14.0,
+            Self::Compact => 12.0,
+        }
+    }
+}
+
 /// Per-corner radii for item `index` of `count` in a grouped list: outer corners on
 /// the ends, inner corners between rows. Order: top-left, top-right, bottom-right,
 /// bottom-left.

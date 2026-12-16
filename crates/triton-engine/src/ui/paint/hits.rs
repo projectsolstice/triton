@@ -178,6 +178,7 @@ pub(super) fn record_hit<M>(
             on_pointer_down_local: h.on_pointer_down_local,
             on_secondary_click: h.on_secondary_click,
             on_middle_click: h.on_middle_click,
+            on_back_click: h.on_back_click,
             on_drag_gesture: h.on_drag_gesture,
             on_drag_local: h.on_drag_local,
             on_key: h.on_key,

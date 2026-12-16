@@ -22,22 +22,33 @@
 
 #![forbid(unsafe_code)]
 
+mod app_window;
 mod button;
 mod chart;
 mod chrome;
 mod console;
 mod control;
+mod feedback;
 mod input;
 pub mod metric;
+mod navigation;
 mod overlay;
 mod picker;
 mod power_menu;
+mod preferences;
 mod progress;
 mod surface;
 mod table;
 mod theme;
 mod toast;
+mod toolbar;
 mod window;
+
+pub use app_window::{
+    ApplicationHost, ApplicationWindow, HostTimer, LiveThemeWatcher, TritonApp, WindowShortcuts,
+    application_window, run_triton_app,
+};
+pub use triton_design::shape::Density;
 
 pub use button::{
     Button, ButtonSize, ButtonTone, Chip, ChipKind, IconButton, SegmentedItem, SegmentedStyle,
@@ -50,14 +61,30 @@ pub use chrome::{
 };
 pub use console::{ConsoleLevel, ConsoleLine, ConsoleView, console_view};
 pub use control::{Slider, SliderMode, SliderOptions, SliderSurface, Switch, slider, switch};
+pub use feedback::{
+    AlertAction, AlertDialog, CheckRow, CheckState, Checkbox, StatusPage, StatusTone,
+    TOAST_DEFAULT_TIMEOUT, TOOLTIP_HANDOFF_WINDOW, TOOLTIP_OPEN_DELAY, Toast, ToastQueue, Tooltip,
+    check_row, checkbox, is_toast_hovered, status_page, with_alert_dialog, with_dialog,
+    with_toast_overlay, with_tooltip,
+};
 pub use input::{
     CapsHint, PasswordField, PasswordStatus, PasswordStyle, SearchField, SearchHeader,
     SelectableTextState, TextArea, TextInput, TextInputAction, TextInputState, caps_lock_chip,
     password_field, search_field, search_header, selectable_text, text_area, text_input,
 };
+pub use navigation::{
+    NavigationStack, NavigationView, SPLIT_INSPECTOR_WIDTH, SPLIT_SIDEBAR_WIDTH, SplitNavItem,
+    SplitView, navigation_view, split_nav_item, split_section_header, split_view,
+    split_view_show_sidebar,
+};
 pub use overlay::{Menu, MenuEntry, MenuItem, menu, menu_rows};
 pub use picker::{PickerRow, picker_disc, picker_row};
 pub use power_menu::{PowerCellTone, PowerItem, power_menu};
+pub use preferences::{
+    ActionRow, ComboRow, EntryRow, ExpanderRow, PasswordRow, PreferencesGroup, PreferencesPage,
+    SpinRow, SwitchRow, action_row, combo_row, entry_row, expander_row, password_row,
+    preferences_group, preferences_page, spin_row, switch_row,
+};
 pub use progress::{Progress, WavySlider, level_meter, wavy_progress, wavy_ring, wavy_slider};
 pub use surface::{
     ConfirmDialog, DialogCard, ListFill, ListRow, Orientation, ReflowStack, ScrollArea,
@@ -68,6 +95,10 @@ pub use surface::{
 pub use table::{SortDir, TableColumn, TableDensity, TableRow, table_header, table_row};
 pub use theme::{MaterialExt, MotionExt, StateLayerExt, Theme};
 pub use toast::{ToastCard, ToastIdentity, ToastVariant, toast_card};
+pub use toolbar::{
+    CLAMP_DEFAULT_WIDTH, Clamp, FullscreenChrome, HeaderBar, ToolbarStyle, ToolbarView,
+    ViewSwitcher, ViewSwitcherItem, clamp, header_bar, toolbar_view, view_stack, view_switcher,
+};
 pub use window::{NavItem, WindowSidebar, nav_item, page_heading, window_sidebar};
 
 use triton_engine::ui::NodeKey;

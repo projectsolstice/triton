@@ -25,6 +25,16 @@ pub enum EngineAction {
     SetFocus(Option<NodeKey>),
     /// Scroll enclosing scroll containers to bring `NodeKey` into view.
     ScrollIntoView(NodeKey),
+    /// Begin an interactive compositor window move (`xdg_toplevel::move_`).
+    StartWindowMove,
+    /// Toggle maximized state on the current desktop window.
+    ToggleMaximized,
+    /// Toggle fullscreen state on the current desktop window.
+    ToggleFullscreen,
+    /// Minimize the current desktop window (`xdg_toplevel::set_minimized`).
+    MinimizeWindow,
+    /// Request closing the current desktop window (routes through `on_close_requested`).
+    CloseWindow,
 }
 
 /// Typed, per-[`NodeKey`] ephemeral widget state store owned by each surface.
@@ -193,6 +203,34 @@ impl LocalEventCtx<'_> {
     pub fn scroll_into_view(&mut self, key: NodeKey) {
         self.interaction.request_scroll_into_view(key);
         self.actions.push(EngineAction::ScrollIntoView(key));
+        self.dirty = true;
+    }
+
+    /// Begin an interactive CSD window drag-to-move on the current toplevel.
+    pub fn start_window_move(&mut self) {
+        self.actions.push(EngineAction::StartWindowMove);
+    }
+
+    /// Toggle maximized state on the current toplevel window.
+    pub fn toggle_maximized(&mut self) {
+        self.actions.push(EngineAction::ToggleMaximized);
+        self.dirty = true;
+    }
+
+    /// Toggle fullscreen state on the current toplevel window.
+    pub fn toggle_fullscreen(&mut self) {
+        self.actions.push(EngineAction::ToggleFullscreen);
+        self.dirty = true;
+    }
+
+    /// Minimize the current toplevel window.
+    pub fn minimize_window(&mut self) {
+        self.actions.push(EngineAction::MinimizeWindow);
+    }
+
+    /// Request closing the current toplevel window.
+    pub fn close_window(&mut self) {
+        self.actions.push(EngineAction::CloseWindow);
         self.dirty = true;
     }
 }

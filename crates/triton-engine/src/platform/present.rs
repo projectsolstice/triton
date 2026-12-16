@@ -44,6 +44,8 @@ impl<A: ShellApp> Runtime<A> {
                 scale,
                 window_focused: host.window_focused,
                 window_tiled: host.window_tiled,
+                window_fullscreen: host.window_fullscreen,
+                window_maximized: host.window_maximized,
                 interaction: &host.interaction,
                 state: &mut host.widget_state,
                 scope: None,

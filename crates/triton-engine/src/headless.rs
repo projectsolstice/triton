@@ -40,6 +40,11 @@ pub struct HeadlessSession<M> {
     reduce_motion: bool,
     window_focused: bool,
     window_tiled: bool,
+    window_fullscreen: bool,
+    window_maximized: bool,
+    close_requested: bool,
+    move_requests: u32,
+    minimize_requests: u32,
     interaction: InteractionState,
     widget_state: WidgetStateStore,
     clipboard: Option<String>,
@@ -74,6 +79,11 @@ impl<M> HeadlessSession<M> {
             reduce_motion: false,
             window_focused: true,
             window_tiled: false,
+            window_fullscreen: false,
+            window_maximized: false,
+            close_requested: false,
+            move_requests: 0,
+            minimize_requests: 0,
             interaction: InteractionState::default(),
             widget_state: WidgetStateStore::new(),
             clipboard: None,
@@ -135,6 +145,34 @@ impl<M> HeadlessSession<M> {
 
     pub fn set_window_tiled(&mut self, tiled: bool) {
         self.window_tiled = tiled;
+    }
+
+    pub fn window_fullscreen(&self) -> bool {
+        self.window_fullscreen
+    }
+
+    pub fn set_window_fullscreen(&mut self, fullscreen: bool) {
+        self.window_fullscreen = fullscreen;
+    }
+
+    pub fn window_maximized(&self) -> bool {
+        self.window_maximized
+    }
+
+    pub fn set_window_maximized(&mut self, maximized: bool) {
+        self.window_maximized = maximized;
+    }
+
+    pub fn close_requested(&self) -> bool {
+        self.close_requested
+    }
+
+    pub fn move_requests(&self) -> u32 {
+        self.move_requests
+    }
+
+    pub fn minimize_requests(&self) -> u32 {
+        self.minimize_requests
     }
 
     pub fn interaction(&self) -> &InteractionState {
@@ -356,6 +394,8 @@ impl<M> HeadlessSession<M> {
             scale: self.scale,
             window_focused: self.window_focused,
             window_tiled: self.window_tiled,
+            window_fullscreen: self.window_fullscreen,
+            window_maximized: self.window_maximized,
             interaction: &self.interaction,
             state: &mut self.widget_state,
             scope: None,
@@ -457,6 +497,24 @@ impl<M> HeadlessSession<M> {
                 }
                 EngineAction::ScrollIntoView(key) => {
                     self.interaction.request_scroll_into_view(key);
+                    dirty = true;
+                }
+                EngineAction::StartWindowMove => {
+                    self.move_requests += 1;
+                }
+                EngineAction::ToggleMaximized => {
+                    self.window_maximized = !self.window_maximized;
+                    dirty = true;
+                }
+                EngineAction::ToggleFullscreen => {
+                    self.window_fullscreen = !self.window_fullscreen;
+                    dirty = true;
+                }
+                EngineAction::MinimizeWindow => {
+                    self.minimize_requests += 1;
+                }
+                EngineAction::CloseWindow => {
+                    self.close_requested = true;
                     dirty = true;
                 }
             }

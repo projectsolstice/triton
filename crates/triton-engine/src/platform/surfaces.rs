@@ -400,6 +400,8 @@ impl<A: ShellApp> Runtime<A> {
                 configured: false,
                 window_focused: true,
                 window_tiled: false,
+                window_fullscreen: false,
+                window_maximized: false,
                 frame_pending: false,
                 needs_redraw: true,
                 interaction: InteractionState {
