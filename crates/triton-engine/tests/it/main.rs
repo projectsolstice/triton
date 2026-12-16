@@ -1,6 +1,7 @@
 //! Every integration test of `triton-engine` in one binary: one link instead of one per file.
 
 mod bench_scroll;
+mod desktop_fundamentals;
 mod headless;
 mod layout_and_draw;
 mod motion;

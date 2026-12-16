@@ -51,9 +51,9 @@ pub use chrome::{
 pub use console::{ConsoleLevel, ConsoleLine, ConsoleView, console_view};
 pub use control::{Slider, SliderMode, SliderOptions, SliderSurface, Switch, slider, switch};
 pub use input::{
-    CapsHint, PasswordField, PasswordStatus, PasswordStyle, SearchField, SearchHeader, TextInput,
-    TextInputAction, TextInputState, caps_lock_chip, password_field, search_field, search_header,
-    text_input,
+    CapsHint, PasswordField, PasswordStatus, PasswordStyle, SearchField, SearchHeader,
+    SelectableTextState, TextArea, TextInput, TextInputAction, TextInputState, caps_lock_chip,
+    password_field, search_field, search_header, selectable_text, text_area, text_input,
 };
 pub use overlay::{Menu, MenuEntry, MenuItem, menu, menu_rows};
 pub use picker::{PickerRow, picker_disc, picker_row};

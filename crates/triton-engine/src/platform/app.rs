@@ -13,7 +13,10 @@ use crate::anim::Animator;
 use crate::error::EngineError;
 use crate::image::ImageStore;
 use crate::text::TextEngine;
-use crate::ui::{BuiltFrame, Chord, Element, InteractionState, Modifiers, RawInputEvent};
+use crate::ui::{
+    BuiltFrame, Chord, Element, InteractionState, Modifiers, NodeKey, RawInputEvent, ScrollMetrics,
+    WidgetStateStore,
+};
 
 /// Surface sizing policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,12 +285,46 @@ pub struct SurfaceMetrics {
     pub interval_ms_max: f64,
 }
 
+/// Responsive horizontal window size class (Libadwaita / M3 breakpoints).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SizeClass {
+    /// Narrow / mobile / single-column tiled (`< 600` logical px).
+    Compact,
+    /// Medium / half-tiled (`600..960` logical px).
+    Medium,
+    /// Wide / desktop (`>= 960` logical px).
+    Expanded,
+}
+
+impl SizeClass {
+    /// Classify a logical window width in px into [`SizeClass`].
+    pub fn from_width(width: u32) -> Self {
+        if width < 600 {
+            Self::Compact
+        } else if width < 960 {
+            Self::Medium
+        } else {
+            Self::Expanded
+        }
+    }
+}
+
 /// Context passed into [`ShellApp::view`].
 pub struct ViewContext<'a> {
     pub now: Instant,
     pub logical_size: (u32, u32),
     pub scale: f32,
+    /// Whether this window/surface currently has focus (activated toplevel or
+    /// keyboard focus). Used for Mica focus-settling and active chrome state.
+    pub window_focused: bool,
+    /// Whether this window is tiled by the compositor (`xdg_toplevel` tiled
+    /// state). Used by CSD chrome to adapt corner radii and window controls.
+    pub window_tiled: bool,
     pub interaction: &'a InteractionState,
+    /// Per-surface keyed widget-local ephemeral state store (GC'd on unmount).
+    pub state: &'a mut WidgetStateStore,
+    /// Current hierarchical scope prefix for [`Self::scope`] / [`Self::key`].
+    pub scope: Option<NodeKey>,
     pub text: &'a mut TextEngine,
     pub anim: &'a mut Animator,
     /// CPU-side image registry; views can inspect [`ImageStore::dimensions`]
@@ -308,6 +345,84 @@ impl ViewContext<'_> {
             anim: self.anim,
         }
     }
+
+    /// Push a hierarchical key scope for the duration of `f` so nested widgets
+    /// derive collision-free [`NodeKey`]s via [`Self::key`] without threading
+    /// manual string prefixes.
+    pub fn scope<R>(&mut self, segment: impl Hash, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.scope;
+        self.scope = Some(match prev {
+            Some(parent) => parent.child(segment),
+            None => NodeKey::from_hash(segment),
+        });
+        let out = f(self);
+        self.scope = prev;
+        out
+    }
+
+    /// Derive a [`NodeKey`] scoped under the current [`Self::scope`] stack.
+    pub fn key(&self, part: impl Hash) -> NodeKey {
+        match self.scope {
+            Some(parent) => parent.child(part),
+            None => NodeKey::from_hash(part),
+        }
+    }
+
+    /// Access (and default-initialize) typed widget-local state for `key`.
+    pub fn state<T: Default + 'static>(&mut self, key: impl Into<NodeKey>) -> &mut T {
+        self.state.get_or_default(key.into())
+    }
+
+    /// Access (and initialize with `init`) typed widget-local state for `key`.
+    pub fn state_or<T: 'static>(
+        &mut self,
+        key: impl Into<NodeKey>,
+        init: impl FnOnce() -> T,
+    ) -> &mut T {
+        self.state.get_or_insert_with(key.into(), init)
+    }
+
+    /// Access typed widget-local state for a key derived from the current
+    /// [`Self::scope`] and `part`.
+    pub fn scoped_state<T: Default + 'static>(&mut self, part: impl Hash) -> &mut T {
+        let key = self.key(part);
+        self.state.get_or_default(key)
+    }
+
+    /// Access typed widget-local state for a scoped key with a custom initializer.
+    pub fn scoped_state_or<T: 'static>(
+        &mut self,
+        part: impl Hash,
+        init: impl FnOnce() -> T,
+    ) -> &mut T {
+        let key = self.key(part);
+        self.state.get_or_insert_with(key, init)
+    }
+
+    /// Responsive horizontal [`SizeClass`] derived from `self.logical_size.0`.
+    pub fn size_class(&self) -> SizeClass {
+        SizeClass::from_width(self.logical_size.0)
+    }
+
+    /// Current vertical scroll offset of scroll container `key`.
+    pub fn scroll_offset(&self, key: impl Into<NodeKey>) -> f32 {
+        self.interaction.scroll_offset(key.into())
+    }
+
+    /// Live scroll geometry and edge flags for scroll container `key`.
+    pub fn scroll_metrics(&self, key: impl Into<NodeKey>) -> ScrollMetrics {
+        self.interaction.scroll_metrics(key.into())
+    }
+
+    /// Whether scroll container `key` is at the top edge.
+    pub fn is_scrolled_top(&self, key: impl Into<NodeKey>) -> bool {
+        self.interaction.is_scrolled_top(key.into())
+    }
+
+    /// Whether scroll container `key` is at the bottom edge.
+    pub fn is_scrolled_bottom(&self, key: impl Into<NodeKey>) -> bool {
+        self.interaction.is_scrolled_bottom(key.into())
+    }
 }
 
 impl fmt::Debug for ViewContext<'_> {
@@ -315,6 +430,8 @@ impl fmt::Debug for ViewContext<'_> {
         f.debug_struct("ViewContext")
             .field("logical_size", &self.logical_size)
             .field("scale", &self.scale)
+            .field("window_focused", &self.window_focused)
+            .field("window_tiled", &self.window_tiled)
             .finish()
     }
 }
@@ -370,6 +487,10 @@ pub enum AppCommand<Id, Timer> {
     RequestActivation(u64),
     /// Copy plain UTF-8 text to the Wayland clipboard (`wl_data_device` selection).
     CopyClipboard(String),
+    /// Read UTF-8 text from the Wayland clipboard (`wl_data_device` selection
+    /// offer) without blocking the event loop and deliver [`crate::InputEvent::Paste`]
+    /// to the focused element on surface `Id`.
+    RequestClipboardPaste(Id),
     /// Capture raw keyboard and/or pointer input on a surface for an embedded
     /// VM viewport or game (`zwp_pointer_constraints_v1`, `zwp_relative_pointer_v1`,
     /// `zwp_keyboard_shortcuts_inhibit_v1`). While active on a surface, keyboard

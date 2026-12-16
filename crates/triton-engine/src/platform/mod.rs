@@ -36,8 +36,8 @@ use surfaces::{Role, rebuffer_host};
 
 pub use app::{
     AppCommand, EventReceiver, EventSender, FileDropEvent, InputGrab, OutputInfo, SessionLockEvent,
-    ShellApp, SurfaceKind, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec, ViewContext,
-    WidgetContext, WindowSpec, event_channel,
+    ShellApp, SizeClass, SurfaceKind, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec,
+    ViewContext, WidgetContext, WindowSpec, event_channel,
 };
 pub use desktop::{DesktopApp, DesktopShell, DesktopWindow, run_desktop, run_desktop_with_events};
 pub use dnd::parse_uri_list;
@@ -119,7 +119,10 @@ use crate::platform::egl::{Egl, EglSurface};
 use crate::platform::wl_egl::{EglWindow, WlEgl};
 use crate::text::TextEngine;
 use crate::timer::TimerScheduler;
-use crate::ui::{BlurRect, BuiltFrame, InputEvent, InteractionState, Key, LayoutTree, Modifiers};
+use crate::ui::{
+    BlurRect, BuiltFrame, CursorShape, EngineAction, InputEvent, InteractionState, Key, LayoutTree,
+    Modifiers, WidgetStateStore,
+};
 
 /// Re-exported layer-shell enums for safe consumer use without importing SCTK directly.
 pub use smithay_client_toolkit::shell::wlr_layer::{
@@ -238,9 +241,12 @@ struct SurfaceHost<A: ShellApp> {
     buffer: (u32, u32),
     scale: f32,
     configured: bool,
+    window_focused: bool,
+    window_tiled: bool,
     frame_pending: bool,
     needs_redraw: bool,
     interaction: InteractionState,
+    widget_state: WidgetStateStore,
     layout: LayoutTree,
     animator: Animator,
     built: BuiltFrame<A::Message>,
@@ -335,6 +341,10 @@ struct Runtime<A: ShellApp> {
     next_dnd_transfer_id: u64,
     /// Channel delivering parsed dropped file paths from the pipe-reader thread.
     dnd_tx: calloop_channel::SyncSender<DndPayload<A::SurfaceId>>,
+    /// Channel delivering UTF-8 clipboard paste payloads from a non-blocking reader thread.
+    paste_tx: calloop_channel::SyncSender<(A::SurfaceId, String)>,
+    /// Wayland connection handle for flushing clipboard receive pipes immediately.
+    conn: Connection,
     lock_state: SessionLockState,
     lock: LockPhase,
     effect_state: BackgroundEffectState,
@@ -346,6 +356,8 @@ struct Runtime<A: ShellApp> {
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
     /// Last `wl_pointer::enter` `(surface_id, serial)` for hiding/restoring the host cursor.
     pointer_enter_serial: Option<(A::SurfaceId, u32)>,
+    /// Last cursor shape sent to `wp_cursor_shape_device_v1` (avoid redundant requests).
+    last_cursor_shape: Option<Option<CursorShape>>,
     /// Active raw input grab (VM viewport / game capture).
     input_grab: Option<ActiveInputGrab<A::SurfaceId>>,
     /// Typing through an input method (`text-input-v3`), where the
@@ -484,6 +496,15 @@ impl<A: ShellApp> Runtime<A> {
                 }
             })
             .map_err(|e| EngineError::EventLoop(format!("insert dnd channel: {e}")))?;
+        let (paste_tx, paste_rx) = calloop_channel::sync_channel::<(A::SurfaceId, String)>(32);
+        let qh_paste = qh.clone();
+        loop_handle
+            .insert_source(paste_rx, move |event, (), rt: &mut Runtime<A>| {
+                if let calloop_channel::Event::Msg((id, text)) = event {
+                    rt.dispatch_ui_event(id, &InputEvent::Paste(text), &qh_paste);
+                }
+            })
+            .map_err(|e| EngineError::EventLoop(format!("insert paste channel: {e}")))?;
         let lock_state = SessionLockState::new(globals, qh);
         let fs_manager = globals
             .bind::<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, _, _>(
@@ -552,6 +573,8 @@ impl<A: ShellApp> Runtime<A> {
             dnd_pending_offers: HashMap::new(),
             next_dnd_transfer_id: 1,
             dnd_tx,
+            paste_tx,
+            conn: conn.clone(),
             lock_state,
             lock: LockPhase::Unlocked,
             effect_state,
@@ -562,6 +585,7 @@ impl<A: ShellApp> Runtime<A> {
             cursor_shape_manager,
             cursor_shape_device: None,
             pointer_enter_serial: None,
+            last_cursor_shape: None,
             input_grab: None,
             text_input_manager,
             text_input: None,
@@ -603,30 +627,65 @@ impl<A: ShellApp> Runtime<A> {
         })
     }
 
-    pub(super) fn sync_cursor_visibility(&self) {
+    pub(super) fn sync_cursor_visibility(&mut self) {
         let Some((surface_id, serial)) = self.pointer_enter_serial else {
+            self.last_cursor_shape = None;
             return;
         };
         let Some(pointer) = &self.pointer else {
             return;
         };
-        // Only hide the cursor when `wp_cursor_shape_v1` is available to
+        // Only hide/change the cursor when `wp_cursor_shape_v1` is available to
         // restore it cleanly on release; otherwise we could leave the cursor
         // permanently invisible on compositors without cursor-shape support.
         let Some(dev) = &self.cursor_shape_device else {
             return;
         };
-        if self
+        let desired = if self
             .input_grab
             .as_ref()
             .is_some_and(|g| g.surface == surface_id)
         {
-            pointer.set_cursor(serial, None, 0, 0);
+            None
         } else {
-            dev.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+            Some(
+                self.hosts
+                    .get(&surface_id)
+                    .map_or(CursorShape::Default, |h| h.interaction.cursor),
+            )
+        };
+        if self.last_cursor_shape == Some(desired) {
+            return;
+        }
+        self.last_cursor_shape = Some(desired);
+        match desired {
+            None => pointer.set_cursor(serial, None, 0, 0),
+            Some(shape) => dev.set_shape(serial, to_wayland_cursor_shape(shape)),
         }
     }
+}
 
+fn to_wayland_cursor_shape(shape: CursorShape) -> wp_cursor_shape_device_v1::Shape {
+    use wp_cursor_shape_device_v1::Shape;
+    match shape {
+        CursorShape::Default => Shape::Default,
+        CursorShape::Pointer => Shape::Pointer,
+        CursorShape::Text => Shape::Text,
+        CursorShape::Grab => Shape::Grab,
+        CursorShape::Grabbing => Shape::Grabbing,
+        CursorShape::EwResize => Shape::EwResize,
+        CursorShape::NsResize => Shape::NsResize,
+        CursorShape::NeswResize => Shape::NeswResize,
+        CursorShape::NwseResize => Shape::NwseResize,
+        CursorShape::NotAllowed => Shape::NotAllowed,
+        CursorShape::Progress => Shape::Progress,
+        CursorShape::Wait => Shape::Wait,
+        CursorShape::Crosshair => Shape::Crosshair,
+        CursorShape::Move => Shape::Move,
+    }
+}
+
+impl<A: ShellApp> Runtime<A> {
     fn set_input_grab(&mut self, spec: Option<(A::SurfaceId, InputGrab)>, qh: &QueueHandle<Self>) {
         if let Some(prev) = self.input_grab.take() {
             prev.destroy();
@@ -766,6 +825,7 @@ impl<A: ShellApp> Runtime<A> {
                 AppCommand::RecordShortcut(id) => self.record_shortcut(id, qh),
                 AppCommand::RequestActivation(request) => self.request_activation(request, qh),
                 AppCommand::CopyClipboard(text) => self.copy_to_clipboard(text, qh),
+                AppCommand::RequestClipboardPaste(id) => self.request_clipboard_paste(id),
                 AppCommand::SetInputGrab(spec) => self.set_input_grab(spec, qh),
                 AppCommand::SetFullscreen(id, fullscreen) => {
                     if let Some(host) = self.hosts.get(&id)
@@ -820,6 +880,56 @@ impl<A: ShellApp> Runtime<A> {
     fn deliver_token(&mut self, request: u64, token: Option<String>, qh: &QueueHandle<Self>) {
         let cmds = self.app.on_activation_token(request, token, Instant::now());
         self.flush_app_commands(cmds, qh, "activation token");
+    }
+
+    fn request_clipboard_paste(&mut self, id: A::SurfaceId) {
+        let dd = self
+            .seat
+            .as_ref()
+            .and_then(|active| {
+                self.data_devices
+                    .iter()
+                    .find(|(s, _)| s == active)
+                    .map(|(_, dd)| dd)
+            })
+            .or_else(|| self.data_devices.first().map(|(_, dd)| dd));
+        let Some(dd) = dd else {
+            return;
+        };
+        let Some(offer) = dd.data().selection_offer() else {
+            return;
+        };
+        const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+        let chosen = offer.with_mime_types(|mimes| {
+            TEXT_MIMES
+                .iter()
+                .find(|want| mimes.iter().any(|m| m == **want))
+                .map(|s| (*s).to_owned())
+        });
+        let Some(mime) = chosen else {
+            return;
+        };
+        let Ok(pipe) = offer.receive(mime) else {
+            return;
+        };
+        let _ = self.conn.flush();
+        let tx = self.paste_tx.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("triton-paste-read".into())
+            .spawn(move || {
+                use std::io::Read as _;
+                const MAX_PASTE_BYTES: u64 = 4 * 1024 * 1024;
+                let mut buf = Vec::new();
+                if pipe.take(MAX_PASTE_BYTES).read_to_end(&mut buf).is_ok()
+                    && let Ok(text) = String::from_utf8(buf)
+                    && !text.is_empty()
+                {
+                    let _ = tx.send((id, text));
+                }
+            })
+        {
+            tracing::warn!(%err, "failed to spawn clipboard paste reader thread");
+        }
     }
 
     fn copy_to_clipboard(&mut self, text: String, qh: &QueueHandle<Self>) {
@@ -946,12 +1056,36 @@ impl<A: ShellApp> Runtime<A> {
         qh: &QueueHandle<Self>,
     ) -> bool {
         let now = Instant::now();
-        let (msgs, dirty) = {
+        let result = {
             let Some(host) = self.hosts.get_mut(&id) else {
                 return false;
             };
-            host.built.dispatch_event(event, &mut host.interaction)
+            host.built.dispatch_event_with_state(
+                event,
+                &mut host.interaction,
+                &mut host.widget_state,
+            )
         };
+        let mut dirty = result.dirty;
+        for action in result.actions {
+            match action {
+                EngineAction::CopyClipboard(text) => self.copy_to_clipboard(text, qh),
+                EngineAction::RequestPaste => self.request_clipboard_paste(id),
+                EngineAction::SetFocus(key) => {
+                    if let Some(host) = self.hosts.get_mut(&id) {
+                        host.interaction.focused = key;
+                        dirty = true;
+                    }
+                }
+                EngineAction::ScrollIntoView(key) => {
+                    if let Some(host) = self.hosts.get_mut(&id) {
+                        host.interaction.request_scroll_into_view(key);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        let msgs = result.messages;
 
         // Most events (pointer motion above all) send the app nothing; only
         // an update can have staged images, surfaces or commands.

@@ -291,8 +291,13 @@ pub fn button<M: 'static>(
     if let Some(outline) = border {
         el = el.border(1.0, outline);
     }
-    if interactive {
-        el = el.state_layers(bg, fg).press_scale(PRESS_SCALE);
+    if spec.disabled {
+        el = el.cursor(triton_engine::CursorShape::NotAllowed);
+    } else if interactive {
+        el = el
+            .state_layers(bg, fg)
+            .press_scale(PRESS_SCALE)
+            .cursor(triton_engine::CursorShape::Pointer);
     }
     if let Some(click) = spec.on_click.filter(|_| !spec.disabled) {
         el = el.on_click(click);
@@ -439,8 +444,13 @@ pub fn icon_button<M: 'static>(
     if let Some(outline) = border {
         el = el.border(1.0, outline);
     }
-    if !spec.disabled && spec.on_click.is_some() {
-        el = el.state_layers(bg, fg).press_scale(PRESS_SCALE);
+    if spec.disabled {
+        el = el.cursor(triton_engine::CursorShape::NotAllowed);
+    } else if spec.on_click.is_some() {
+        el = el
+            .state_layers(bg, fg)
+            .press_scale(PRESS_SCALE)
+            .cursor(triton_engine::CursorShape::Pointer);
     }
     if let Some(click) = spec.on_click.filter(|_| !spec.disabled) {
         el = el.on_click(click);

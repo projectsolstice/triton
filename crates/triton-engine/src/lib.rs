@@ -73,20 +73,28 @@ pub use image::{
 pub use platform::memory::{trim_allocator, tune_allocator};
 pub use platform::{
     AppCommand, DesktopApp, DesktopShell, DesktopWindow, EventReceiver, EventSender, FileDropEvent,
-    InputGrab, OutputInfo, Placement, SessionLockEvent, ShellApp, SurfaceAnchor, SurfaceKeyboard,
-    SurfaceKind, SurfaceLayer, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec,
-    ViewContext, WidgetContext, WindowSpec, event_channel, parse_uri_list, run, run_desktop,
-    run_desktop_with_events, run_with_events,
+    InputGrab, OutputInfo, Placement, SessionLockEvent, ShellApp, SizeClass, SurfaceAnchor,
+    SurfaceKeyboard, SurfaceKind, SurfaceLayer, SurfaceMargin, SurfaceMetrics, SurfaceSize,
+    SurfaceSpec, ViewContext, WidgetContext, WindowSpec, event_channel, parse_uri_list, run,
+    run_desktop, run_desktop_with_events, run_with_events,
 };
 #[cfg(feature = "portal")]
-pub use portal::{FileDialogRequest, FileFilter, PortalError, open_file_dialog, spawn_file_dialog};
+pub use portal::{
+    FileDialogRequest, FileFilter, PortalError, SaveFileRequest, open_directory, open_file_dialog,
+    open_uri, save_file_dialog, spawn_file_dialog, spawn_open_directory, spawn_open_uri,
+    spawn_save_file_dialog,
+};
 pub use style::{Corners, DropShadow, Edges, FontSpec, Rect, Rgba, SubtreeTransform};
 pub use text::TextEngine;
 pub use triton_design::motion::{Easing, Motion, Spring};
 pub use ui::{
-    BlurRect, BuiltFrame, Chord, DragEvent, DragPhase, Element, InputEvent, InteractionState, Key,
-    LayoutTree, Modifiers, NodeFlags, NodeInfo, NodeKey, NodeKind, PathContent, PointerButton,
-    RawInputEvent, ScrollAlign, ScrollDelta, ScrollUpdate, ScrollbarStyle, TextAlign, TextOverflow,
-    box_, col, icon, image, measure_tree, measure_tree_keyed, path, polyline, row, text,
+    ActiveOverlay, BlurRect, BuiltFrame, Chord, CursorShape, DispatchResult, DragEvent, DragPhase,
+    Element, EngineAction, FocusNode, InputEvent, InteractionState, Key, LayoutTree, LocalEventCtx,
+    Modifiers, NodeFlags, NodeInfo, NodeKey, NodeKind, OverlayAlign, OverlayAnchor, OverlayDismiss,
+    OverlayLayer, OverlayPlacement, OverlaySpec, PathContent, PointerButton, RawInputEvent,
+    ScrollAlign, ScrollDelta, ScrollMetrics, ScrollUpdate, ScrollbarStyle, Shortcut,
+    ShortcutBinding, TextAlign, TextOverflow, VirtualGrid, VirtualList, WidgetStateStore, box_,
+    col, icon, image, measure_tree, measure_tree_keyed, path, place_overlay, polyline, row, text,
+    virtual_grid, virtual_list, virtual_list_variable,
 };
 pub use vector::{ColorStop, Gradient, LineJoin, Paint, Path, Stroke};
