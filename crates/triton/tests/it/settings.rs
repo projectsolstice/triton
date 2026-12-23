@@ -173,10 +173,10 @@ fn keys_walk_the_pages_and_a_narrow_window_takes_turns() {
 
     assert!(rig.shows("settings-nav-bar", (920, 640)));
     assert!(!rig.shows("settings-back", (920, 640)));
-    assert!(rig.shows("settings-back", (600, 500)));
-    assert!(!rig.shows("settings-nav-network", (600, 500)));
+    assert!(rig.shows("settings-back", (560, 500)));
+    assert!(!rig.shows("settings-nav-network", (560, 500)));
     rig.msg(SettingsMsg::Browse);
-    assert!(rig.shows("settings-nav-network", (600, 500)));
+    assert!(rig.shows("settings-nav-network", (560, 500)));
 }
 
 #[test]
@@ -551,20 +551,21 @@ fn the_built_in_screen_orientation_is_the_sensors_while_it_auto_rotates() {
     let _ = rig
         .shell
         .handle_event(ShellEvent::Service(Event::Update(held)), rig.session.now());
-    let tap = |rig: &mut Rig| {
+    let opens_popover = |rig: &mut Rig| {
         assert!(rig.shows("settings-pick-Orientation", (920, 640)));
-        rig.session
-            .tap_key("settings-pick-Orientation")
-            .unwrap_or_default()
+        let _ = rig.session.tap_key("settings-pick-Orientation");
+        rig.shows("settings-pick-Orientation", (920, 640));
+        rig.session.tree_json().contains("Landscape")
+            && rig.session.tree_json().contains("Portrait")
     };
     assert!(
-        tap(&mut rig).is_empty(),
+        !opens_popover(&mut rig),
         "greyed out while the sensor turns it"
     );
 
     rig.shell.state_mut().prefs.rotation_lock = true;
     assert!(
-        !tap(&mut rig).is_empty(),
+        opens_popover(&mut rig),
         "a choice again once rotation is locked"
     );
 }

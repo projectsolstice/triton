@@ -9,12 +9,16 @@ mod processes;
 
 use crate::metric;
 use crate::metric::system_monitor as m;
-use triton_design::shape::SIZE;
+use triton_design::shape::{SIZE, SPACE};
 use triton_design::typography::TypeStyle;
 use triton_engine::{
-    Edges, Element, InputEvent, Key, NodeKey, SurfaceSpec, ViewContext, WindowSpec, col, row, text,
+    Edges, Element, InputEvent, Key, NodeKey, SizeClass, SurfaceSpec, ViewContext, WindowSpec,
+    box_, col, row, text,
 };
-use triton_kit::{TextInputAction, TextInputState};
+use triton_kit::{
+    ApplicationWindow, SplitSidebarEntry, SplitView, TextInputAction, TextInputState,
+    WindowShortcuts, application_window, split_view,
+};
 use triton_services::{Command, Process, Signal};
 
 use crate::keys::KeyPress;
@@ -310,37 +314,6 @@ impl State {
     }
 }
 
-fn sidebar(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage> {
-    let theme = &state.theme;
-    // As tall as Settings' search field, so both windows' lists start level.
-    let title = row()
-        .h(SIZE.search_field)
-        .px(metric::window_sidebar::ROW_PAD)
-        .items_center()
-        .child(text(
-            "System Monitor",
-            TypeStyle::TITLE_M,
-            theme.scheme.on_surface,
-        ));
-    let current = view.page.resolved(state);
-    let items: Vec<Element<ShellMessage>> = pages(state)
-        .into_iter()
-        .map(|page| pages::nav_item(&page, page == current, state))
-        .collect();
-    triton_kit::window_sidebar(
-        theme,
-        ctx.interaction,
-        ctx.anim,
-        triton_kit::WindowSidebar {
-            key: NodeKey::named("monitor-nav"),
-            width: m::SIDEBAR,
-            head: Some(title),
-            items,
-            item_gap: m::TIGHT_GAP,
-        },
-    )
-}
-
 pub(crate) fn view(
     open: &State,
     state: &ShellState,
@@ -348,29 +321,73 @@ pub(crate) fn view(
 ) -> Element<ShellMessage> {
     let width = ctx.logical_size.0 as f32;
     let theme = &state.theme;
-    let content = (width - m::SIDEBAR - 2.0 * m::PAD).max(m::MIN_CONTENT);
-    let pane = match open.page.resolved(state) {
-        Page::Processes => processes::page(open, state, content, ctx),
-        page => pages::device(&page, state, content, ctx),
+    let current = open.page.resolved(state);
+
+    // As tall as Settings' search field, so both windows' lists start level.
+    let sidebar_header = row()
+        .h(SIZE.search_field + SPACE[2] * 2.0)
+        .px(metric::window_sidebar::ROW_PAD + SPACE[2])
+        .items_center()
+        .child(text(
+            "System Monitor",
+            TypeStyle::TITLE_M,
+            theme.scheme.on_surface,
+        ));
+
+    let entries: Vec<SplitSidebarEntry<ShellMessage>> = pages(state)
+        .into_iter()
+        .map(|page| SplitSidebarEntry::Custom(pages::nav_item(&page, page == current, state)))
+        .collect();
+
+    let narrow = ctx.size_class() == SizeClass::Compact;
+    let pane_w = if narrow {
+        width
+    } else {
+        (width - m::SIDEBAR).max(m::MIN_CONTENT)
     };
-    row()
+    let content_w = (pane_w - 2.0 * m::PAD).max(m::MIN_CONTENT);
+
+    let pane = match &current {
+        Page::Processes => processes::page(open, state, content_w, ctx),
+        page => pages::device(page, state, content_w, ctx),
+    };
+
+    let main_pane = col()
+        .w_full()
+        .flex_1()
+        .min_h(0.0)
+        .p(Edges::all(m::PAD))
+        .child(pane);
+
+    let split = split_view(
+        theme,
+        ctx,
+        SplitView::new("monitor-split", entries, main_pane)
+            .sidebar_width(m::SIDEBAR)
+            .sidebar_header(sidebar_header),
+    );
+
+    let body = box_()
         .id(NodeKey::named("system-monitor"))
         .w_full()
         .h_full()
-        .bg(theme.scheme.surface)
         .on_surface_key(move |event: &InputEvent| {
             let press = KeyPress::from_event(event)?;
             Some(ShellMessage::Monitor(MonitorMsg::Key(press)))
         })
-        .child(sidebar(open, state, ctx))
-        .child(
-            col()
-                .flex_1()
-                .min_w(0.0)
-                .h_full()
-                .p(Edges::all(m::PAD))
-                .child(pane),
-        )
+        .child(split);
+
+    application_window(
+        theme,
+        ctx,
+        ApplicationWindow::new("monitor-window", body)
+            .resize_handles(false)
+            .shortcuts(WindowShortcuts {
+                fullscreen_f11: false,
+                quit_ctrl_q: false,
+                close_ctrl_w: false,
+            }),
+    )
 }
 
 /// The first program the list shows.

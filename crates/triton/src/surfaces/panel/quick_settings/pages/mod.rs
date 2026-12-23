@@ -133,9 +133,10 @@ fn icon_action(
 }
 
 fn placeholder(glyph: Icon, title: &str, subtitle: &str, theme: &Theme) -> Element<ShellMessage> {
+    let sub = (!subtitle.is_empty()).then_some(subtitle);
     col()
         .py(m::GAP)
-        .child(empty_state(Some(glyph), title, Some(subtitle), theme))
+        .child(empty_state(Some(glyph), title, sub, theme))
 }
 
 /// The name over a list, as whatever holds it names its groups.

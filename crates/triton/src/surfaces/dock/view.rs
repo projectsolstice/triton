@@ -8,8 +8,8 @@ use triton_design::motion::Spring;
 use triton_design::shape::RADII;
 use triton_design::typography::TypeStyle;
 use triton_engine::{
-    DragPhase, Edges, Element, ImageStyle, NodeKey, Rect, SubtreeTransform, ViewContext, box_, col,
-    image, measure_tree_keyed, row, text,
+    DragPhase, Edges, Element, ImageStyle, NodeKey, OverlayPlacement, OverlaySpec,
+    SubtreeTransform, ViewContext, box_, col, image, row, text,
 };
 use triton_kit::{Menu, MenuEntry, MenuItem, Orientation, divider, menu, panel, shadow_gutter};
 
@@ -184,7 +184,6 @@ impl DockController {
         // over the hovered icon.
         let live_centers = live_slot_centers(&entries, &scales, has_separator, surface_w, fit);
 
-        let mut hovered_tooltip: Option<(String, Rect)> = None;
         let mut slot_elements: Vec<Element<ShellMessage>> = Vec::with_capacity(entries.len() + 1);
         let pinned_count = entries.iter().filter(|e| e.pinned).count();
 
@@ -208,19 +207,10 @@ impl DockController {
             let scale = scales[i];
             let mag_t = ((scale - 1.0) / (m::MAX_SCALE - 1.0)).clamp(0.0, 1.0);
             let lift = mag_t * m::MAX_LIFT;
-            let slot_sz = fit.slot * scale;
             let slot_key = NodeKey::named(&format!("dock-item-{output_name}-{}", entry.id));
             let is_hovered = ctx.interaction.is_hovered(slot_key);
-            if is_hovered && menu_here.is_none() && self.dragging.is_none() {
-                let icon_top = surface_h - m::BOTTOM - m::PAD_Y - slot_sz - lift;
-                let trigger = Rect::new(
-                    live_centers[i] - slot_sz * 0.5,
-                    icon_top - m::TOOLTIP_GAP,
-                    slot_sz,
-                    slot_sz + m::TOOLTIP_GAP,
-                );
-                hovered_tooltip = Some((entry.name.clone(), trigger));
-            }
+            let show_tooltip = is_hovered && menu_here.is_none() && self.dragging.is_none();
+            let show_menu = menu_here.is_some_and(|open| open.app_id == entry.id);
 
             slot_elements.push(dock_slot(
                 entry,
@@ -229,6 +219,8 @@ impl DockController {
                 lift,
                 live_centers[i],
                 pinned_count,
+                show_tooltip,
+                show_menu,
                 self.dragging.as_ref(),
                 fit,
                 output_name,
@@ -286,38 +278,11 @@ impl DockController {
             .child(shelf)
             .child(icons_layer);
 
-        let viewport = Rect::new(
-            8.0,
-            4.0,
-            (surface_w - 16.0).max(0.0),
-            (surface_h - 8.0).max(0.0),
-        );
-
-        let tooltip = hovered_tooltip
-            .map(|(label, trigger)| tooltip_pill(&label, trigger, viewport, &state.theme, ctx));
-
-        let context_menu = menu_here.and_then(|open| {
-            let entry = entries.iter().find(|e| e.id == open.app_id)?;
-            Some(context_menu_overlay(
-                open,
-                entry,
-                pinned_count,
-                pill_top,
-                viewport,
-                surface_w,
-                surface_h,
-                state,
-                ctx,
-            ))
-        });
-
         box_()
             .w(surface_w)
             .h(surface_h)
             .child_opt(edge_strip)
             .child(dock_group)
-            .child_opt(tooltip)
-            .child_opt(context_menu)
     }
 }
 
@@ -329,6 +294,8 @@ fn dock_slot(
     lift: f32,
     center_x: f32,
     pinned_count: usize,
+    show_tooltip: bool,
+    show_menu: bool,
     dragging: Option<&DockDrag>,
     fit: FitMetrics,
     output_name: &str,
@@ -439,6 +406,21 @@ fn dock_slot(
         });
     }
 
+    if show_tooltip {
+        button_box = button_box
+            .portal(OverlaySpec::tooltip(tooltip_card(&entry.name, theme)).offset(m::TOOLTIP_GAP));
+    }
+    if show_menu {
+        button_box = button_box.portal(
+            OverlaySpec::popover(
+                OverlayPlacement::TopCenter,
+                context_menu_card(entry, pinned_count, state),
+            )
+            .offset(m::MENU_GAP)
+            .on_dismiss(|| ShellMessage::Dock(DockMsg::CloseMenu)),
+        );
+    }
+
     let dot_lane = col()
         .h(m::PAD_Y)
         .w(slot_sz)
@@ -454,14 +436,8 @@ fn dock_slot(
         .child(dot_lane)
 }
 
-fn tooltip_pill(
-    label: &str,
-    trigger: Rect,
-    viewport: Rect,
-    theme: &triton_kit::Theme,
-    ctx: &mut ViewContext<'_>,
-) -> Element<ShellMessage> {
-    let card = panel(Material::Glass, m::TOOLTIP_RADIUS, theme)
+fn tooltip_card(label: &str, theme: &triton_kit::Theme) -> Element<ShellMessage> {
+    panel(Material::Glass, m::TOOLTIP_RADIUS, theme)
         .h(m::TOOLTIP_H)
         .max_w(220.0)
         .px(m::TOOLTIP_PAD_X)
@@ -475,35 +451,13 @@ fn tooltip_pill(
                 theme.scheme.on_surface,
             )
             .truncate(),
-        );
-    let gutter = card
-        .visual
-        .shadow
-        .map_or(Edges::ZERO, triton_engine::DropShadow::gutter);
-    let size = measure_tree_keyed(
-        NodeKey::named("dock-tooltip-measure"),
-        &card,
-        (None, None),
-        ctx.text,
-    );
-    let placed = trigger.popover(size, viewport);
-    shadow_gutter(card).input_transparent().absolute().inset_xy(
-        (placed.x - gutter.left).max(0.0),
-        (placed.y - gutter.top).max(0.0),
-    )
+        )
 }
 
-#[allow(clippy::too_many_arguments, reason = "context menu overlay builder")]
-fn context_menu_overlay(
-    open: &DockContextMenu,
+fn context_menu_card(
     entry: &DockEntry,
     pinned_count: usize,
-    pill_top: f32,
-    viewport: Rect,
-    surface_w: f32,
-    surface_h: f32,
     state: &ShellState,
-    ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     let mut items: Vec<MenuEntry<ShellMessage>> = Vec::new();
 
@@ -608,43 +562,14 @@ fn context_menu_overlay(
         }));
     }
 
-    let card = menu(
+    menu(
         &state.theme,
         Menu {
             key: NodeKey::named("dock-context-menu"),
             width: m::MENU_WIDTH,
             entries: items,
         },
-    );
-    let gutter = card
-        .visual
-        .shadow
-        .map_or(Edges::ZERO, triton_engine::DropShadow::gutter);
-    let size = measure_tree_keyed(
-        NodeKey::named("dock-menu-measure"),
-        &card,
-        (None, None),
-        ctx.text,
-    );
-    let trigger = Rect::new(
-        open.anchor_x - 1.0,
-        pill_top - m::MENU_GAP,
-        2.0,
-        (surface_h - pill_top + m::MENU_GAP).max(1.0),
-    );
-    let placed = trigger.popover(size, viewport);
-
-    box_()
-        .id(NodeKey::named("dock-menu-dismiss"))
-        .absolute()
-        .inset_xy(0.0, 0.0)
-        .w(surface_w)
-        .h(surface_h)
-        .on_click(|| ShellMessage::Dock(DockMsg::CloseMenu))
-        .child(shadow_gutter(card).absolute().inset_xy(
-            (placed.x - gutter.left).max(0.0),
-            (placed.y - gutter.top).max(0.0),
-        ))
+    )
 }
 
 fn rest_slot_centers(

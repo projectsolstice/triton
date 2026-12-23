@@ -74,6 +74,9 @@ pub struct ApplicationWindow<'a, M> {
     pub key: NodeKey,
     pub content: Element<M>,
     pub shortcuts: WindowShortcuts,
+    /// Mount 6px/10px CSD edge/corner resize strips when floating (default `true`).
+    /// Set `false` for compositor-resized windows (e.g. shell-hosted Settings/Monitor).
+    pub resize_handles: bool,
     /// Optional custom handler for `Ctrl+Q` (defaults to `EngineAction::CloseWindow`).
     pub on_quit: Option<ClickHandler<M>>,
     /// Optional custom handler for `Ctrl+W` (defaults to `EngineAction::CloseWindow`).
@@ -96,6 +99,7 @@ impl<'a, M> ApplicationWindow<'a, M> {
             key: key.into(),
             content,
             shortcuts: WindowShortcuts::default(),
+            resize_handles: true,
             on_quit: None,
             on_close: None,
             on_back: None,
@@ -115,6 +119,12 @@ impl<'a, M> ApplicationWindow<'a, M> {
     #[must_use]
     pub fn allow_fullscreen_shortcut(mut self, allow: bool) -> Self {
         self.shortcuts.fullscreen_f11 = allow;
+        self
+    }
+
+    #[must_use]
+    pub fn resize_handles(mut self, enabled: bool) -> Self {
+        self.resize_handles = enabled;
         self
     }
 
@@ -200,7 +210,7 @@ pub fn application_window<M: 'static>(
 
     // Interactive floating resize edges & corners (disabled when tiled,
     // maximized, or fullscreen).
-    if !flat_edges {
+    if !flat_edges && spec.resize_handles {
         root = attach_resize_handles(root, key);
     }
 

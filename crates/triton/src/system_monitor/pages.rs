@@ -13,8 +13,8 @@ use triton_engine::{Edges, Element, FontSpec, NodeKey, Rgba, ViewContext, box_, 
 use triton_kit::SectionStyle;
 use triton_kit::loading_state;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, ListFill, ScrollAreaOptions, button, chart_card, list_group,
-    scroll_area,
+    Button, ButtonSize, ButtonTone, PreferencesGroup, ScrollAreaOptions, button, chart_card,
+    preferences_group, scroll_area,
 };
 use triton_kit::{NavItem, PillStatus, TagSize, page_heading, row_inks};
 use triton_kit::{ScrollExtent, Theme};
@@ -231,7 +231,7 @@ fn graph_row(
 }
 
 fn group(rows: Vec<Element<ShellMessage>>, theme: &Theme) -> Element<ShellMessage> {
-    list_group(ListFill::Container, theme, rows)
+    preferences_group(theme, PreferencesGroup::new().rows(rows))
 }
 
 /// Properties two to a row, label over value.

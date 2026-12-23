@@ -35,12 +35,7 @@ pub(crate) fn bluetooth_content(
         message(QsMessage::ToggleBluetooth),
     )];
     let body = if !bt.powered {
-        placeholder(
-            Icon::BluetoothDisabled,
-            "Bluetooth is off",
-            "Turn it on to connect devices",
-            theme,
-        )
+        placeholder(Icon::BluetoothDisabled, "Bluetooth is off", "", theme)
     } else if bt.devices.is_empty() {
         let title = if bt.discovering {
             "Searching…"
@@ -56,14 +51,58 @@ pub(crate) fn bluetooth_content(
     } else if let Some(device) = open.and_then(|id| bt.devices.iter().find(|d| d.id == id)) {
         device_details(device, state, host, ctx)
     } else {
-        let rows = bt
-            .devices
-            .iter()
-            .map(|d| device_row(d, theme, ctx))
-            .collect();
-        list("qs-bluetooth-list", rows, host, theme, ctx)
+        device_list(&bt.devices, host, theme, ctx)
     };
     (trailing, body)
+}
+
+/// Group paired/connected devices ("My devices") separately from unpaired
+/// nearby devices so your own headphones/input devices are never buried.
+fn device_list(
+    devices: &[BluetoothDevice],
+    host: Host,
+    theme: &Theme,
+    ctx: &mut ViewContext<'_>,
+) -> Element<ShellMessage> {
+    let mut mine = Rows::new();
+    let mut nearby = Rows::new();
+    for device in devices {
+        if device.paired || device.state != LinkState::Idle {
+            mine.push(device_row(device, theme, ctx));
+        } else {
+            nearby.push(device_row(device, theme, ctx));
+        }
+    }
+    let both = !mine.is_empty() && !nearby.is_empty();
+    let mut sections = col().gap(m::GAP);
+    if !mine.is_empty() {
+        if both {
+            sections = sections.child(section("My devices", host, theme));
+        }
+        sections = sections.child(list_group(host.fill, theme, mine));
+    }
+    if !nearby.is_empty() {
+        if both {
+            sections = sections.child(section("Nearby", host, theme));
+        }
+        sections = sections.child(list_group(host.fill, theme, nearby));
+    }
+    if !host.scrolls {
+        return sections;
+    }
+    scroll_area(
+        triton_kit::ScrollArea {
+            key: NodeKey::named("qs-bluetooth-list"),
+            extent: ScrollExtent::AtMost(m::LIST_MAX),
+            options: ScrollAreaOptions {
+                bleed: m::PAD,
+                ..ScrollAreaOptions::default()
+            },
+        },
+        theme,
+        ctx.widgets(),
+        [sections.flex_shrink(0.0)],
+    )
 }
 
 /// One device at length: how it connects, its sound, and forgetting it
@@ -135,7 +174,7 @@ fn device_details(
                 ),
                 row().flex_1().min_w(0.0).child(list_row_text(
                     "Connect automatically",
-                    Some("Without asking, when it is in range"),
+                    None,
                     false,
                     theme,
                 )),
