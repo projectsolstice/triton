@@ -17,15 +17,16 @@ use triton_engine::{
 };
 use triton_kit::{
     ActionRow, AlertAction, AlertDialog, ApplicationHost, ApplicationWindow, Button, ButtonTone,
-    CheckRow, CheckState, Checkbox, Clamp, ComboRow, Density, EntryRow, ExpanderRow,
-    FullscreenChrome, HeaderBar, LiveThemeWatcher, NavigationStack, NavigationView, PasswordRow,
-    PreferencesGroup, PreferencesPage, SpinRow, SplitNavItem, SplitSidebarEntry, SplitView,
-    StatusPage, StatusTone, SwitchRow, TOOLTIP_OPEN_DELAY, TextInputState, Theme, Toast,
-    ToastQueue, ToolbarStyle, ToolbarView, Tooltip, TritonApp, ViewStack, ViewSwitcher,
-    ViewSwitcherItem, action_row, application_window, button, check_row, checkbox, clamp,
-    combo_row, entry_row, expander_row, header_bar, navigation_view, password_row,
-    preferences_group, preferences_page, spin_row, split_view, status_page, switch_row,
-    toolbar_view, view_stack, view_switcher, with_alert_dialog, with_toast_overlay, with_tooltip,
+    CardGrid, CheckRow, CheckState, Checkbox, Clamp, CollectionCard, ComboRow, Density, EntryRow,
+    ExpanderRow, FullscreenChrome, HeaderBar, IconButton, LiveThemeWatcher, NavigationStack,
+    NavigationView, PasswordRow, PreferencesGroup, PreferencesPage, SpinRow, SplitNavItem,
+    SplitSidebarEntry, SplitView, StatusPage, StatusTone, SwitchRow, TOOLTIP_OPEN_DELAY,
+    TextInputState, Theme, Toast, ToastQueue, ToolbarStyle, ToolbarView, Tooltip, TritonApp,
+    ViewStack, ViewSwitcher, ViewSwitcherItem, action_row, application_window, area_chart, button,
+    card_grid, check_row, checkbox, clamp, combo_row, entry_row, expander_row, header_bar,
+    icon_button, navigation_view, password_row, preferences_group, preferences_page, spin_row,
+    split_view, status_page, switch_row, toolbar_view, view_stack, view_switcher,
+    with_alert_dialog, with_toast_overlay, with_tooltip,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1317,5 +1318,189 @@ fn application_window_resize_edges_and_live_config_reduce_motion_and_host_defaul
             .rect_of(NodeKey::named("triton-app-window"))
             .is_some(),
         "ApplicationHost must install default ApplicationWindow wrapper automatically"
+    );
+}
+
+#[test]
+fn card_grid_adapts_columns_and_reveals_hover_quick_actions() {
+    let theme = Theme::dark();
+    let card_a = NodeKey::named("cg-a");
+    let card_b = NodeKey::named("cg-b");
+    let card_c = NodeKey::named("cg-c");
+
+    let build = |ctx: &mut ViewContext<'_>| {
+        let act = icon_button(
+            &theme,
+            ctx.widgets(),
+            IconButton::new(card_a.child("act"), Icon::PlayArrow)
+                .on_click(|| Msg::HoverActionClicked),
+        );
+        card_grid(
+            &theme,
+            ctx,
+            CardGrid::new(
+                "test-card-grid",
+                vec![
+                    CollectionCard::new(card_a, "Mercury")
+                        .subtitle("Workstation")
+                        .hover_action(act)
+                        .on_click(|| Msg::ActionClicked),
+                    CollectionCard::new(card_b, "Kuiper"),
+                    CollectionCard::new(card_c, "Solstice"),
+                ],
+            ),
+        )
+    };
+
+    // Expanded width puts all 3 cards on one horizontal row.
+    let mut session = HeadlessSession::<Msg>::new((1100.0, 600.0), 1.0);
+    session.render(build);
+    let ra = session.frame().rect_of(card_a).expect("card_a");
+    let rc = session.frame().rect_of(card_c).expect("card_c");
+    assert!(
+        (ra.y - rc.y).abs() < 1.0,
+        "3 cards should sit in one row on Expanded"
+    );
+    assert!(
+        session.frame().rect_of(card_a.child("act")).is_none(),
+        "quick actions must stay hidden at rest"
+    );
+
+    // Hovering card_a reveals quick-actions pill, and moving pointer onto the
+    // child action button keeps it visible.
+    session.dispatch(&InputEvent::PointerMove {
+        x: ra.x + 20.0,
+        y: ra.y + 20.0,
+    });
+    session.render(build);
+    let act_rect = session
+        .frame()
+        .rect_of(card_a.child("act"))
+        .expect("hover action button visible");
+    session.dispatch(&InputEvent::PointerMove {
+        x: act_rect.x + act_rect.w * 0.5,
+        y: act_rect.y + act_rect.h * 0.5,
+    });
+    session.render(build);
+    assert!(
+        session.frame().rect_of(card_a.child("act")).is_some(),
+        "quick action must remain visible while hovered"
+    );
+
+    // Move pointer away and verify keyboard focus-within keeps the revealed
+    // child action mounted and activatable via Enter.
+    session.dispatch(&InputEvent::PointerLeave);
+    session.render(build);
+    assert!(session.frame().rect_of(card_a.child("act")).is_none());
+    session.interaction_mut().focused = Some(card_a);
+    session.render(build);
+    assert!(
+        session.frame().rect_of(card_a.child("act")).is_some(),
+        "focusing card_a must reveal its quick action"
+    );
+    press_key(&mut session, Key::Tab);
+    session.render(build);
+    assert_eq!(session.interaction().focused, Some(card_a.child("act")));
+    assert!(
+        session.frame().rect_of(card_a.child("act")).is_some(),
+        "tabbing into revealed child must preserve disclosure (is_focused_within)"
+    );
+    assert_eq!(
+        press_key(&mut session, Key::Enter),
+        vec![Msg::HoverActionClicked]
+    );
+
+    // Compact width stacks cards vertically (1 column).
+    session.set_size((500.0, 800.0));
+    session.render(build);
+    let ra_c = session.frame().rect_of(card_a).expect("card_a compact");
+    let rb_c = session.frame().rect_of(card_b).expect("card_b compact");
+    assert!(
+        rb_c.y > ra_c.y + ra_c.h * 0.5,
+        "cards should stack into 1 column on Compact"
+    );
+}
+
+#[test]
+fn header_bar_end_controls_never_overlap_long_center_subtitle() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((660.0, 200.0), 1.0);
+    let hb_key = NodeKey::named("tight-hb");
+
+    session.render(|ctx| {
+        let b1 = icon_button(
+            &theme,
+            ctx.widgets(),
+            IconButton::new("hb-e1", Icon::DarkMode).on_click(|| Msg::ActionClicked),
+        );
+        let b2 = icon_button(
+            &theme,
+            ctx.widgets(),
+            IconButton::new("hb-e2", Icon::Warning).on_click(|| Msg::ActionClicked),
+        );
+        let b3 = icon_button(
+            &theme,
+            ctx.widgets(),
+            IconButton::new("hb-e3", Icon::Info).on_click(|| Msg::ActionClicked),
+        );
+        header_bar(
+            &theme,
+            ctx,
+            HeaderBar::new(hb_key)
+                .title("Overview")
+                .subtitle("Balanced Futura Desktop · Living Reference")
+                .end(b1)
+                .end(b2)
+                .end(b3),
+        )
+    });
+
+    let end_btn = session
+        .frame()
+        .rect_of(NodeKey::named("hb-e1"))
+        .expect("leading end control");
+    let sub_node = session
+        .frame()
+        .nodes
+        .iter()
+        .find(|n| matches!(&n.kind, triton_engine::NodeKind::Text(t) if t.contains("Balanced")))
+        .expect("subtitle text node");
+    assert!(
+        sub_node.rect.x + sub_node.rect.w <= end_btn.x + 1.0,
+        "HeaderBar subtitle ({:.1}..{:.1}) must never overlap end controls starting at {:.1}",
+        sub_node.rect.x,
+        sub_node.rect.x + sub_node.rect.w,
+        end_btn.x
+    );
+}
+
+#[test]
+fn area_chart_stretches_across_full_container_width() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((600.0, 200.0), 1.0);
+    let data = [0.2_f32, 0.4, 0.6, 0.5, 0.8, 0.7, 0.9, 0.4, 0.3, 0.5];
+
+    let host_key = NodeKey::named("chart-host");
+    session.render(|_ctx| {
+        box_().id(host_key).w(500.0).h(80.0).child(area_chart(
+            &data,
+            10,
+            80.0,
+            theme.scheme.primary,
+        ))
+    });
+
+    let host_rect = session.frame().rect_of(host_key).expect("chart host rect");
+    let max_path_w = session
+        .frame()
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, triton_engine::NodeKind::Path))
+        .map(|n| n.rect.w)
+        .fold(0.0_f32, f32::max);
+    assert!(
+        (max_path_w - host_rect.w).abs() <= 1.0,
+        "area_chart path ({max_path_w:.1}px) must match host width ({:.1}px)",
+        host_rect.w
     );
 }

@@ -403,7 +403,18 @@ impl<M> BuiltFrame<M> {
                     .map(|first| first.key);
             }
         }
+        self.sync_focused_path(interaction);
         interaction.focused != before
+    }
+
+    /// Synchronize [`InteractionState::focused_keys`] with the ancestor key
+    /// chain of [`InteractionState::focused`] in this frame.
+    pub fn sync_focused_path(&self, interaction: &mut InteractionState) {
+        interaction.focused_keys = interaction
+            .focused
+            .and_then(|fk| self.nodes.iter().find(|n| n.key == Some(fk)))
+            .map(|n| n.path.clone())
+            .unwrap_or_default();
     }
 
     /// Advance keyboard focus forward (`reverse = false`) or backward
@@ -446,6 +457,7 @@ impl<M> BuiltFrame<M> {
         interaction.focused = Some(next);
         interaction.last_input_was_keyboard = true;
         interaction.request_scroll_into_view(next);
+        self.sync_focused_path(interaction);
         true
     }
 
@@ -793,10 +805,12 @@ impl<M> BuiltFrame<M> {
                 if let Some(entry) = top {
                     if entry.focusable && interaction.focused != entry.key {
                         interaction.focused = entry.key;
+                        self.sync_focused_path(interaction);
                         dirty = true;
                     }
                 } else if interaction.focused.is_some() {
                     interaction.focused = None;
+                    interaction.focused_keys.clear();
                     dirty = true;
                 }
                 let Some(entry) = self.top_handler_at(x, y, button) else {

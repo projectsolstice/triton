@@ -11,7 +11,7 @@ use crate::theme::{MaterialExt, StateLayerExt};
 use crate::{ButtonSize, ButtonTone, IconButton, Theme, icon_button};
 use triton_design::color::{Color, STATE_LAYER};
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::material::{Material, ShadowToken};
+use triton_design::material::{self, Material, ShadowToken};
 use triton_design::motion::{PRESS_SCALE, Spring};
 use triton_design::shape::{CORNER_SMOOTHING, Density, RADII, SIZE, SPACE, connected_corners};
 use triton_design::typography::TypeStyle;
@@ -239,6 +239,7 @@ pub fn header_bar<M: 'static>(
     let center_widget = spec.center.or_else(|| {
         spec.title.map(|t| {
             col()
+                .w_full()
                 .items_center()
                 .justify_center()
                 .min_w(0.0)
@@ -343,15 +344,15 @@ pub fn header_bar<M: 'static>(
             .child(end_slot)
     } else {
         // Symmetric flex_1 side tracks keep the center optically at 50% of bar
-        // width whenever slack exists, while constraining the center between the
-        // start and end slots so long titles/switchers never overlap controls.
+        // width whenever slack exists, while preserving each side slot's minimum
+        // intrinsic width so buttons never overlap a long title or subtitle.
         row()
             .w_full()
             .h(h)
             .px(pad_x)
             .gap(SPACE[1])
             .items_center()
-            .child(row().flex_1().min_w(0.0).items_center().child(start_slot))
+            .child(row().flex_1().items_center().child(start_slot))
             .child(
                 row()
                     .flex_shrink(1.0)
@@ -361,14 +362,7 @@ pub fn header_bar<M: 'static>(
                     .justify_center()
                     .child_opt(center_widget),
             )
-            .child(
-                row()
-                    .flex_1()
-                    .min_w(0.0)
-                    .items_center()
-                    .justify_end()
-                    .child(end_slot),
-            )
+            .child(row().flex_1().items_center().justify_end().child(end_slot))
     };
 
     let mut surface = col().id(key).w_full().flex_shrink(0.0).child(inner);
@@ -390,9 +384,9 @@ pub fn header_bar<M: 'static>(
         }
         // Always reserve the 1px hairline slot so scroll-under frosting never
         // shifts layout height.
+        let hairline_base = material::border(theme.variant);
         let hairline = if frost > 0.01 {
-            s.on_surface
-                .with_alpha(STATE_LAYER.disabled_container * frost)
+            hairline_base.with_alpha(hairline_base.a * frost)
         } else {
             Color::TRANSPARENT
         };

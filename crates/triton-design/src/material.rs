@@ -102,6 +102,23 @@ pub const fn highlight(variant: Variant) -> Color {
     }
 }
 
+/// The 1 px directional top specular rim on grounded elevated surface
+/// containers (`PreferencesGroup`, metric cards, `CardGrid` tiles).
+pub const fn surface_rim(variant: Variant) -> Color {
+    match variant {
+        Variant::Dark => tokens::SURFACE_RIM_DARK,
+        Variant::Light => tokens::SURFACE_RIM_LIGHT,
+    }
+}
+
+/// Soft variant-aware contact shadow for grounded desktop cards and groups.
+pub const fn card_shadow(variant: Variant) -> ShadowToken {
+    match variant {
+        Variant::Dark => tokens::SHADOW_CARD_DARK,
+        Variant::Light => tokens::SHADOW_CARD_LIGHT,
+    }
+}
+
 /// The hairline outline of Glass and Thick.
 pub const fn border(variant: Variant) -> Color {
     match variant {

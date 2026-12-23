@@ -20,10 +20,11 @@ fn read(path: impl AsRef<Path>) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-const CRATES: [&str; 5] = [
+const CRATES: [&str; 6] = [
     "triton-design",
     "triton-engine",
     "triton-kit",
+    "triton-demo",
     "triton-services",
     "triton",
 ];
@@ -65,10 +66,14 @@ fn dependency_names(manifest: &str, table: &str) -> Vec<String> {
 /// beside them and never drawing anything.
 #[test]
 fn layers_depend_one_way() {
-    let allowed: [(&str, &[&str]); 5] = [
+    let allowed: [(&str, &[&str]); 6] = [
         ("triton-design", &[]),
         ("triton-engine", &["triton-design"]),
         ("triton-kit", &["triton-design", "triton-engine"]),
+        (
+            "triton-demo",
+            &["triton-design", "triton-engine", "triton-kit"],
+        ),
         ("triton-services", &[]),
         (
             "triton",
@@ -228,6 +233,8 @@ fn unsafe_only_in_the_engine() {
     for (krate, root_file) in [
         ("triton-design", "src/lib.rs"),
         ("triton-kit", "src/lib.rs"),
+        ("triton-demo", "src/lib.rs"),
+        ("triton-demo", "src/main.rs"),
         ("triton-services", "src/lib.rs"),
         ("triton", "src/lib.rs"),
         ("triton", "src/main.rs"),
@@ -342,7 +349,7 @@ const LITERAL_COLOURS: [&str; 4] = [
 
 #[test]
 fn surfaces_take_design_values_from_tokens() {
-    for krate in ["triton", "triton-kit"] {
+    for krate in ["triton", "triton-kit", "triton-demo"] {
         let src = root().join("crates").join(krate).join("src");
         let mut files = Vec::new();
         rust_files(&src, &mut files);
@@ -380,7 +387,7 @@ fn surfaces_take_design_values_from_tokens() {
                 "{krate}/src/{rel}: `scale(0.0)` makes elements pop out of nothing; start from \
                  `>= 0.95` with opacity instead"
             );
-            if krate == "triton" {
+            if krate == "triton" || krate == "triton-demo" {
                 let raw_font = ["FontSpec::ui(", "FontSpec::display(", "FontSpec::mono("]
                     .iter()
                     .any(|f| text.contains(f));

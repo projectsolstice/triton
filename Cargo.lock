@@ -2036,6 +2036,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "triton-demo"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "material-colors",
+ "serde_json",
+ "triton-design",
+ "triton-engine",
+ "triton-kit",
+]
+
+[[package]]
 name = "triton-design"
 version = "0.1.0"
 dependencies = [

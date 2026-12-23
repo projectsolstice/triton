@@ -365,6 +365,10 @@ pub(crate) const THICK_LIGHT: MaterialSpec = MaterialSpec {
 };
 pub(crate) const HIGHLIGHT_DARK: Color = Color::from_rgba8(255, 255, 255, 0.14);
 pub(crate) const HIGHLIGHT_LIGHT: Color = Color::from_rgba8(255, 255, 255, 0.55);
+/// Subtle 1px directional top specular rim for grounded elevated surface
+/// containers (`PreferencesGroup` rows, metric cards, `CardGrid` tiles).
+pub(crate) const SURFACE_RIM_DARK: Color = Color::from_rgba8(255, 255, 255, 0.08);
+pub(crate) const SURFACE_RIM_LIGHT: Color = Color::from_rgba8(255, 255, 255, 0.78);
 pub(crate) const BORDER_DARK: Color = Color::from_rgba8(255, 255, 255, 0.08);
 pub(crate) const BORDER_LIGHT: Color = Color::from_rgba8(0, 0, 0, 0.08);
 pub(crate) const VEIL_DARK: Color = Color::from_rgba8(255, 255, 255, 0.1);
@@ -405,6 +409,23 @@ pub(crate) const SHADOW_RAISED: ShadowToken = ShadowToken {
     blur: 6.0,
     spread: 0.0,
     color: Color::from_rgba8(0, 0, 0, 0.5),
+};
+/// Soft contact shadow for grounded surface containers (`PreferencesGroup`,
+/// `CardGrid`, metric cards) — subtle in dark mode and airy (no muddy halo) in
+/// light mode.
+pub(crate) const SHADOW_CARD_DARK: ShadowToken = ShadowToken {
+    offset_x: 0.0,
+    offset_y: 1.0,
+    blur: 4.0,
+    spread: 0.0,
+    color: Color::from_rgba8(0, 0, 0, 0.24),
+};
+pub(crate) const SHADOW_CARD_LIGHT: ShadowToken = ShadowToken {
+    offset_x: 0.0,
+    offset_y: 1.0,
+    blur: 5.0,
+    spread: 0.0,
+    color: Color::from_rgba8(15, 20, 35, 0.08),
 };
 
 pub(crate) const SPRING_SPATIAL_FAST: Spring = Spring {

@@ -24,6 +24,7 @@
 
 mod app_window;
 mod button;
+mod card_grid;
 mod chart;
 mod chrome;
 mod console;
@@ -54,6 +55,7 @@ pub use button::{
     Button, ButtonSize, ButtonTone, Chip, ChipKind, IconButton, SegmentedItem, SegmentedStyle,
     ToggleTile, button, chip, icon_button, segmented, segmented_animated, toggle_tile,
 };
+pub use card_grid::{CardGrid, CollectionCard, card_grid, collection_card};
 pub use chart::{area_chart, chart_card};
 pub use chrome::{
     Badge, CapPart, KeyHint, PillStatus, StatusPill, TagSize, badge, badged, hint_strip, keycap,
