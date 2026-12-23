@@ -185,7 +185,7 @@ fn footer_buttons(app: &OobeApp, ctx: &mut ViewContext<'_>) -> (Vec<Part>, Vec<P
                 && !app.finish.handing_off
                 && let Some(res) = &app.finish.finish_result
             {
-                if res.secure_boot_enrolled {
+                if res.needs_secure_boot_reboot() {
                     left.push(button(
                         &app.theme,
                         ctx.widgets(),

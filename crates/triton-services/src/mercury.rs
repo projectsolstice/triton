@@ -107,6 +107,20 @@ pub struct OobeFinishResult {
     pub marker: String,
     pub tpm2_enrolled_devices: Vec<String>,
     pub secure_boot_enrolled: bool,
+    #[serde(default)]
+    pub secure_boot_status: Option<String>,
+}
+
+impl OobeFinishResult {
+    /// True when Secure Boot MOK enrollment was queued and requires
+    /// confirmation in MokManager on the next restart.
+    pub fn needs_secure_boot_reboot(&self) -> bool {
+        match self.secure_boot_status.as_deref() {
+            Some("pending_reboot") => true,
+            Some("enrolled") | Some("skipped") => false,
+            _ => self.secure_boot_enrolled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -562,8 +576,23 @@ mod tests {
                 marker: "/var/lib/mercury/oobe-complete".into(),
                 tpm2_enrolled_devices: vec!["/dev/vda2".into()],
                 secure_boot_enrolled: true,
+                secure_boot_status: None,
             }),
         );
+        let pending = parse_oobe_finish_json(
+            r#"{"status":"complete","marker":"/var/lib/mercury/oobe-complete",
+            "tpm2_enrolled_devices":[],"secure_boot_enrolled":false,
+            "secure_boot_status":"pending_reboot"}"#,
+        )
+        .expect("pending_reboot response");
+        assert!(pending.needs_secure_boot_reboot());
+        let enrolled = parse_oobe_finish_json(
+            r#"{"status":"complete","marker":"/var/lib/mercury/oobe-complete",
+            "tpm2_enrolled_devices":[],"secure_boot_enrolled":true,
+            "secure_boot_status":"enrolled"}"#,
+        )
+        .expect("enrolled response");
+        assert!(!enrolled.needs_secure_boot_reboot());
         assert_eq!(
             parse_oobe_finish_json(
                 r#"{"status":"error","message":"OOBE is not active on this boot"}"#
