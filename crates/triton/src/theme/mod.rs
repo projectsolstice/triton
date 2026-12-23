@@ -3,6 +3,7 @@
 
 pub(crate) mod apps;
 pub(crate) mod backdrop;
+pub(crate) mod gtk;
 pub(crate) mod installed;
 pub(crate) mod palette;
 pub mod pipeline;

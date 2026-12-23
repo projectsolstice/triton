@@ -15,15 +15,14 @@ use material_colors::quantize::{Quantizer, QuantizerCelebi};
 use material_colors::scheme::variant::SchemeTonalSpot;
 use material_colors::score::Score;
 use thiserror::Error;
-use triton_design::color::{Color, STATE_LAYER, Scheme, Variant};
-use triton_design::material::{Material, ShadowToken};
+use triton_design::color::{Color, Scheme, Variant};
 use triton_engine::ImageData;
 
 use crate::niri::owned::{self, NiriConfigError};
+use crate::theme::gtk::GENERATED_CSS_HEADER;
 use crate::util::fs_util;
 
-const GENERATED_CSS_HEADER: &str =
-    "/* Written by triton. Changes here are overwritten on theme/wallpaper updates. */\n";
+pub use crate::theme::gtk::{render_gtk3_css, render_gtk4_css};
 
 /// Errors produced by the live theming pipeline when writing config files.
 #[derive(Debug, Error)]
@@ -226,169 +225,6 @@ pub fn extract_scheme(image: &ImageData, variant: Variant) -> Scheme {
     scheme_from_seed(seed, variant)
 }
 
-/// Render the GTK4 / libadwaita overrides from a [`Scheme`].
-///
-/// Colours and backgrounds only (never layout or spacing rules), so stock
-/// GNOME / libadwaita apps take Triton's palette without being re-laid out.
-pub fn render_gtk4_css(scheme: &Scheme, variant: Variant) -> String {
-    let accent_bg = hex6(scheme.primary);
-    let accent_fg = hex6(scheme.on_primary);
-    let accent_text = match variant {
-        Variant::Dark => hex6(scheme.primary),
-        Variant::Light => hex6(scheme.on_primary_container),
-    };
-    let destructive_bg = hex6(scheme.error);
-    let destructive_fg = hex6(scheme.on_error);
-    let warning_bg = hex6(scheme.signal_warn);
-    let warning_fg = hex6(match variant {
-        Variant::Dark => scheme.surface,
-        Variant::Light => scheme.on_surface,
-    });
-    let success_bg = hex6(scheme.tertiary);
-    let success_fg = hex6(scheme.on_tertiary);
-    // dux-shell's tones: the view, then the window, then the sidebar. The bare
-    // surface is near black in dark schemes, so containers carry the order.
-    let window_bg = hex6(scheme.surface_container);
-    let window_fg = hex6(scheme.on_surface);
-    let view_bg = hex6(scheme.surface_container_low);
-    let view_fg = window_fg.clone();
-    let headerbar_bg = window_bg.clone();
-    let headerbar_fg = window_fg.clone();
-    let headerbar_border = hex6(scheme.outline_variant);
-    let headerbar_backdrop = window_bg.clone();
-    let card_bg = hex6(scheme.surface_container_high);
-    let card_fg = window_fg.clone();
-    let dialog_bg = window_bg.clone();
-    let dialog_fg = window_fg.clone();
-    let popover_bg = card_bg.clone();
-    let popover_fg = window_fg.clone();
-    let sidebar_bg = card_bg.clone();
-    let sidebar_fg = window_fg.clone();
-    let sidebar_backdrop = card_bg.clone();
-    let secondary_sidebar_bg = window_bg.clone();
-    let secondary_sidebar_fg = window_fg.clone();
-    let selected_bg = hex6(scheme.secondary_container);
-    let selected_fg = hex6(scheme.on_secondary_container);
-    // callisto's glass: the window and its sidebar let niri's blur through,
-    // the content stays solid.
-    let alpha = Material::Mica.spec(variant).map_or(1.0, |spec| spec.alpha);
-    let glass = rgba_css(scheme.surface_container.with_alpha(alpha));
-    let shade = rgba_css(match variant {
-        Variant::Dark => ShadowToken::FLOATING.color,
-        Variant::Light => Color::BLACK.with_alpha(STATE_LAYER.disabled_container),
-    });
-    let scrollbar_outline = rgba_css(
-        scheme
-            .outline_variant
-            .with_alpha(ShadowToken::RAISED.color.a),
-    );
-
-    format!(
-        "{GENERATED_CSS_HEADER}\
-@define-color accent_bg_color {accent_bg};\n\
-@define-color accent_fg_color {accent_fg};\n\
-@define-color accent_color {accent_text};\n\
-@define-color destructive_bg_color {destructive_bg};\n\
-@define-color destructive_fg_color {destructive_fg};\n\
-@define-color destructive_color {destructive_bg};\n\
-@define-color warning_bg_color {warning_bg};\n\
-@define-color warning_fg_color {warning_fg};\n\
-@define-color warning_color {warning_bg};\n\
-@define-color success_bg_color {success_bg};\n\
-@define-color success_fg_color {success_fg};\n\
-@define-color success_color {success_bg};\n\
-@define-color window_bg_color {window_bg};\n\
-@define-color window_fg_color {window_fg};\n\
-@define-color view_bg_color {view_bg};\n\
-@define-color view_fg_color {view_fg};\n\
-@define-color headerbar_bg_color {headerbar_bg};\n\
-@define-color headerbar_fg_color {headerbar_fg};\n\
-@define-color headerbar_border_color {headerbar_border};\n\
-@define-color headerbar_backdrop_color {headerbar_backdrop};\n\
-@define-color headerbar_shade_color {shade};\n\
-@define-color card_bg_color {card_bg};\n\
-@define-color card_fg_color {card_fg};\n\
-@define-color dialog_bg_color {dialog_bg};\n\
-@define-color dialog_fg_color {dialog_fg};\n\
-@define-color popover_bg_color {popover_bg};\n\
-@define-color popover_fg_color {popover_fg};\n\
-@define-color sidebar_bg_color {sidebar_bg};\n\
-@define-color sidebar_fg_color {sidebar_fg};\n\
-@define-color sidebar_backdrop_color {sidebar_backdrop};\n\
-@define-color secondary_sidebar_bg_color {secondary_sidebar_bg};\n\
-@define-color secondary_sidebar_fg_color {secondary_sidebar_fg};\n\
-@define-color shade_color {shade};\n\
-@define-color scrollbar_outline_color {scrollbar_outline};\n\
-window.background {{ background-color: {glass}; }}\n\
-.sidebar-pane {{ background-color: transparent; }}\n\
-.content-pane {{ background-color: {view_bg}; }}\n\
-.navigation-sidebar row:selected, \
-.navigation-sidebar child:selected {{ background-color: {selected_bg}; color: {selected_fg}; }}\n"
-    )
-}
-
-/// Render pure `@define-color` GTK3 overrides from a [`Scheme`].
-///
-/// Covers both standard Adwaita GTK3 tokens (`theme_*`, `borders`,
-/// `insensitive_*`) and the shared libadwaita/adw-gtk3 named colors.
-pub fn render_gtk3_css(scheme: &Scheme, variant: Variant) -> String {
-    let accent_bg = hex6(scheme.primary);
-    let accent_fg = hex6(scheme.on_primary);
-    let accent_text = match variant {
-        Variant::Dark => hex6(scheme.primary),
-        Variant::Light => hex6(scheme.on_primary_container),
-    };
-    let bg = hex6(scheme.surface_container);
-    let fg = hex6(scheme.on_surface);
-    let base = hex6(scheme.surface_container_low);
-    let insensitive_bg = hex6(scheme.surface_container);
-    let insensitive_fg = hex6(scheme.on_surface_variant);
-    let border = hex6(scheme.outline_variant);
-    let headerbar_bg = hex6(scheme.surface_container);
-    let card_bg = hex6(scheme.surface_container_high);
-    let popover_bg = hex6(scheme.surface_container_high);
-    let warning = hex6(scheme.signal_warn);
-    let error = hex6(scheme.error);
-    let success = hex6(scheme.tertiary);
-
-    format!(
-        "{GENERATED_CSS_HEADER}\
-@define-color theme_fg_color {fg};\n\
-@define-color theme_bg_color {bg};\n\
-@define-color theme_base_color {base};\n\
-@define-color theme_text_color {fg};\n\
-@define-color theme_selected_bg_color {accent_bg};\n\
-@define-color theme_selected_fg_color {accent_fg};\n\
-@define-color insensitive_bg_color {insensitive_bg};\n\
-@define-color insensitive_fg_color {insensitive_fg};\n\
-@define-color insensitive_base_color {base};\n\
-@define-color theme_unfocused_fg_color {insensitive_fg};\n\
-@define-color theme_unfocused_bg_color {bg};\n\
-@define-color theme_unfocused_base_color {base};\n\
-@define-color theme_unfocused_text_color {insensitive_fg};\n\
-@define-color theme_unfocused_selected_bg_color {accent_bg};\n\
-@define-color theme_unfocused_selected_fg_color {accent_fg};\n\
-@define-color borders {border};\n\
-@define-color unfocused_borders {border};\n\
-@define-color warning_color {warning};\n\
-@define-color error_color {error};\n\
-@define-color success_color {success};\n\
-@define-color accent_bg_color {accent_bg};\n\
-@define-color accent_fg_color {accent_fg};\n\
-@define-color accent_color {accent_text};\n\
-@define-color window_bg_color {bg};\n\
-@define-color window_fg_color {fg};\n\
-@define-color view_bg_color {base};\n\
-@define-color view_fg_color {fg};\n\
-@define-color headerbar_bg_color {headerbar_bg};\n\
-@define-color headerbar_fg_color {fg};\n\
-@define-color card_bg_color {card_bg};\n\
-@define-color card_fg_color {fg};\n\
-@define-color popover_bg_color {popover_bg};\n\
-@define-color popover_fg_color {fg};\n"
-    )
-}
-
 /// Our colours, in a file of our own beside the user's `gtk.css`.
 const GTK_COLORS: &str = "triton.css";
 const GTK_IMPORT: &str = "@import url(\"triton.css\");";
@@ -509,16 +345,6 @@ pub(crate) fn hex6(c: Color) -> String {
         channel_u8(c.r),
         channel_u8(c.g),
         channel_u8(c.b),
-    )
-}
-
-fn rgba_css(c: Color) -> String {
-    format!(
-        "rgba({}, {}, {}, {:.2})",
-        channel_u8(c.r),
-        channel_u8(c.g),
-        channel_u8(c.b),
-        c.a.clamp(0.0, 1.0),
     )
 }
 
