@@ -448,3 +448,53 @@ fn decode_icon_file(path: &std::path::Path, side: u32) -> Option<triton_engine::
     let (w, h) = img.dimensions();
     triton_engine::ImageData::from_rgba(w, h, img.into_raw())
 }
+
+#[test]
+fn dock_stays_interactive_and_dismisses_open_panel() {
+    let mut app = TritonShell::new(BackendMode::Fake);
+    app.state_mut().prefs.dock_mode = DockMode::Pinned;
+    let session = HeadlessSession::<ShellMessage>::new((1920.0, 1080.0), 1.0);
+
+    // Open the Launcher panel.
+    let bar_id = app
+        .surfaces()
+        .into_iter()
+        .find(|(id, _)| id.role == SurfaceRole::Bar)
+        .expect("bar surface")
+        .0;
+    app.update(bar_id, ShellMessage::LauncherClicked, session.now());
+    assert!(
+        app.state().panel.as_ref().is_some_and(|p| p.is_open()),
+        "launcher should be open"
+    );
+
+    // The Launcher surface must use shaped_input so the bottom dock strip is not covered.
+    let (_, launcher_spec) = app
+        .surfaces()
+        .into_iter()
+        .find(|(id, _)| matches!(id.role, SurfaceRole::Panel(_)))
+        .expect("launcher panel surface");
+    assert!(
+        launcher_spec.shaped_input,
+        "launcher overlay should use shaped_input to leave the dock interactive"
+    );
+
+    // Clicking a dock app activates it and dismisses the open Launcher panel.
+    let (dock_id, dock_spec) = dock_surface(&app);
+    let mut dock_session = HeadlessSession::<ShellMessage>::new((1920.0, 340.0), 1.0);
+    dock_session.render_surface(&mut app, dock_id, dock_spec.sizing);
+    let msgs = dock_session
+        .tap_key("dock-item-eDP-1-org.gnome.Geary")
+        .expect("click geary on dock");
+    for msg in msgs {
+        app.update(dock_id, msg, dock_session.now());
+    }
+    assert!(
+        app.sent_actions().contains(&NiriAction::FocusWindow(20)),
+        "dock click should focus Geary"
+    );
+    assert!(
+        app.state().panel.as_ref().is_none_or(|p| !p.is_open()),
+        "dock activation should dismiss the open launcher panel"
+    );
+}

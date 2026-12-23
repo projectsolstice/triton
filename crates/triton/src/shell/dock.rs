@@ -32,7 +32,9 @@ impl TritonShell {
                         self.spawn_desktop_app(&desktop_id);
                     }
                 }
-                self.finish_dock_action(now)
+                let mut cmds = self.close_panel(now);
+                cmds.extend(self.finish_dock_action(now));
+                cmds
             }
             DockMsg::LaunchNew(app_id) => {
                 let (entries, _) = build_entries(&self.state);
@@ -43,11 +45,15 @@ impl TritonShell {
                 {
                     self.spawn_desktop_app(&desktop_id);
                 }
-                self.finish_dock_action(now)
+                let mut cmds = self.close_panel(now);
+                cmds.extend(self.finish_dock_action(now));
+                cmds
             }
             DockMsg::FocusWindow(win_id) => {
                 self.niri_action(NiriAction::FocusWindow(win_id));
-                self.finish_dock_action(now)
+                let mut cmds = self.close_panel(now);
+                cmds.extend(self.finish_dock_action(now));
+                cmds
             }
             DockMsg::CloseAll(app_id) => {
                 let (entries, _) = build_entries(&self.state);
@@ -56,7 +62,9 @@ impl TritonShell {
                         self.niri_action(NiriAction::CloseWindow(win.id));
                     }
                 }
-                self.finish_dock_action(now)
+                let mut cmds = self.close_panel(now);
+                cmds.extend(self.finish_dock_action(now));
+                cmds
             }
             DockMsg::Pin(app_id) => {
                 if let Some(app) = apps::find_by_app_id(&self.state.apps, &app_id) {
@@ -82,7 +90,8 @@ impl TritonShell {
                 self.finish_dock_action(now)
             }
             DockMsg::OpenMenu(menu) => {
-                let mut cmds = self.close_dock_menu(now);
+                let mut cmds = self.close_panel(now);
+                cmds.extend(self.close_dock_menu(now));
                 self.dock.open_menu(menu);
                 cmds.extend(self.dock.set_held(id.output, true, now));
                 cmds.push(AppCommand::Redraw(id));

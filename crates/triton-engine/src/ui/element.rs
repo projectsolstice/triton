@@ -1157,13 +1157,19 @@ impl<M> Element<M> {
 
     /// Secondary (right) button click handler mutating widget-local state with
     /// the logical surface position `(x, y)` of the click.
+    ///
+    /// Preserves any existing `on_pointer_down_local` handler for non-secondary
+    /// buttons so attaching a context menu never clobbers primary press logic.
     pub fn on_secondary_click_local(
         mut self,
         f: impl Fn((f32, f32), &mut LocalEventCtx<'_>) + 'static,
     ) -> Self {
+        let prev = self.handlers.on_pointer_down_local.take();
         self.handlers.on_pointer_down_local = Some(Box::new(move |ev, cx| {
             if ev.button == PointerButton::Secondary {
                 f(ev.surface, cx);
+            } else if let Some(prev) = &prev {
+                prev(ev, cx);
             }
         }));
         self.captures_input = true;

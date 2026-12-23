@@ -250,7 +250,7 @@ fn network_row(
         QsMessage::SelectNetwork(ap.ssid.clone())
     };
 
-    list_row(
+    let row_el = list_row(
         triton_kit::ListRow {
             key: Some(NodeKey::named(&format!("qs-net-{}", ap.ssid))),
             selected: connected,
@@ -259,6 +259,48 @@ fn network_row(
         },
         theme,
         children,
+    );
+    let ssid = ap.ssid.clone();
+    let mut menu_entries = vec![MenuEntry::Item(MenuItem {
+        key: NodeKey::named(&format!("qs-net-ctx-link-{ssid}")),
+        icon: Some(if connected { Icon::WifiOff } else { Icon::Wifi }),
+        label: if connected { "Disconnect" } else { "Connect" }.to_owned(),
+        on_click: Some(ClickHandler::new(message(if connected {
+            QsMessage::Disconnect
+        } else {
+            QsMessage::SelectNetwork(ssid.clone())
+        }))),
+        ..MenuItem::default()
+    })];
+    if ap.saved || ap.state != LinkState::Idle {
+        menu_entries.push(MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("qs-net-ctx-opts-{ssid}")),
+            icon: Some(Icon::Settings),
+            label: "Network options".to_owned(),
+            on_click: Some(ClickHandler::new(message(QsMessage::NetworkOptions(
+                ssid.clone(),
+            )))),
+            ..MenuItem::default()
+        }));
+    }
+    if ap.saved {
+        menu_entries.push(MenuEntry::Separator);
+        menu_entries.push(MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("qs-net-ctx-forget-{ssid}")),
+            icon: Some(Icon::Delete),
+            label: "Forget network".to_owned(),
+            danger: true,
+            on_click: Some(ClickHandler::new(message(QsMessage::Forget(ssid.clone())))),
+            ..MenuItem::default()
+        }));
+    }
+    with_context_menu(
+        row_el,
+        NodeKey::named(&format!("qs-net-ctx-{ssid}")),
+        200.0,
+        menu_entries,
+        ctx.state,
+        theme,
     )
 }
 

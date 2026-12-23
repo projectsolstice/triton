@@ -25,7 +25,10 @@ pub(crate) fn card(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) 
         hints: Vec::new(),
         placement: Placement::Hang,
         backdrop: ShellMessage::DismissPanel,
-        on_key: Box::new(|_: &KeyPress| None),
+        on_key: Box::new(|press: &KeyPress| match press.key {
+            triton_engine::Key::BackSpace if !press.ctrl => Some(ShellMessage::PanelBack),
+            _ => None,
+        }),
     }
 }
 
@@ -732,8 +735,13 @@ fn tiles(state: &ShellState, ctx: &mut ViewContext<'_>) -> Option<Element<ShellM
     let cells: Vec<Element<ShellMessage>> = tile_list(state)
         .into_iter()
         .map(|tile| {
+            let tile_key = tile.key;
+            let toggle_msg = tile.toggle.clone();
+            let toggle_for_menu = tile.toggle;
+            let sub_page = tile.page;
+            let on = tile.on;
             let spec = ToggleTile {
-                key: NodeKey::named(tile.key),
+                key: NodeKey::named(tile_key),
                 icon: tile.glyph,
                 lead: tile.mark.map(|mark| {
                     Box::new(move |fg| pages::tailscale_mark(mark, SIZE.icon_l, fg))
@@ -741,16 +749,44 @@ fn tiles(state: &ShellState, ctx: &mut ViewContext<'_>) -> Option<Element<ShellM
                 }),
                 title: tile.title.to_owned(),
                 subtitle: Some(tile.subtitle),
-                on: tile.on,
-                on_click: Some(ClickHandler::new(move || tile.toggle.clone())),
-                on_sub_page: tile
-                    .page
-                    .map(|page| ClickHandler::new(message(QsMessage::Show(page)))),
+                on,
+                on_click: Some(ClickHandler::new(move || toggle_msg.clone())),
+                on_sub_page: sub_page.map(|page| ClickHandler::new(message(QsMessage::Show(page)))),
             };
+            let mut menu_entries = vec![MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("{tile_key}-ctx-toggle")),
+                icon: Some(tile.glyph),
+                label: if on { "Turn off" } else { "Turn on" }.to_owned(),
+                on_click: Some(ClickHandler::new(move || toggle_for_menu.clone())),
+                ..MenuItem::default()
+            })];
+            if let Some(page) = sub_page {
+                menu_entries.push(MenuEntry::Item(MenuItem {
+                    key: NodeKey::named(&format!("{tile_key}-ctx-details")),
+                    icon: Some(Icon::ChevronRight),
+                    label: "Details".to_owned(),
+                    on_click: Some(ClickHandler::new(message(QsMessage::Show(page)))),
+                    ..MenuItem::default()
+                }));
+            }
+            menu_entries.push(MenuEntry::Separator);
+            menu_entries.push(MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("{tile_key}-ctx-settings")),
+                icon: Some(Icon::Settings),
+                label: "Settings".to_owned(),
+                on_click: Some(ClickHandler::new(message(QsMessage::Settings))),
+                ..MenuItem::default()
+            }));
+            let tile_el = with_context_menu(
+                toggle_tile(&state.theme, ctx.anim, spec),
+                NodeKey::named(&format!("{tile_key}-ctx")),
+                184.0,
+                menu_entries,
+                ctx.state,
+                &state.theme,
+            );
             // A long network or device name must not widen its column.
-            row()
-                .w(width)
-                .child(toggle_tile(&state.theme, ctx.anim, spec))
+            row().w(width).child(tile_el)
         })
         .collect();
     if cells.is_empty() {

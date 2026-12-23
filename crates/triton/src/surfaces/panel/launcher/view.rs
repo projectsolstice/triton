@@ -11,13 +11,14 @@ use triton_engine::{
     Edges, Element, ImageStyle, NodeKey, Rgba, ViewContext, box_, col, icon, image, row, text,
 };
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, CapPart, KeyHint, Orientation, PickerRow, ScrollAreaOptions,
-    ScrollExtent, SearchHeader, SegmentedItem, SegmentedStyle, button, divider, keycap, panel,
-    picker_disc, picker_row, row_inks, scroll_area, search_header,
+    Button, ButtonSize, ButtonTone, CapPart, KeyHint, MenuEntry, MenuItem, Orientation, PickerRow,
+    ScrollAreaOptions, ScrollExtent, SearchHeader, SegmentedItem, SegmentedStyle, button, divider,
+    keycap, panel, picker_disc, picker_row, row_inks, scroll_area, search_header,
+    with_context_menu,
 };
 use triton_kit::{SectionStyle, section_header};
 
-use super::results::{self, Mode, Row, RowIcon};
+use super::results::{self, Mode, Row, RowIcon, Run};
 use super::{LauncherMsg, Scope, State, search_key};
 use crate::keys::KeyPress;
 use crate::pictures::PictureKey;
@@ -315,6 +316,42 @@ fn choices(
         .collect()
 }
 
+fn context_menu_entries(result: &Row, at: usize) -> Vec<MenuEntry<ShellMessage>> {
+    let mut entries = Vec::new();
+    let mut separated = false;
+    for (index, action) in result.actions.iter().enumerate() {
+        let is_secondary = matches!(
+            action.run,
+            Run::PinToDock(_) | Run::UnpinFromDock(_) | Run::CloseWindow(_)
+        );
+        if is_secondary && !separated && !entries.is_empty() {
+            entries.push(MenuEntry::Separator);
+            separated = true;
+        }
+        let (glyph, danger) = match &action.run {
+            Run::App(_, None) | Run::FocusWindow(_) | Run::Command(_) | Run::Shell(_) => {
+                (Some(Icon::OpenInNew), false)
+            }
+            Run::App(_, Some(_)) => (Some(Icon::Apps), false),
+            Run::PinToDock(_) | Run::UnpinFromDock(_) => (Some(Icon::PushPin), false),
+            Run::CloseWindow(_) => (Some(Icon::Close), true),
+        };
+        entries.push(MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("launcher-ctx-{at}-{index}")),
+            icon: glyph,
+            label: action.label.clone(),
+            shortcut: (index == 0).then(|| "Enter".to_owned()),
+            danger,
+            on_click: Some(send(LauncherMsg::Run {
+                row: at,
+                action: index,
+            })),
+            ..MenuItem::default()
+        }));
+    }
+    entries
+}
+
 fn top_hit(
     result: &Row,
     at: usize,
@@ -341,47 +378,56 @@ fn top_hit(
     if selected {
         card = card.border(metric::selection::RING, theme.scheme.primary);
     }
-    if let Some(chosen) = chosen {
-        return card.child(
+    let card = if let Some(chosen) = chosen {
+        card.child(
             col()
                 .gap(m::ACTIONS_GAP)
                 .items_start()
                 .children(choices(result, at, chosen, state, ctx)),
-        );
-    }
-    let open = result.actions.first().map(|action| {
-        action_button(
-            at,
-            0,
-            &action.label,
-            ButtonTone::Filled,
-            ButtonSize::M,
-            state,
-            ctx,
         )
-    });
-    let quick = result.quick.and_then(|index| {
-        let label = &result.actions.get(index)?.label;
-        Some(action_button(
-            at,
-            index,
-            label,
-            ButtonTone::Veil,
-            ButtonSize::M,
-            state,
-            ctx,
-        ))
-    });
-    card.child(text(result.subtitle.clone(), TypeStyle::BODY_M, ink))
-        .child(box_().flex_1())
-        .child(
-            row()
-                .gap(m::ACTIONS_GAP)
-                .flex_shrink(0.0)
-                .clip()
-                .child_opt(open)
-                .child_opt(quick),
-        )
+    } else {
+        let open = result.actions.first().map(|action| {
+            action_button(
+                at,
+                0,
+                &action.label,
+                ButtonTone::Filled,
+                ButtonSize::M,
+                state,
+                ctx,
+            )
+        });
+        let quick = result.quick.and_then(|index| {
+            let label = &result.actions.get(index)?.label;
+            Some(action_button(
+                at,
+                index,
+                label,
+                ButtonTone::Veil,
+                ButtonSize::M,
+                state,
+                ctx,
+            ))
+        });
+        card.child(text(result.subtitle.clone(), TypeStyle::BODY_M, ink))
+            .child(box_().flex_1())
+            .child(
+                row()
+                    .gap(m::ACTIONS_GAP)
+                    .flex_shrink(0.0)
+                    .clip()
+                    .child_opt(open)
+                    .child_opt(quick),
+            )
+    };
+    with_context_menu(
+        card,
+        NodeKey::named(&format!("launcher-ctx-{at}")),
+        220.0,
+        context_menu_entries(result, at),
+        ctx.state,
+        theme,
+    )
 }
 
 fn result_row(
@@ -403,7 +449,7 @@ fn result_row(
         None => (!result.subtitle.is_empty())
             .then(|| text(result.subtitle.clone(), TypeStyle::BODY_S, sub).truncate()),
     };
-    picker_row(
+    let row_el = picker_row(
         theme,
         PickerRow {
             key: NodeKey::named(&format!("launcher-result-{at}")),
@@ -414,6 +460,14 @@ fn result_row(
             trailing: (selected && chosen.is_none()).then(|| keycap("Enter", theme)),
             on_click: Some(send(LauncherMsg::Run { row: at, action: 0 })),
         },
+    );
+    with_context_menu(
+        row_el,
+        NodeKey::named(&format!("launcher-ctx-{at}")),
+        220.0,
+        context_menu_entries(result, at),
+        ctx.state,
+        theme,
     )
 }
 

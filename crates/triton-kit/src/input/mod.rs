@@ -318,10 +318,15 @@ fn text_area_context_menu<M: 'static>(
     use crate::overlay::{Menu, MenuEntry, MenuItem, menu};
 
     let menu_key = key.child("context-menu");
-    let item = |label: &'static str, action: ClickActionHandler<M>| {
+    let item = |label: &'static str,
+                shortcut: &'static str,
+                icon: Option<Icon>,
+                action: ClickActionHandler<M>| {
         MenuEntry::Item(MenuItem {
             key: menu_key.child(label),
+            icon,
             label: label.to_owned(),
+            shortcut: Some(shortcut.to_owned()),
             on_click_action: Some(std::rc::Rc::new(move |cx| {
                 let msg = action(cx);
                 cx.state.set(key, TextAreaUiState { menu_pos: None });
@@ -337,10 +342,12 @@ fn text_area_context_menu<M: 'static>(
         theme,
         Menu {
             key: menu_key,
-            width: 140.0,
+            width: 184.0,
             entries: vec![
                 item(
                     "Cut",
+                    "Ctrl+X",
+                    None,
                     Box::new(move |cx| {
                         let (cut, new_val) = cx.state.update::<TextInputState, _>(key, |st| {
                             let s = st.selected_text().map(str::to_owned);
@@ -359,6 +366,8 @@ fn text_area_context_menu<M: 'static>(
                 ),
                 item(
                     "Copy",
+                    "Ctrl+C",
+                    Some(Icon::ContentCopy),
                     Box::new(move |cx| {
                         let copied = cx
                             .state
@@ -372,14 +381,19 @@ fn text_area_context_menu<M: 'static>(
                 ),
                 item(
                     "Paste",
+                    "Ctrl+V",
+                    Some(Icon::ContentPaste),
                     Box::new(move |cx| {
                         cx.set_focus(Some(key));
                         cx.request_paste();
                         None
                     }),
                 ),
+                MenuEntry::Separator,
                 item(
                     "Select All",
+                    "Ctrl+A",
+                    None,
                     Box::new(move |cx| {
                         cx.state
                             .update::<TextInputState, _>(key, TextInputState::select_all);

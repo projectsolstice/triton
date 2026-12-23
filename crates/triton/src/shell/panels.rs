@@ -439,6 +439,20 @@ impl TritonShell {
                 Effect::Launched(id) => {
                     self.state.history.record(&id);
                 }
+                Effect::PinToDock(id) => {
+                    if self.state.dock_pins.pin(&id) {
+                        self.save_dock_pins();
+                        self.refresh_pictures();
+                        cmds.extend(self.redraw_docks());
+                    }
+                }
+                Effect::UnpinFromDock(id) => {
+                    if self.state.dock_pins.unpin(&id) {
+                        self.save_dock_pins();
+                        self.refresh_pictures();
+                        cmds.extend(self.redraw_docks());
+                    }
+                }
                 Effect::ToggleTheme => {
                     let variant = match self.state.theme.variant {
                         Variant::Dark => Variant::Light,

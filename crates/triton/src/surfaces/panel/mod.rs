@@ -43,7 +43,7 @@ use crate::keys::KeyPress;
 use crate::niri::ipc::NiriAction;
 use crate::presence;
 use crate::shell::ShellMessage;
-use crate::state::{BarMode, ShellState, SurfaceRole};
+use crate::state::{BarMode, DockMode, ShellState, SurfaceRole};
 use crate::surfaces::notifications::card::NotifyMsg;
 use crate::theme::wallpaper_library::Choice;
 
@@ -220,6 +220,10 @@ pub(crate) enum Effect {
     Niri(NiriAction),
     /// An application was launched, for ranking.
     Launched(String),
+    /// Pin an application to the dock.
+    PinToDock(String),
+    /// Unpin an application from the dock.
+    UnpinFromDock(String),
     ToggleTheme,
     SetBarMode(BarMode),
     /// Open Settings, on this page if one is given.
@@ -399,16 +403,38 @@ impl Panel {
     }
 }
 
+/// Lightweight popouts and launchers (as opposed to blocking full-screen or
+/// security modals) leave the Bar and Dock interactive underneath.
+fn allows_chrome_passthrough(panel: &Panel) -> bool {
+    matches!(
+        panel.kind(),
+        PanelKind::QuickSettings
+            | PanelKind::Notifications
+            | PanelKind::Centre
+            | PanelKind::Tray
+            | PanelKind::Stats
+            | PanelKind::Launcher
+            | PanelKind::Clipboard
+            | PanelKind::Cheatsheet
+    )
+}
+
 /// Whether the bar takes its own clicks while `panel` is open, so that another
 /// of its islands switches to that one instead of only dismissing.
 fn leaves_the_bar(panel: &Panel, mode: BarMode) -> bool {
-    panel.kind().hangs() && mode != BarMode::Hidden
+    allows_chrome_passthrough(panel) && mode != BarMode::Hidden
+}
+
+/// Whether the dock takes its own pointer events while `panel` is open, so the
+/// user can still hover, reveal, click, or right-click dock items.
+fn leaves_the_dock(panel: &Panel, mode: DockMode) -> bool {
+    allows_chrome_passthrough(panel) && mode != DockMode::Hidden
 }
 
 /// Full-output overlay for `panel`.
-pub(crate) fn surface_spec(panel: &Panel, bar: BarMode) -> SurfaceSpec {
+pub(crate) fn surface_spec(panel: &Panel, bar: BarMode, dock: DockMode) -> SurfaceSpec {
     SurfaceSpec {
-        shaped_input: leaves_the_bar(panel, bar),
+        shaped_input: leaves_the_bar(panel, bar) || leaves_the_dock(panel, dock),
         ..SurfaceSpec::fullscreen_overlay(panel.kind().namespace(), &panel.output).lingering()
     }
 }
@@ -546,14 +572,24 @@ fn frame(
             .bg(power::scrim().with_alpha(power::scrim().a * opacity)),
         Placement::Fill => root.bg(power::scrim().with_alpha(power::scrim().a * opacity)),
     };
-    let root = if leaves_the_bar(panel, state.prefs.bar_mode) {
+    let top_strip = if leaves_the_bar(panel, state.prefs.bar_mode) {
+        metric::bar::TOP + SIZE.bar_height
+    } else {
+        0.0
+    };
+    let bottom_strip = if leaves_the_dock(panel, state.prefs.dock_mode) {
+        metric::dock::PINNED_EXCLUSIVE as f32
+    } else {
+        0.0
+    };
+    let root = if top_strip > 0.0 || bottom_strip > 0.0 {
         let (width, height) = ctx.logical_size;
-        let strip = metric::bar::TOP + SIZE.bar_height;
+        let backdrop_h = (height as f32 - top_strip - bottom_strip).max(0.0);
         root.child(
             box_()
                 .absolute()
-                .inset_xy(0.0, strip)
-                .size(width as f32, height as f32 - strip)
+                .inset_xy(0.0, top_strip)
+                .size(width as f32, backdrop_h)
                 .on_click(move || backdrop.clone()),
         )
     } else {

@@ -102,6 +102,7 @@ pub enum ShellMessage {
     None,
     /// User clicked a workspace pill in the Bar.
     FocusWorkspace(u64),
+    RenameWorkspace(u64),
     /// The wheel over the Bar's workspaces, down being positive.
     ScrollWorkspaces(f32),
     /// The wheel over the Bar status pill, down being positive.
@@ -693,6 +694,13 @@ impl TritonShell {
                 cmds.extend(self.focus_workspace(ws_id));
                 cmds
             }
+            ShellMessage::RenameWorkspace(ws_id) => {
+                let mut cmds = self.close_preview(now);
+                cmds.extend(self.focus_workspace(ws_id));
+                let output = self.output_name(id.output).map(str::to_owned);
+                cmds.extend(self.open_panel(PanelKind::Rename, output, now));
+                cmds
+            }
             ShellMessage::Preview(msg) => self.update_preview(id, msg, now),
             ShellMessage::Switcher(msg) => self.update_switcher(msg, now),
             ShellMessage::ScrollWorkspaces(dy) => {
@@ -906,7 +914,10 @@ impl ShellApp for TritonShell {
         if let Some(open) = self.state.panel.as_ref().filter(|p| p.is_open())
             && let Some(id) = self.surface_id(open.kind().role(), &open.output)
         {
-            specs.push((id, panel::surface_spec(open, self.state.prefs.bar_mode)));
+            specs.push((
+                id,
+                panel::surface_spec(open, self.state.prefs.bar_mode, self.state.prefs.dock_mode),
+            ));
         }
 
         if let Some(open) = self.state.switcher.as_ref().filter(|s| s.open)

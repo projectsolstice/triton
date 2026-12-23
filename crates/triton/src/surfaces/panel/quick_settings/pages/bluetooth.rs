@@ -296,16 +296,60 @@ fn device_row(
     ];
     children.extend(connected.then(|| icon(Icon::Check, IconStyle::Outlined, SIZE.icon_m, color)));
     children.extend(more);
-    list_row(
+    let id = device.id.clone();
+    let row_el = list_row(
         triton_kit::ListRow {
-            key: Some(NodeKey::named(&format!("qs-device-{}", device.id))),
+            key: Some(NodeKey::named(&format!("qs-device-{id}"))),
             selected: connected,
             on_click: Some(ClickHandler::new(message(QsMessage::ToggleDevice(
-                device.id.clone(),
+                id.clone(),
             )))),
             below: None,
         },
         theme,
         children,
+    );
+    let mut menu_entries = vec![MenuEntry::Item(MenuItem {
+        key: NodeKey::named(&format!("qs-bt-ctx-link-{id}")),
+        icon: Some(if connected {
+            Icon::BluetoothDisabled
+        } else {
+            Icon::BluetoothConnected
+        }),
+        label: if connected { "Disconnect" } else { "Connect" }.to_owned(),
+        on_click: Some(ClickHandler::new(message(QsMessage::ToggleDevice(
+            id.clone(),
+        )))),
+        ..MenuItem::default()
+    })];
+    if device.paired {
+        menu_entries.push(MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("qs-bt-ctx-details-{id}")),
+            icon: Some(Icon::Settings),
+            label: "Device details".to_owned(),
+            on_click: Some(ClickHandler::new(message(QsMessage::DeviceDetails(Some(
+                id.clone(),
+            ))))),
+            ..MenuItem::default()
+        }));
+        menu_entries.push(MenuEntry::Separator);
+        menu_entries.push(MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("qs-bt-ctx-forget-{id}")),
+            icon: Some(Icon::Delete),
+            label: "Forget device".to_owned(),
+            danger: true,
+            on_click: Some(ClickHandler::new(message(QsMessage::ForgetDevice(
+                id.clone(),
+            )))),
+            ..MenuItem::default()
+        }));
+    }
+    with_context_menu(
+        row_el,
+        NodeKey::named(&format!("qs-bt-ctx-{id}")),
+        200.0,
+        menu_entries,
+        ctx.state,
+        theme,
     )
 }

@@ -10,11 +10,14 @@ use triton_engine::draw::DrawList;
 use triton_engine::image::ImageStore;
 use triton_engine::style::Rgba;
 use triton_engine::ui::{
-    BuiltFrame, Element, InputEvent, InteractionState, NodeKey, box_, layout_and_paint,
+    BuiltFrame, Element, InputEvent, InteractionState, Key, Modifiers, NodeKey, WidgetStateStore,
+    box_, layout_and_paint,
 };
 use triton_kit::Theme;
 use triton_kit::metric;
-use triton_kit::{Button, Menu, MenuEntry, MenuItem, ToastCard, menu, toast_card};
+use triton_kit::{
+    Button, Menu, MenuEntry, MenuItem, ToastCard, menu, toast_card, with_context_menu,
+};
 
 const EPS: f32 = 1e-3;
 
@@ -317,4 +320,190 @@ fn a_toast_stays_hovered_over_dismiss_and_action_children() {
         &mut interaction,
     );
     assert!(!interaction.is_hovered_within(key), "outside the card");
+}
+
+#[test]
+fn menu_arrow_keys_navigate_and_skip_disabled_and_separators() {
+    let mut text = TextEngine::new();
+    let mut dl = DrawList::default();
+    let mut interaction = InteractionState::default();
+    let mut state = WidgetStateStore::default();
+    let theme = Theme::dark();
+
+    let spec = Menu {
+        key: NodeKey::named("nav-menu"),
+        width: 220.0,
+        entries: vec![
+            MenuEntry::Item(MenuItem {
+                shortcut: Some("Enter".into()),
+                on_click: Some(ClickHandler::new(|| Msg::Activate("first"))),
+                ..item("first", "First")
+            }),
+            MenuEntry::Item(MenuItem {
+                disabled: true,
+                on_click: Some(ClickHandler::new(|| Msg::Activate("disabled"))),
+                ..item("disabled", "Disabled")
+            }),
+            MenuEntry::Separator,
+            MenuEntry::Item(MenuItem {
+                on_click: Some(ClickHandler::new(|| Msg::Activate("second"))),
+                ..item("second", "Second")
+            }),
+            MenuEntry::Item(MenuItem {
+                on_click: Some(ClickHandler::new(|| Msg::Activate("third"))),
+                ..item("third", "Third")
+            }),
+        ],
+    };
+    let frame = paint(
+        menu(&theme, spec),
+        (400.0, 300.0),
+        1.0,
+        &interaction,
+        &mut text,
+        &mut dl,
+    );
+
+    interaction.focused = Some(NodeKey::named("first"));
+    let press = |key: Key, interaction: &mut InteractionState, state: &mut WidgetStateStore| {
+        frame.dispatch_event_with_state(
+            &InputEvent::KeyDown {
+                key,
+                utf8: None,
+                modifiers: Modifiers::default(),
+            },
+            interaction,
+            state,
+        )
+    };
+
+    // Down skips disabled + separator -> second.
+    press(Key::Down, &mut interaction, &mut state);
+    assert_eq!(interaction.focused, Some(NodeKey::named("second")));
+
+    // End jumps to last enabled item -> third.
+    press(Key::End, &mut interaction, &mut state);
+    assert_eq!(interaction.focused, Some(NodeKey::named("third")));
+
+    // Down wraps around -> first.
+    press(Key::Down, &mut interaction, &mut state);
+    assert_eq!(interaction.focused, Some(NodeKey::named("first")));
+
+    // Up wraps backwards -> third.
+    press(Key::Up, &mut interaction, &mut state);
+    assert_eq!(interaction.focused, Some(NodeKey::named("third")));
+
+    // Home jumps to first.
+    press(Key::Home, &mut interaction, &mut state);
+    assert_eq!(interaction.focused, Some(NodeKey::named("first")));
+
+    // Enter activates focused item.
+    let res = press(Key::Enter, &mut interaction, &mut state);
+    assert_eq!(res.messages, vec![Msg::Activate("first")]);
+}
+
+#[test]
+fn with_context_menu_opens_on_secondary_click_activates_and_auto_closes() {
+    let mut text = TextEngine::new();
+    let mut dl = DrawList::default();
+    let mut interaction = InteractionState::default();
+    let mut state = WidgetStateStore::default();
+    let theme = Theme::dark();
+
+    let build = |state: &WidgetStateStore| {
+        let trigger = box_()
+            .id(NodeKey::named("target"))
+            .size(160.0, 44.0)
+            .on_click(|| Msg::Under);
+        with_context_menu(
+            trigger,
+            NodeKey::named("target-ctx"),
+            200.0,
+            vec![
+                MenuEntry::Item(MenuItem {
+                    shortcut: Some("Ctrl+P".into()),
+                    on_click: Some(ClickHandler::new(|| Msg::Activate("pin"))),
+                    ..item("pin", "Pin to Dock")
+                }),
+                MenuEntry::Separator,
+                MenuEntry::Item(MenuItem {
+                    danger: true,
+                    on_click: Some(ClickHandler::new(|| Msg::Activate("del"))),
+                    ..item("del", "Delete")
+                }),
+            ],
+            state,
+            &theme,
+        )
+    };
+
+    let frame = paint(
+        build(&state),
+        (500.0, 400.0),
+        1.0,
+        &interaction,
+        &mut text,
+        &mut dl,
+    );
+    assert!(
+        frame.overlays.is_empty(),
+        "context menu is closed initially"
+    );
+
+    // Secondary (right) click opens the menu at the pointer position.
+    let res = frame.dispatch_event_with_state(
+        &InputEvent::PointerDown {
+            x: 40.0,
+            y: 20.0,
+            button: 273,
+        },
+        &mut interaction,
+        &mut state,
+    );
+    assert!(res.dirty);
+
+    let frame = paint(
+        build(&state),
+        (500.0, 400.0),
+        1.0,
+        &interaction,
+        &mut text,
+        &mut dl,
+    );
+    assert_eq!(frame.overlays.len(), 1, "context menu overlay is open");
+
+    // Clicking an item emits its message and auto-closes the menu.
+    let r = hit_rect(&frame, NodeKey::named("pin"));
+    frame.dispatch_event_with_state(
+        &InputEvent::PointerDown {
+            x: r.x + r.w * 0.5,
+            y: r.y + r.h * 0.5,
+            button: 272,
+        },
+        &mut interaction,
+        &mut state,
+    );
+    let res = frame.dispatch_event_with_state(
+        &InputEvent::PointerUp {
+            x: r.x + r.w * 0.5,
+            y: r.y + r.h * 0.5,
+            button: 272,
+        },
+        &mut interaction,
+        &mut state,
+    );
+    assert_eq!(res.messages, vec![Msg::Activate("pin")]);
+
+    let frame = paint(
+        build(&state),
+        (500.0, 400.0),
+        1.0,
+        &interaction,
+        &mut text,
+        &mut dl,
+    );
+    assert!(
+        frame.overlays.is_empty(),
+        "context menu auto-closed after activating an item"
+    );
 }
