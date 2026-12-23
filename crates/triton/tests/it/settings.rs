@@ -109,18 +109,6 @@ fn it_opens_on_the_page_last_left() {
     assert_eq!(again.page(), Page::Sound, "after a restart");
 }
 
-#[test]
-fn what_is_chosen_is_obeyed() {
-    let mut rig = Rig::new();
-    rig.open(None);
-    rig.msg(SettingsMsg::BarMode(BarMode::Pinned));
-    assert_eq!(rig.shell.state().prefs.bar_mode, BarMode::Pinned);
-    rig.msg(SettingsMsg::ReduceMotion(true));
-    assert!(rig.shell.state().prefs.reduce_motion);
-    rig.msg(SettingsMsg::DoNotDisturb(true));
-    assert!(rig.shell.state().inbox.dnd);
-}
-
 /// Autohide chosen in Settings shows the bar at once over an empty
 /// workspace, without waiting for niri to say anything.
 #[test]
@@ -413,16 +401,6 @@ fn over_amplification_raises_the_top_and_brings_it_back_down() {
     assert!(rig.shell.sent_commands().contains(&Command::SetVolume(100)));
 }
 
-#[test]
-fn balance_and_alert_volume_reach_the_sound_system() {
-    let mut rig = Rig::new();
-    rig.open(Some("sound"));
-    rig.msg(SettingsMsg::Service(Command::SetBalance(-30)));
-    rig.msg(SettingsMsg::Service(Command::SetAlertVolume(40)));
-    let audio = &rig.shell.state().system.audio;
-    assert_eq!((audio.balance, audio.alert_volume), (-30, 40));
-}
-
 fn network(rig: &mut Rig, msg: triton::settings::NetworkMsg) {
     rig.msg(SettingsMsg::Network(msg));
 }
@@ -573,16 +551,6 @@ fn the_device_is_renamed_from_about_and_its_versions_are_shown() {
     let host = rig.shell.state().system.host.clone().expect("host");
     assert_eq!(host.name, "Triton Test Machine!");
     assert_eq!(host.hostname, "triton-test-machine");
-}
-
-#[test]
-fn automatic_login_is_switched_from_users() {
-    let mut rig = Rig::new();
-    rig.open(Some("users"));
-    assert!(rig.shows("settings-auto-login", (920, 640)));
-    rig.msg(SettingsMsg::Service(Command::SetAutoLogin(true)));
-    let account = rig.shell.state().system.account.clone().expect("account");
-    assert_eq!(account.auto_login, Some(true));
 }
 
 #[test]

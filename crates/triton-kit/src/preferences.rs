@@ -14,6 +14,7 @@
 use std::rc::Rc;
 
 use crate::input::{TextInput, TextInputState, text_input};
+use crate::metric;
 use crate::surface::{ListFill, ScrollArea, ScrollAreaOptions, ScrollExtent, panel, scroll_area};
 use crate::theme::StateLayerExt;
 use crate::toolbar::{CLAMP_DEFAULT_WIDTH, Clamp};
@@ -253,7 +254,7 @@ pub fn preferences_group<M>(theme: &Theme, spec: PreferencesGroup<M>) -> Element
     )
 }
 
-// ── Shared row text block helper ─────────────────────────────────────────────
+// ── Shared row shell helpers ─────────────────────────────────────────────────
 
 fn row_title_block<M>(
     title: String,
@@ -289,6 +290,84 @@ fn leading_icon<M>(glyph: Option<Icon>, disabled: bool, theme: &Theme) -> Option
         theme.scheme.on_surface_variant
     };
     glyph.map(|g| icon(g, IconStyle::Outlined, SIZE.icon_l, ink))
+}
+
+fn row_shell<M>(
+    key: NodeKey,
+    density: Density,
+    glyph: Option<Icon>,
+    title: String,
+    subtitle: Option<String>,
+    disabled: bool,
+    theme: &Theme,
+) -> Element<M> {
+    row()
+        .id(key)
+        .w_full()
+        .min_h(density.row_min())
+        .px(density.pad_x())
+        .py(6.0)
+        .gap(SPACE[2])
+        .items_center()
+        .child_opt(leading_icon(glyph, disabled, theme))
+        .child(row_title_block(title, subtitle, disabled, theme))
+}
+
+fn row_clickable<M: 'static>(
+    el: Element<M>,
+    disabled: bool,
+    on_click: Option<ClickHandler<M>>,
+    theme: &Theme,
+) -> Element<M> {
+    if disabled {
+        el.cursor(CursorShape::NotAllowed)
+    } else if let Some(click) = on_click {
+        let on_key_click = click.clone();
+        el.cursor(CursorShape::Pointer)
+            .focusable()
+            .focus_ring(2.0, theme.scheme.primary)
+            .on_click(click)
+            .on_key(move |ev| match ev {
+                InputEvent::KeyDown {
+                    key: Key::Enter | Key::Space,
+                    ..
+                } => Some(on_key_click.call()),
+                _ => None,
+            })
+    } else {
+        el
+    }
+}
+
+fn input_row_shell<M>(
+    key: NodeKey,
+    density: Density,
+    glyph: Option<Icon>,
+    title: String,
+    field: Element<M>,
+    theme: &Theme,
+) -> Element<M> {
+    row()
+        .id(key)
+        .w_full()
+        .min_h(density.row_min())
+        .px(density.pad_x())
+        .py(8.0)
+        .gap(SPACE[2])
+        .items_center()
+        .child_opt(leading_icon(glyph, false, theme))
+        .child(
+            col()
+                .flex_1()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(text(
+                    title,
+                    TypeStyle::LABEL_M,
+                    theme.scheme.on_surface_variant,
+                ))
+                .child(field),
+        )
 }
 
 // ── ActionRow ────────────────────────────────────────────────────────────────
@@ -382,60 +461,36 @@ pub fn action_row<M: 'static>(
     spec: ActionRow<M>,
 ) -> Element<M> {
     crate::require_key(spec.key, "action_row");
-    let s = &theme.scheme;
     let show_hover_actions = !spec.hover_actions.is_empty()
         && (ctx.interaction.is_hovered_within(spec.key)
             || ctx.interaction.is_focused_within(spec.key));
 
-    let mut el = row()
-        .id(spec.key)
-        .w_full()
-        .min_h(spec.density.row_min())
-        .px(spec.density.pad_x())
-        .py(6.0)
-        .gap(SPACE[2])
-        .items_center()
-        .child_opt(leading_icon(spec.icon, spec.disabled, theme))
-        .child(row_title_block(
-            spec.title,
-            spec.subtitle,
-            spec.disabled,
-            theme,
-        ))
-        .child_opt(show_hover_actions.then(|| {
-            row()
-                .items_center()
-                .gap(SPACE[0])
-                .children(spec.hover_actions)
-        }))
-        .child_opt(spec.trailing)
-        .child_opt(spec.activatable.then(|| {
-            icon(
-                Icon::ChevronRight,
-                IconStyle::Outlined,
-                SIZE.icon_m,
-                s.on_surface_variant,
-            )
-        }));
+    let el = row_shell(
+        spec.key,
+        spec.density,
+        spec.icon,
+        spec.title,
+        spec.subtitle,
+        spec.disabled,
+        theme,
+    )
+    .child_opt(show_hover_actions.then(|| {
+        row()
+            .items_center()
+            .gap(SPACE[0])
+            .children(spec.hover_actions)
+    }))
+    .child_opt(spec.trailing)
+    .child_opt(spec.activatable.then(|| {
+        icon(
+            Icon::ChevronRight,
+            IconStyle::Outlined,
+            SIZE.icon_m,
+            theme.scheme.on_surface_variant,
+        )
+    }));
 
-    if spec.disabled {
-        el = el.cursor(CursorShape::NotAllowed);
-    } else if let Some(click) = spec.on_click {
-        let on_key_click = click.clone();
-        el = el
-            .cursor(CursorShape::Pointer)
-            .focusable()
-            .focus_ring(2.0, s.primary)
-            .on_click(click)
-            .on_key(move |ev| match ev {
-                InputEvent::KeyDown {
-                    key: Key::Enter | Key::Space,
-                    ..
-                } => Some(on_key_click.call()),
-                _ => None,
-            });
-    }
-    el
+    row_clickable(el, spec.disabled, spec.on_click, theme)
 }
 
 // ── SwitchRow ────────────────────────────────────────────────────────────────
@@ -503,7 +558,6 @@ pub fn switch_row<M: 'static>(
     spec: SwitchRow<M>,
 ) -> Element<M> {
     crate::require_key(spec.key, "switch_row");
-    let s = &theme.scheme;
     let sw_toggle = spec.on_toggle.clone();
     let sw = switch(
         Switch {
@@ -516,41 +570,18 @@ pub fn switch_row<M: 'static>(
         move || sw_toggle.call(),
     );
 
-    let mut el = row()
-        .id(spec.key)
-        .w_full()
-        .min_h(spec.density.row_min())
-        .px(spec.density.pad_x())
-        .py(6.0)
-        .gap(SPACE[2])
-        .items_center()
-        .child_opt(leading_icon(spec.icon, spec.disabled, theme))
-        .child(row_title_block(
-            spec.title,
-            spec.subtitle,
-            spec.disabled,
-            theme,
-        ))
-        .child(sw);
+    let el = row_shell(
+        spec.key,
+        spec.density,
+        spec.icon,
+        spec.title,
+        spec.subtitle,
+        spec.disabled,
+        theme,
+    )
+    .child(sw);
 
-    if spec.disabled {
-        el = el.cursor(CursorShape::NotAllowed);
-    } else {
-        let on_key_toggle = spec.on_toggle.clone();
-        el = el
-            .cursor(CursorShape::Pointer)
-            .focusable()
-            .focus_ring(2.0, s.primary)
-            .on_click(spec.on_toggle)
-            .on_key(move |ev| match ev {
-                InputEvent::KeyDown {
-                    key: Key::Enter | Key::Space,
-                    ..
-                } => Some(on_key_toggle.call()),
-                _ => None,
-            });
-    }
-    el
+    row_clickable(el, spec.disabled, Some(spec.on_toggle), theme)
 }
 
 // ── ComboRow ─────────────────────────────────────────────────────────────────
@@ -666,22 +697,16 @@ pub fn combo_row<M: 'static>(
             s.on_surface_variant,
         ));
 
-    let mut el = row()
-        .id(key)
-        .w_full()
-        .min_h(spec.density.row_min())
-        .px(spec.density.pad_x())
-        .py(6.0)
-        .gap(SPACE[2])
-        .items_center()
-        .child_opt(leading_icon(spec.icon, spec.disabled, theme))
-        .child(row_title_block(
-            spec.title,
-            spec.subtitle,
-            spec.disabled,
-            theme,
-        ))
-        .child(trigger);
+    let mut el = row_shell(
+        key,
+        spec.density,
+        spec.icon,
+        spec.title,
+        spec.subtitle,
+        spec.disabled,
+        theme,
+    )
+    .child(trigger);
 
     if spec.disabled || option_count == 0 {
         return el.cursor(CursorShape::NotAllowed);
@@ -743,6 +768,9 @@ pub fn combo_row<M: 'static>(
 
     if open {
         let on_select_list = Rc::clone(&spec.on_select);
+        let row_radius = triton_design::shape::nested(metric::menu::RADIUS, metric::menu::PAD);
+        let hover_bg = s.primary.with_alpha(metric::menu::HOVER_ALPHA);
+        let press_bg = s.primary.with_alpha(metric::menu::PRESS_ALPHA);
         let items: Vec<Element<M>> = spec
             .options
             .into_iter()
@@ -750,23 +778,22 @@ pub fn combo_row<M: 'static>(
             .map(|(idx, label)| {
                 let is_selected = idx == selected;
                 let is_hi = idx == highlighted;
-                let hover_bg = s.primary.with_alpha(0.16);
                 let on_pick = Rc::clone(&on_select_list);
                 let on_pick_key = Rc::clone(&on_select_list);
                 let mut item_el = row()
                     .id(key.child(("opt", idx)))
                     .w_full()
-                    .h(32.0)
-                    .px(10.0)
-                    .gap(SPACE[1])
+                    .h(metric::menu::ROW)
+                    .px(metric::menu::ROW_PAD)
+                    .gap(metric::menu::GAP)
                     .items_center()
-                    .rounded(RADII.full)
+                    .rounded(row_radius)
                     .smoothing(0.0)
                     .cursor(CursorShape::Pointer)
                     .focusable()
                     .focus_ring(2.0, s.primary)
                     .hover_bg(hover_bg)
-                    .press_bg(s.primary.with_alpha(0.24))
+                    .press_bg(press_bg)
                     .on_click_action(move |cx| {
                         cx.state.get_or_default::<ComboRowState>(key).open = false;
                         cx.mark_dirty();
@@ -812,10 +839,10 @@ pub fn combo_row<M: 'static>(
             })
             .collect();
 
-        let pop = panel(Material::Glass, RADII.lg, theme)
+        let pop = panel(Material::Glass, metric::menu::RADIUS, theme)
             .id(key.child("popover"))
-            .min_w(200.0)
-            .p(Edges::all(SPACE[0]))
+            .min_w(metric::menu::WIDTH)
+            .p(Edges::all(metric::menu::PAD))
             .gap(2.0)
             .input_opaque()
             .children(items);
@@ -1017,22 +1044,16 @@ pub fn spin_row<M: 'static>(
         )
         .child(inc_btn);
 
-    let mut el = row()
-        .id(key)
-        .w_full()
-        .min_h(spec.density.row_min())
-        .px(spec.density.pad_x())
-        .py(6.0)
-        .gap(SPACE[2])
-        .items_center()
-        .child_opt(leading_icon(spec.icon, spec.disabled, theme))
-        .child(row_title_block(
-            spec.title,
-            spec.subtitle,
-            spec.disabled,
-            theme,
-        ))
-        .child(stepper);
+    let mut el = row_shell(
+        key,
+        spec.density,
+        spec.icon,
+        spec.title,
+        spec.subtitle,
+        spec.disabled,
+        theme,
+    )
+    .child(stepper);
 
     if !spec.disabled {
         el = el
@@ -1131,27 +1152,7 @@ pub fn entry_row<M: 'static>(
     }
     let field = text_input(theme, ctx.interaction, spec.state, input_spec);
 
-    row()
-        .id(key)
-        .w_full()
-        .min_h(spec.density.row_min())
-        .px(spec.density.pad_x())
-        .py(8.0)
-        .gap(SPACE[2])
-        .items_center()
-        .child_opt(leading_icon(spec.icon, false, theme))
-        .child(
-            col()
-                .flex_1()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(text(
-                    spec.title,
-                    TypeStyle::LABEL_M,
-                    theme.scheme.on_surface_variant,
-                ))
-                .child(field),
-        )
+    input_row_shell(key, spec.density, spec.icon, spec.title, field, theme)
 }
 
 #[derive(Debug, Default)]
@@ -1275,34 +1276,19 @@ pub fn password_row<M: 'static>(
     }
     let field = text_input(theme, ctx.interaction, display_state, input_spec);
 
-    row()
-        .id(key)
-        .w_full()
-        .min_h(spec.density.row_min())
-        .px(spec.density.pad_x())
-        .py(8.0)
-        .gap(SPACE[2])
-        .items_center()
-        .child_opt(leading_icon(spec.icon.or(Some(Icon::Lock)), false, theme))
-        .child(
-            col()
-                .flex_1()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(text(
-                    spec.title,
-                    TypeStyle::LABEL_M,
-                    theme.scheme.on_surface_variant,
-                ))
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .gap(SPACE[0])
-                        .child(col().flex_1().min_w(0.0).child(field))
-                        .child(reveal_btn),
-                ),
-        )
+    input_row_shell(
+        key,
+        spec.density,
+        spec.icon.or(Some(Icon::Lock)),
+        spec.title,
+        row()
+            .w_full()
+            .items_center()
+            .gap(SPACE[0])
+            .child(col().flex_1().min_w(0.0).child(field))
+            .child(reveal_btn),
+        theme,
+    )
 }
 
 // ── ExpanderRow ──────────────────────────────────────────────────────────────
@@ -1426,24 +1412,18 @@ pub fn expander_row<M: 'static>(
             s.on_surface_variant,
         ));
 
-    let mut header = row()
-        .id(key.child("header"))
-        .w_full()
-        .min_h(spec.density.row_min())
-        .px(spec.density.pad_x())
-        .py(6.0)
-        .gap(SPACE[2])
-        .items_center()
-        .semantic_role("button")
-        .semantic_expanded(expanded)
-        .child_opt(leading_icon(spec.icon, spec.disabled, theme))
-        .child(row_title_block(
-            spec.title,
-            spec.subtitle,
-            spec.disabled,
-            theme,
-        ))
-        .child(chevron);
+    let mut header = row_shell(
+        key.child("header"),
+        spec.density,
+        spec.icon,
+        spec.title,
+        spec.subtitle,
+        spec.disabled,
+        theme,
+    )
+    .semantic_role("button")
+    .semantic_expanded(expanded)
+    .child(chevron);
 
     if spec.disabled {
         header = header.cursor(CursorShape::NotAllowed);

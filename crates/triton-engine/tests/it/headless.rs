@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use triton_design::shape::Point;
 use triton_engine::{
     AppCommand, DropShadow, Edges, Element, FontSpec, HeadlessRenderer, HeadlessSession, ImageData,
-    ImageStore, ImageStyle, InputEvent, Key, NodeKey, NodeKind, Rect, Rgba, Script, ShellApp,
-    Spring, SubtreeTransform, SurfaceSize, SurfaceSpec, ViewContext, box_, col, encode_png, image,
+    ImageStyle, InputEvent, Key, NodeKey, NodeKind, Rgba, Script, ShellApp, Spring,
+    SubtreeTransform, SurfaceSize, SurfaceSpec, ViewContext, box_, col, encode_png, image,
     polyline, row, text, write_png,
 };
 
@@ -498,9 +498,6 @@ fn headless_session_handles_missing_key_and_bad_script_cleanly() {
     assert!(session.tap_key("nonexistent").is_err());
     assert!(Script::from_json("{}").is_err());
     assert!(Script::from_json(r#"{"events":[{"t":0,"type":"bogus"}]}"#).is_err());
-    // Ensure ImageStore public import works cleanly too.
-    let _store = ImageStore::new();
-    let _rect = Rect::new(0.0, 0.0, 1.0, 1.0);
 }
 
 // ── Part B: Blur gating/clipping/dedup, scroll-aware edge_fade, layout & shadow ──

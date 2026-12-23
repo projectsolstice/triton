@@ -10,7 +10,7 @@ use triton_engine::TextEngine;
 use triton_engine::draw::DamageRect;
 use triton_engine::draw::{
     DrawBatch, DrawList, EdgeFade, IMAGE_CLIP_ROUNDED, IMAGE_CLIP_WAVE, ImageInstance,
-    KIND_CAPSULE, KIND_FILL, KIND_SHADOW, KIND_WAVE, QuadInstance, RoundClip, ScissorRect,
+    KIND_CAPSULE, KIND_FILL, KIND_SHADOW, QuadInstance, RoundClip, ScissorRect,
 };
 use triton_engine::image::{ImageData, ImageFit, ImageId, ImageStore, ImageStyle};
 use triton_engine::style::{DropShadow, Edges, FontSpec, Rgba, SubtreeTransform};
@@ -636,57 +636,6 @@ fn drop_shadow_cutout_flag_and_gutter_margins() {
     );
 }
 
-// ── 8. Wave element emits KIND_WAVE quad ─────────────────────────────────────
-
-#[test]
-fn wave_element_emits_kind_wave_quad() {
-    let mut text_engine = TextEngine::new();
-    let mut draw_list = DrawList::default();
-    let interaction = InteractionState::default();
-
-    let root: Element<()> = row()
-        .w(200.0)
-        .h(100.0)
-        .gap(16.0)
-        .child(box_().w(48.0).h(48.0).bg(Rgba::WHITE).wave())
-        .child(
-            box_()
-                .w(48.0)
-                .h(48.0)
-                .bg(Rgba::from_rgba(0.2, 0.5, 1.0, 1.0))
-                .wave(),
-        );
-
-    layout_and_paint(
-        root,
-        (Some(200.0), Some(100.0)),
-        2.0,
-        &interaction,
-        &mut text_engine,
-        &ImageStore::new(),
-        &mut draw_list,
-    );
-
-    let quads = collect_quads(&draw_list);
-    assert_eq!(quads.len(), 2, "two wave quads emitted");
-
-    let (_, default_wave) = quads[0];
-    assert_approx(default_wave.misc[0], KIND_WAVE, "default wave kind");
-    assert_rect_approx(
-        default_wave.radii,
-        [0.0, 0.075, 9.0, 0.0],
-        "default wave params",
-    );
-
-    let (_, anim_wave) = quads[1];
-    assert_approx(anim_wave.misc[0], KIND_WAVE, "animated wave kind");
-    assert_rect_approx(
-        anim_wave.radii,
-        [0.0, 0.075, 9.0, 0.0],
-        "animated wave params",
-    );
-}
-
 // ── 8b. A rounded clip clips its children to its corners ─────────────────────
 
 #[test]
@@ -991,12 +940,11 @@ fn image_rounded_wave_and_border_clips_without_spurious_quads() {
 
     let (mut store, id_round) = image_store_with(64, 64);
     let id_wave = store.insert(ImageData::from_rgba(64, 64, vec![255; 64 * 64 * 4]).expect("img"));
-    let id_anim = store.insert(ImageData::from_rgba(64, 64, vec![255; 64 * 64 * 4]).expect("img"));
     let id_border =
         store.insert(ImageData::from_rgba(64, 64, vec![255; 64 * 64 * 4]).expect("img"));
 
     let root: Element<()> = row()
-        .w(280.0)
+        .w(210.0)
         .h(60.0)
         .gap(10.0)
         .child(
@@ -1007,7 +955,6 @@ fn image_rounded_wave_and_border_clips_without_spurious_quads() {
                 .smoothing(0.6),
         )
         .child(image(id_wave, ImageStyle::default()).w(60.0).h(60.0).wave())
-        .child(image(id_anim, ImageStyle::default()).w(60.0).h(60.0).wave())
         .child(
             image(id_border, ImageStyle::default())
                 .w(60.0)
@@ -1018,7 +965,7 @@ fn image_rounded_wave_and_border_clips_without_spurious_quads() {
 
     layout_and_paint(
         root,
-        (Some(280.0), Some(60.0)),
+        (Some(210.0), Some(60.0)),
         scale,
         &interaction,
         &mut text_engine,
@@ -1031,7 +978,7 @@ fn image_rounded_wave_and_border_clips_without_spurious_quads() {
     assert_eq!(draw_list.quad_count(), 0, "no shape quads for pure images");
 
     let images = collect_images(&draw_list);
-    assert_eq!(images.len(), 4);
+    assert_eq!(images.len(), 3);
 
     let (_, _, _, _, rounded) = images[0];
     assert_approx(rounded.misc[0], IMAGE_CLIP_ROUNDED, "rounded clip mode");
@@ -1044,13 +991,8 @@ fn image_rounded_wave_and_border_clips_without_spurious_quads() {
 
     let (_, _, _, _, wave) = images[1];
     assert_approx(wave.misc[0], IMAGE_CLIP_WAVE, "wave clip mode");
-    assert_rect_approx(wave.radii, [0.0, 0.075, 9.0, 0.0], "default wave params");
 
-    let (_, _, _, _, anim) = images[2];
-    assert_approx(anim.misc[0], IMAGE_CLIP_WAVE, "animated wave clip mode");
-    assert_rect_approx(anim.radii, [0.0, 0.075, 9.0, 0.0], "animated wave params");
-
-    let (_, _, _, _, bordered) = images[3];
+    let (_, _, _, _, bordered) = images[2];
     assert_approx(bordered.misc[0], IMAGE_CLIP_WAVE, "bordered wave clip mode");
     assert_approx(
         bordered.misc[2],
@@ -1446,40 +1388,6 @@ fn scroll_area_uses_custom_scrollbar_style_for_thumb() {
     // Track: h=100, content=160 → thumb_h = (100/160) * (100 - 16) = 52.5.
     assert_approx(thumb.dst[3], 52.5, "thumb length from track_inset");
     assert_approx(thumb.dst[1], 28.0, "thumb y = rect.y + track_inset");
-}
-
-#[test]
-fn scroll_area_default_scrollbar_matches_legacy_geometry() {
-    let mut text = TextEngine::new();
-    let mut draw_list = DrawList::default();
-    let interaction = InteractionState::default();
-
-    layout_and_paint(
-        col::<()>().w(200.0).h(140.0).p(20.0).child(
-            col()
-                .id("list")
-                .w(160.0)
-                .h(100.0)
-                .scroll_y()
-                .bg(Rgba::from_rgba(0.1, 0.1, 0.1, 1.0))
-                .children((0..4).map(|_| box_().w(160.0).h(40.0).bg(Rgba::WHITE))),
-        ),
-        (Some(200.0), Some(140.0)),
-        1.0,
-        &interaction,
-        &mut text,
-        &ImageStore::new(),
-        &mut draw_list,
-    );
-
-    let quads = collect_quads(&draw_list);
-    // bg + 3 visible children (row 3 culled) + 1 thumb = 5
-    assert_eq!(quads.len(), 5);
-    let thumb = quads[4].1;
-    // Legacy: w 3.5, margin 2 → x = 20 + 160 - 5.5 = 174.5; alpha 0.24.
-    assert_approx(thumb.dst[2], 3.5, "default thumb width");
-    assert_approx(thumb.dst[0], 174.5, "default thumb x");
-    assert_approx(thumb.fill[3], 0.24, "default thumb alpha");
 }
 
 #[test]

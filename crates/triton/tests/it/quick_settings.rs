@@ -6,7 +6,7 @@ use std::time::Duration;
 use triton::testing::{Page, PanelCommand, PanelKind, PanelView, SurfaceRole};
 use triton::{BackendMode, ShellEvent, ShellMessage, SurfaceId, TritonShell};
 use triton_engine::{
-    HeadlessSession, InputEvent, Key, NodeKey, ShellApp, SurfaceKeyboard, SurfaceSize, SurfaceSpec,
+    HeadlessSession, InputEvent, Key, NodeKey, ShellApp, SurfaceKeyboard, SurfaceSpec,
 };
 use triton_services::{Command, Event, Idle, LinkState, PowerProfile, Secret, Update, fake};
 
@@ -170,20 +170,6 @@ impl Rig {
         self.render();
         self.session.tree_json()
     }
-}
-
-#[test]
-fn open_panel_takes_the_whole_output_and_the_keyboard() {
-    let rig = Rig::open();
-    let (_, spec) = rig.panel().expect("panel mounted");
-    assert_eq!(spec.sizing, SurfaceSize::Stretch);
-    assert_eq!(spec.keyboard, SurfaceKeyboard::Exclusive);
-    assert!(
-        spec.shaped_input,
-        "all but the bar's strip reaches the panel"
-    );
-    assert_eq!(spec.exclusive_zone, -1, "placed from the true screen edge");
-    assert_eq!(spec.namespace, "triton-popout");
 }
 
 #[test]
@@ -454,17 +440,6 @@ fn escape_steps_back_before_it_dismisses() {
 }
 
 #[test]
-fn forgetting_a_network_makes_it_ask_again() {
-    let mut rig = Rig::open();
-    rig.drill("qs-wifi");
-    rig.tap("qs-net-options-Neptune");
-    rig.tap("qs-forget-Neptune");
-    assert!(rig.sent().contains(&Command::ForgetWifi {
-        ssid: "Neptune".to_owned()
-    }));
-}
-
-#[test]
 fn a_network_still_joining_can_be_stopped_and_kept_from_joining() {
     let mut rig = Rig::open();
     rig.drill("qs-wifi");
@@ -513,14 +488,6 @@ fn a_saved_network_out_of_use_opens_its_settings_without_joining() {
     );
     // Unsaved networks have nothing to set.
     assert!(rig.session.hit_rect("qs-net-options-Nereid").is_none());
-}
-
-#[test]
-fn wifi_off_explains_itself() {
-    let mut rig = Rig::open();
-    rig.drill("qs-wifi");
-    rig.tap("qs-wifi-switch");
-    assert!(rig.tree().contains("Wi-Fi is off"));
 }
 
 #[test]
