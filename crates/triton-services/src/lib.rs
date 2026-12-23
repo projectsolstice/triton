@@ -28,6 +28,7 @@ mod drives;
 pub mod fake;
 pub mod files;
 pub mod fprintd;
+mod global_shortcuts;
 pub mod greetd;
 mod gsettings;
 mod history;
@@ -83,15 +84,16 @@ pub use model::{
     AccessPoint, Account, Asker, Audio, AudioCard, AudioDevice, AudioPort, AudioStream,
     AuthContext, AuthRequest, Battery, Bluetooth, BluetoothDevice, Calendar, CalendarEvent,
     CalendarState, CardProfile, CloseReason, ComboJack, Command, Coordinates, DayWeather,
-    DeviceKind, Enroll, Event, EventTime, Failure, Family, FoundPrinter, Host, HourWeather,
-    Inhibitor, IpConfig, IpMethod, IpProblem, JackUse, KeyboardLight, Link, LinkSettings,
-    LinkState, Locks, MediaAction, MediaPlayer, Metered, Monitor, Network, Notification,
-    NotificationImage, NotificationTimeout, Orientation, Place, Places, Power, PowerProfile,
-    PrintJob, Printer, PrinterState, Printers, PromptId, PromptKind, Proxy, ProxyMode, RebootState,
-    Repeat, RestartInto, RestartTarget, Secret, SessionAction, SessionCaps, SoundSource,
-    SystemState, Tailscale, TailscalePeer, TailscalePrefs, TailscaleState, TimeState, TrayEntry,
-    TrayIcon, TrayItem, TrayMenu, Update, Urgency, Vpn, Weather, WeatherNow, WifiDetails,
-    WifiSecurity, WifiShare, WindowPreview,
+    DeviceKind, Enroll, Event, EventTime, Failure, Family, FoundPrinter, GlobalShortcut,
+    GlobalShortcutApp, GlobalShortcutPrompt, GlobalShortcutPromptKind, GlobalShortcutsState, Host,
+    HourWeather, Inhibitor, IpConfig, IpMethod, IpProblem, JackUse, KeyboardLight, Link,
+    LinkSettings, LinkState, Locks, MediaAction, MediaPlayer, Metered, Monitor, Network,
+    Notification, NotificationImage, NotificationTimeout, Orientation, Place, Places, Power,
+    PowerProfile, PrintJob, Printer, PrinterState, Printers, PromptId, PromptKind, Proxy,
+    ProxyMode, RebootState, Repeat, RestartInto, RestartTarget, Secret, SessionAction, SessionCaps,
+    SoundSource, SystemState, Tailscale, TailscalePeer, TailscalePrefs, TailscaleState, TimeState,
+    TrayEntry, TrayIcon, TrayItem, TrayMenu, Update, Urgency, Vpn, Weather, WeatherNow,
+    WifiDetails, WifiSecurity, WifiShare, WindowPreview,
 };
 pub use night_light::wayland_socket_from_env;
 pub use polkit::Helper as PolkitHelper;

@@ -10,6 +10,7 @@ pub mod auth;
 pub mod centre;
 pub mod cheatsheet;
 pub mod clipboard;
+pub mod global_shortcuts;
 pub mod keep_display;
 pub mod launcher;
 pub mod media;
@@ -77,6 +78,8 @@ pub enum PanelKind {
     Wallpapers,
     /// A password prompt from polkit.
     Auth,
+    /// GlobalShortcuts portal bind/configure prompt.
+    GlobalShortcuts,
     /// "Keep these display settings?", after a display change.
     KeepDisplay,
     /// A name for the focused workspace.
@@ -90,7 +93,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::QuickSettings,
         Self::Launcher,
         Self::PowerMenu,
@@ -100,6 +103,7 @@ impl PanelKind {
         Self::Tray,
         Self::Wallpapers,
         Self::Auth,
+        Self::GlobalShortcuts,
         Self::KeepDisplay,
         Self::Rename,
         Self::Stats,
@@ -117,6 +121,7 @@ impl PanelKind {
             Self::Tray => "tray",
             Self::Wallpapers => "wallpapers",
             Self::Auth => "auth",
+            Self::GlobalShortcuts => "global-shortcuts",
             Self::KeepDisplay => "keep-display",
             Self::Rename => "rename",
             Self::Stats => "stats",
@@ -134,6 +139,7 @@ impl PanelKind {
             Self::Clipboard => "triton-clipboard",
             Self::Wallpapers => "triton-wallpapers",
             Self::Auth => "triton-auth",
+            Self::GlobalShortcuts => "triton-global-shortcuts",
             Self::KeepDisplay => "triton-keep-display",
             Self::Rename => "triton-rename",
             Self::Cheatsheet => "triton-shortcuts",
@@ -163,9 +169,12 @@ impl PanelKind {
             Self::QuickSettings | Self::Notifications | Self::Centre | Self::Tray | Self::Stats => {
                 Material::Glass
             }
-            Self::Launcher | Self::Clipboard | Self::Auth | Self::Rename | Self::Cheatsheet => {
-                Material::Thick
-            }
+            Self::Launcher
+            | Self::Clipboard
+            | Self::Auth
+            | Self::GlobalShortcuts
+            | Self::Rename
+            | Self::Cheatsheet => Material::Thick,
             // Full screen: no corners or shadow; they ask for their own blur.
             Self::PowerMenu | Self::Wallpapers | Self::KeepDisplay => Material::Solid,
         }
@@ -190,6 +199,7 @@ pub enum PanelView {
     Tray(tray::State),
     Wallpapers(wallpapers::State),
     Auth(auth::State),
+    GlobalShortcuts(global_shortcuts::State),
     KeepDisplay,
     Rename(rename::State),
     Stats(stats::State),
@@ -216,6 +226,8 @@ pub(crate) enum Effect {
     Service(Command),
     /// Give this node of the panel the keyboard.
     Focus(NodeKey),
+    /// Inhibit or release compositor shortcuts while recording a keybind on the panel.
+    RecordShortcut(bool),
     Close,
     Niri(NiriAction),
     /// An application was launched, for ranking.
@@ -286,6 +298,16 @@ impl PanelView {
                 view.prompt = state.system.prompt().map(|r| r.id);
                 Self::Auth(view)
             }
+            PanelKind::GlobalShortcuts => {
+                let mut view = global_shortcuts::State::default();
+                view.token = state
+                    .system
+                    .global_shortcuts
+                    .prompt
+                    .as_ref()
+                    .map(|p| p.token);
+                Self::GlobalShortcuts(view)
+            }
             PanelKind::KeepDisplay => Self::KeepDisplay,
             PanelKind::Rename => {
                 let mut view = rename::State::default();
@@ -323,6 +345,7 @@ impl Panel {
             PanelView::Tray(_) => PanelKind::Tray,
             PanelView::Wallpapers(_) => PanelKind::Wallpapers,
             PanelView::Auth(_) => PanelKind::Auth,
+            PanelView::GlobalShortcuts(_) => PanelKind::GlobalShortcuts,
             PanelView::KeepDisplay => PanelKind::KeepDisplay,
             PanelView::Rename(_) => PanelKind::Rename,
             PanelView::Stats(_) => PanelKind::Stats,
@@ -356,6 +379,7 @@ impl Panel {
             PanelView::Centre(_)
             | PanelView::Tray(_)
             | PanelView::Stats(_)
+            | PanelView::GlobalShortcuts(_)
             | PanelView::KeepDisplay => Vec::new(),
         }
     }
@@ -372,6 +396,7 @@ impl Panel {
             PanelView::Notifications(view) => view.back(),
             PanelView::PowerMenu(view) => view.back(),
             PanelView::Cheatsheet(view) => view.back(),
+            PanelView::GlobalShortcuts(view) => view.back(),
             // Refusing is what leaving does.
             PanelView::Auth(_)
             | PanelView::Centre(_)
@@ -399,6 +424,7 @@ impl Panel {
             PanelView::Tray(view) => view.leave(),
             PanelView::Wallpapers(view) => view.leave(),
             PanelView::Auth(view) => view.leave(),
+            PanelView::GlobalShortcuts(view) => view.leave(),
         }
     }
 }
@@ -486,6 +512,7 @@ pub(crate) fn view(
         PanelView::Tray(view) => tray::card(view, state, ctx),
         PanelView::Wallpapers(view) => wallpapers::card(view, state, ctx),
         PanelView::Auth(view) => auth::card(view, state, ctx),
+        PanelView::GlobalShortcuts(view) => global_shortcuts::card(view, state, ctx),
         PanelView::KeepDisplay => keep_display::card(state, ctx),
         PanelView::Rename(view) => rename::card(view, state, ctx),
         PanelView::Stats(view) => stats::card(view, state, ctx),

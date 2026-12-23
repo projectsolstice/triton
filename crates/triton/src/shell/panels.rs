@@ -15,6 +15,7 @@ use crate::surfaces::panel::auth::AuthMsg;
 use crate::surfaces::panel::centre::{CentreMsg, CentreView};
 use crate::surfaces::panel::cheatsheet::CheatMsg;
 use crate::surfaces::panel::clipboard::ClipMsg;
+use crate::surfaces::panel::global_shortcuts::GlobalShortcutsMsg;
 use crate::surfaces::panel::launcher::LauncherMsg;
 use crate::surfaces::panel::power::PowerMsg;
 use crate::surfaces::panel::quick_settings::QsMessage;
@@ -101,6 +102,10 @@ impl TritonShell {
         };
         // There is no prompt without something asking.
         if kind == PanelKind::Auth && self.state.system.prompt().is_none() {
+            return Vec::new();
+        }
+        if kind == PanelKind::GlobalShortcuts && self.state.system.global_shortcuts.prompt.is_none()
+        {
             return Vec::new();
         }
         if kind == PanelKind::KeepDisplay && self.state.display_trial.is_none() {
@@ -509,6 +514,23 @@ impl TritonShell {
                         .and_then(|p| self.surface_id(p.kind().role(), &p.output));
                     cmds.extend(id.map(|id| AppCommand::Focus(id, key)));
                 }
+                Effect::RecordShortcut(recording) => {
+                    if recording {
+                        // Release any Settings shortcut recorder so only one surface owns the inhibitor.
+                        if let Some(open) = &mut self.state.settings {
+                            open.shortcuts.recording = None;
+                        }
+                    }
+                    let target = recording
+                        .then(|| {
+                            self.state
+                                .panel
+                                .as_ref()
+                                .and_then(|p| self.surface_id(p.kind().role(), &p.output))
+                        })
+                        .flatten();
+                    cmds.push(AppCommand::RecordShortcut(target));
+                }
             }
         }
         cmds
@@ -563,6 +585,87 @@ impl TritonShell {
         let mut cmds = self.run_effects(effects, now);
         cmds.push(AppCommand::RedrawAll);
         cmds
+    }
+
+    fn run_global_shortcuts(
+        &mut self,
+        now: Instant,
+        f: impl FnOnce(
+            &mut crate::surfaces::panel::global_shortcuts::State,
+            Option<&triton_services::GlobalShortcutPrompt>,
+        ) -> Vec<Effect>,
+    ) -> Commands {
+        let prompt = self.state.system.global_shortcuts.prompt.as_ref();
+        let effects = match self.state.panel.as_mut().filter(|p| p.is_open()) {
+            Some(Panel {
+                view: PanelView::GlobalShortcuts(view),
+                ..
+            }) => f(view, prompt),
+            _ => Vec::new(),
+        };
+        let mut cmds = self.run_effects(effects, now);
+        cmds.push(AppCommand::RedrawAll);
+        cmds
+    }
+
+    pub(super) fn update_global_shortcuts(
+        &mut self,
+        msg: GlobalShortcutsMsg,
+        now: Instant,
+    ) -> Commands {
+        self.run_global_shortcuts(now, |view, prompt| view.update(msg, prompt))
+    }
+
+    pub(super) fn global_shortcuts_chord(
+        &mut self,
+        chord: &triton_engine::Chord,
+        now: Instant,
+    ) -> Commands {
+        self.run_global_shortcuts(now, |view, _| view.chord(chord))
+    }
+
+    /// Put the GlobalShortcuts portal prompt up, advance it, or take it down.
+    pub(super) fn global_shortcuts_changed(&mut self, now: Instant) -> Commands {
+        let token = self
+            .state
+            .system
+            .global_shortcuts
+            .prompt
+            .as_ref()
+            .map(|p| p.token);
+        let showing = match self.state.panel.as_ref().filter(|p| p.is_open()) {
+            Some(Panel {
+                view: PanelView::GlobalShortcuts(view),
+                ..
+            }) => Some(view.token),
+            _ => None,
+        };
+        match (showing, token) {
+            (Some(_), None) => {
+                let effects = match self.state.panel.as_mut() {
+                    Some(Panel {
+                        view: PanelView::GlobalShortcuts(view),
+                        ..
+                    }) => view.replace_prompt(None),
+                    _ => Vec::new(),
+                };
+                let mut cmds = self.run_effects(effects, now);
+                cmds.extend(self.close_panel(now));
+                cmds
+            }
+            (Some(current), Some(next)) if current != Some(next) => {
+                let effects = match self.state.panel.as_mut() {
+                    Some(Panel {
+                        view: PanelView::GlobalShortcuts(view),
+                        ..
+                    }) => view.replace_prompt(Some(next)),
+                    _ => Vec::new(),
+                };
+                self.run_effects(effects, now)
+            }
+            (None, Some(_)) => self.open_panel(PanelKind::GlobalShortcuts, None, now),
+            _ => Vec::new(),
+        }
     }
 
     pub(super) fn update_rename(&mut self, msg: RenameMsg, now: Instant) -> Commands {

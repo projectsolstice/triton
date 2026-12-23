@@ -74,8 +74,9 @@ pub use button::{
 pub use card_grid::{CardGrid, CollectionCard, card_grid, collection_card};
 pub use chart::{area_chart, chart_card};
 pub use chrome::{
-    Badge, CapPart, KeyHint, PillStatus, StatusPill, TagSize, badge, badged, hint_strip, keycap,
-    overflow_pill, status_pill, tag, wave_avatar, wave_avatar_image,
+    Badge, CapPart, KeyHint, PillStatus, ShortcutTriggerControls, StatusPill, TagSize, badge,
+    badged, hint_strip, keycap, overflow_pill, shortcut_trigger_controls, status_pill, tag,
+    wave_avatar, wave_avatar_image,
 };
 pub use console::{ConsoleLevel, ConsoleLine, ConsoleView, console_view};
 pub use control::{Slider, SliderMode, SliderOptions, SliderSurface, Switch, slider, switch};

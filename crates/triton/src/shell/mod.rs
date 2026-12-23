@@ -76,8 +76,9 @@ use crate::surfaces::panel::keep_display::TrialMsg;
 use crate::surfaces::panel::rename::RenameMsg;
 use crate::surfaces::panel::stats::StatsMsg;
 use crate::surfaces::panel::{
-    self, PanelKind, auth::AuthMsg, clipboard::ClipMsg, launcher::LauncherMsg, power::PowerMsg,
-    quick_settings::QsMessage, tray::TrayMsg, wallpapers::WallpaperMsg,
+    self, PanelKind, auth::AuthMsg, clipboard::ClipMsg, global_shortcuts::GlobalShortcutsMsg,
+    launcher::LauncherMsg, power::PowerMsg, quick_settings::QsMessage, tray::TrayMsg,
+    wallpapers::WallpaperMsg,
 };
 use crate::surfaces::preview::{self as peek, PreviewMsg};
 use crate::surfaces::screenshot::{self as shot, ShotMsg};
@@ -130,6 +131,8 @@ pub enum ShellMessage {
     NextLayout,
     /// Interaction with the password prompt.
     Auth(AuthMsg),
+    /// Interaction with the GlobalShortcuts portal prompt.
+    GlobalShortcuts(GlobalShortcutsMsg),
     Trial(TrialMsg),
     Rename(RenameMsg),
     /// Interaction inside the System Monitor window.
@@ -735,6 +738,7 @@ impl TritonShell {
             ShellMessage::Wallpapers(msg) => self.update_wallpapers(msg, now),
             ShellMessage::Screenshot(msg) => self.update_screenshot(msg),
             ShellMessage::Auth(msg) => self.update_auth(msg, now),
+            ShellMessage::GlobalShortcuts(msg) => self.update_global_shortcuts(msg, now),
             ShellMessage::Trial(msg) => self.update_trial(msg, now),
             ShellMessage::Rename(msg) => self.update_rename(msg, now),
             ShellMessage::Monitor(msg) => self.update_monitor(msg, now),
@@ -1168,10 +1172,13 @@ impl ShellApp for TritonShell {
         &mut self,
         id: Self::SurfaceId,
         chord: &Chord,
-        _now: Instant,
+        now: Instant,
     ) -> Vec<AppCommand<Self::SurfaceId, Self::Timer>> {
         if id.role == SurfaceRole::Settings {
-            return self.shortcut_chord(chord);
+            return self.shortcut_chord(chord, now);
+        }
+        if id.role == SurfaceRole::Panel(PanelKind::GlobalShortcuts) {
+            return self.global_shortcuts_chord(chord, now);
         }
         Vec::new()
     }

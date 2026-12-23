@@ -437,6 +437,12 @@ const ENTRIES: &[RawEntry] = &[
         Page::Keyboard,
         Subpage::Shortcuts,
     ),
+    sub_entry(
+        "App shortcuts",
+        "global shortcuts applications portal keybinds",
+        Page::Keyboard,
+        Subpage::Shortcuts,
+    ),
     entry(
         "Window switcher",
         "alt+tab alt tab scope workspace monitor output all",
