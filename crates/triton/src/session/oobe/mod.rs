@@ -380,7 +380,8 @@ impl OobeApp {
                 app.finish.finish_result = Some(OobeFinishResult {
                     marker: "/var/lib/mercury/oobe-complete".to_owned(),
                     tpm2_enrolled_devices: vec!["/dev/nvme0n1p2".to_owned()],
-                    secure_boot_enrolled: true,
+                    secure_boot_enrolled: false,
+                    secure_boot_status: Some("pending_reboot".to_owned()),
                 });
             }
             _ => {}

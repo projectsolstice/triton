@@ -13,7 +13,6 @@ use triton::crash::install_panic_hook;
 use triton::niri::owned;
 use triton::session::lock::LockError;
 use triton::session::locker::{LockerCommand, REFUSED_EXIT};
-use triton::theme::pipeline;
 use triton::{
     BackendMode, CliCommand, DaemonArgs, HeadlessArgs, IpcCommand, IpcError, IpcResponse,
     IpcServer, MsgArgs, NiriIpc, ShellEvent, ThemeSyncConfig, TritonShell, parse_args,
@@ -408,21 +407,6 @@ fn configure_theme_sync(app: &mut TritonShell) {
         if step.outcome != triton::init::Outcome::Kept {
             info!(%step, "theming");
         }
-    }
-    let state = app.state();
-    if let Err(err) = pipeline::sync_config_files_for_bar(
-        &config_root,
-        &state.theme.scheme,
-        state.theme.variant,
-        state.prefs.bar_mode,
-    ) {
-        error!(dir = %config_root.display(), error = %err, "initial theme config sync failed");
-    }
-    if let Some(state_root) = triton_services::xdg::state_home()
-        && let Err(err) =
-            pipeline::write_palette(&state_root, &state.theme.scheme, state.theme.variant)
-    {
-        error!(dir = %state_root.display(), error = %err, "initial palette.json write failed");
     }
     app.set_theme_sync(ThemeSyncConfig::real_services(config_root));
 }
