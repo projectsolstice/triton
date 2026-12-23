@@ -459,6 +459,7 @@ impl State {
             return Some(Vec::new());
         }
         if self.join.take().is_some()
+            || self.network.take().is_some()
             || self.device.take().is_some()
             || self.tailscale_peer_menu.take().is_some()
         {
@@ -478,6 +479,7 @@ impl State {
         self.edit_draft = None;
         self.dragging = None;
         self.join = None;
+        self.network = None;
         self.device = None;
         self.tailscale_exit_picker = false;
         self.tailscale_peer_menu = None;

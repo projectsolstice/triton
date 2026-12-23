@@ -160,7 +160,7 @@ fn autohide_chosen_here_follows_the_windows_at_once() {
 #[test]
 fn the_network_page_scans_as_it_opens() {
     let mut rig = Rig::new();
-    rig.open(Some("network"));
+    rig.open(Some("wifi"));
     assert!(rig.shell.sent_commands().contains(&Command::ScanWifi));
 }
 
@@ -169,14 +169,99 @@ fn keys_walk_the_pages_and_a_narrow_window_takes_turns() {
     let mut rig = Rig::new();
     rig.open(None);
     rig.msg(SettingsMsg::Key(press(Key::Down), false));
-    assert_eq!(rig.page(), Page::Windows);
+    assert_eq!(rig.page(), Page::Bar);
 
     assert!(rig.shows("settings-nav-bar", (920, 640)));
     assert!(!rig.shows("settings-back", (920, 640)));
-    assert!(rig.shows("settings-back", (600, 500)));
-    assert!(!rig.shows("settings-nav-network", (600, 500)));
+    assert!(rig.shows("settings-back", (560, 500)));
+    assert!(!rig.shows("settings-nav-network", (560, 500)));
     rig.msg(SettingsMsg::Browse);
-    assert!(rig.shows("settings-nav-network", (600, 500)));
+    assert!(rig.shows("settings-nav-network", (560, 500)));
+}
+
+#[test]
+fn subpages_drill_in_and_escape_steps_back() {
+    use triton::settings::Subpage;
+    let mut rig = Rig::new();
+    rig.open(Some("system"));
+    assert_eq!(rig.page(), Page::System);
+    assert!(rig.shows("settings-system-datetime", (920, 640)));
+
+    rig.msg(SettingsMsg::OpenSubpage(Subpage::DateTime));
+    assert!(rig.shows("settings-subpage-back", (920, 640)));
+    assert!(rig.shows("settings-time-format", (920, 640)));
+
+    rig.msg(SettingsMsg::Key(press(Key::Escape), false));
+    assert!(rig.shows("settings-system-datetime", (920, 640)));
+
+    // Legacy CLI name still jumps straight into Keyboard → Shortcuts.
+    rig.open(Some("shortcuts"));
+    assert_eq!(rig.page(), Page::Keyboard);
+    assert_eq!(
+        rig.shell
+            .state()
+            .settings
+            .as_ref()
+            .and_then(|s| s.subpage.clone()),
+        Some(Subpage::Shortcuts)
+    );
+    assert!(rig.shows("settings-subpage-back", (920, 640)));
+
+    // Explicitly requesting the parent page clears an active sub-page.
+    rig.open(Some("about"));
+    assert_eq!(
+        rig.shell
+            .state()
+            .settings
+            .as_ref()
+            .and_then(|s| s.subpage.clone()),
+        Some(Subpage::About)
+    );
+    rig.open(Some("system"));
+    assert_eq!(rig.page(), Page::System);
+    assert_eq!(
+        rig.shell
+            .state()
+            .settings
+            .as_ref()
+            .and_then(|s| s.subpage.clone()),
+        None
+    );
+
+    // Keyboard search + Enter lands on the destination sub-page.
+    for letter in "time format".chars() {
+        let key = KeyPress {
+            utf8: Some(letter.to_string()),
+            ..press(Key::Char(letter))
+        };
+        rig.msg(SettingsMsg::Key(key, false));
+    }
+    rig.msg(SettingsMsg::Key(press(Key::Enter), false));
+    assert_eq!(rig.page(), Page::System);
+    assert_eq!(
+        rig.shell
+            .state()
+            .settings
+            .as_ref()
+            .and_then(|s| s.subpage.clone()),
+        Some(Subpage::DateTime)
+    );
+
+    // Focused-field Escape inside a network sub-page pops back to Network.
+    rig.open(Some("network"));
+    rig.msg(SettingsMsg::OpenSubpage(Subpage::NetworkProxy));
+    rig.msg(SettingsMsg::Network(triton::settings::NetworkMsg::Typed(
+        triton::settings::NetField::ProxyUrl,
+        press(Key::Escape),
+    )));
+    assert_eq!(
+        rig.shell
+            .state()
+            .settings
+            .as_ref()
+            .and_then(|s| s.subpage.clone()),
+        None
+    );
 }
 
 #[test]
@@ -344,11 +429,13 @@ fn network(rig: &mut Rig, msg: triton::settings::NetworkMsg) {
 
 #[test]
 fn a_connection_is_set_by_hand_and_saved() {
-    use triton::settings::{NetField, NetworkMsg};
+    use triton::settings::{NetField, NetworkMsg, Subpage};
     use triton_services::{Family, IpMethod, Metered};
     let mut rig = Rig::new();
     rig.open(Some("network"));
-    network(&mut rig, NetworkMsg::Details(Some("neptune".to_owned())));
+    rig.msg(SettingsMsg::OpenSubpage(Subpage::NetworkDetails(
+        "neptune".to_owned(),
+    )));
     assert!(rig.shows("settings-metered", (920, 2400)));
     network(&mut rig, NetworkMsg::Metered(Metered::Yes));
     network(&mut rig, NetworkMsg::Method(Family::V4, IpMethod::Manual));
@@ -376,11 +463,13 @@ fn a_connection_is_set_by_hand_and_saved() {
 
 #[test]
 fn an_address_without_a_prefix_is_not_saved() {
-    use triton::settings::NetworkMsg;
+    use triton::settings::{NetworkMsg, Subpage};
     use triton_services::{Family, IpMethod};
     let mut rig = Rig::new();
     rig.open(Some("network"));
-    network(&mut rig, NetworkMsg::Details(Some("neptune".to_owned())));
+    rig.msg(SettingsMsg::OpenSubpage(Subpage::NetworkDetails(
+        "neptune".to_owned(),
+    )));
     network(&mut rig, NetworkMsg::Method(Family::V4, IpMethod::Manual));
     network(&mut rig, NetworkMsg::SaveDetails);
     assert!(
@@ -394,11 +483,11 @@ fn an_address_without_a_prefix_is_not_saved() {
 
 #[test]
 fn the_proxy_and_a_vpn_file_reach_the_system() {
-    use triton::settings::NetworkMsg;
+    use triton::settings::{NetworkMsg, Subpage};
     use triton_services::ProxyMode;
     let mut rig = Rig::new();
     rig.open(Some("network"));
-    network(&mut rig, NetworkMsg::ProxyForm);
+    rig.msg(SettingsMsg::OpenSubpage(Subpage::NetworkProxy));
     network(&mut rig, NetworkMsg::ProxyMode(ProxyMode::Auto));
     assert!(rig.shows("settings-proxy-url", (920, 2400)));
     network(&mut rig, NetworkMsg::SaveProxy);
@@ -457,10 +546,18 @@ fn the_primary_button_swaps_both_devices_and_the_test_area_feels_clicks() {
 
 #[test]
 fn the_device_is_renamed_from_about_and_its_versions_are_shown() {
-    use triton::settings::{SystemField, SystemMsg};
+    use triton::settings::{Subpage, SystemField, SystemMsg};
     let mut rig = Rig::new();
     rig.open(Some("about"));
-    assert_eq!(rig.page(), Page::About);
+    assert_eq!(rig.page(), Page::System);
+    assert_eq!(
+        rig.shell
+            .state()
+            .settings
+            .as_ref()
+            .and_then(|s| s.subpage.clone()),
+        Some(Subpage::About)
+    );
     assert!(rig.shows("settings-Device", (920, 640)));
     let tree = rig.session.tree_json();
     assert!(tree.contains("UM3402YAR.310"), "firmware version");
@@ -551,20 +648,21 @@ fn the_built_in_screen_orientation_is_the_sensors_while_it_auto_rotates() {
     let _ = rig
         .shell
         .handle_event(ShellEvent::Service(Event::Update(held)), rig.session.now());
-    let tap = |rig: &mut Rig| {
+    let opens_popover = |rig: &mut Rig| {
         assert!(rig.shows("settings-pick-Orientation", (920, 640)));
-        rig.session
-            .tap_key("settings-pick-Orientation")
-            .unwrap_or_default()
+        let _ = rig.session.tap_key("settings-pick-Orientation");
+        rig.shows("settings-pick-Orientation", (920, 640));
+        rig.session.tree_json().contains("Landscape")
+            && rig.session.tree_json().contains("Portrait")
     };
     assert!(
-        tap(&mut rig).is_empty(),
+        !opens_popover(&mut rig),
         "greyed out while the sensor turns it"
     );
 
     rig.shell.state_mut().prefs.rotation_lock = true;
     assert!(
-        !tap(&mut rig).is_empty(),
+        opens_popover(&mut rig),
         "a choice again once rotation is locked"
     );
 }

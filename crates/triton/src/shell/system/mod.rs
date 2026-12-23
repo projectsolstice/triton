@@ -613,6 +613,11 @@ impl TritonShell {
                 .iter()
                 .find(|ap| ap.state == triton_services::LinkState::Connected);
             open.network.joined(connected.map(|ap| ap.ssid.as_str()));
+            if open.subpage == Some(crate::settings::Subpage::WifiJoinOther)
+                && open.network.form.is_none()
+            {
+                open.subpage = None;
+            }
         }
         if changes.media || changes.clipboard || changes.tray || changes.account {
             self.refresh_pictures();

@@ -9,7 +9,7 @@ mod pages;
 
 pub use layout::{TileId, Tiles};
 
-pub(crate) use pages::{Host, bluetooth_content, signal_icon, sound_content, wifi_content};
+pub(crate) use pages::{Host, bluetooth_content, signal_icon, wifi_content};
 
 use crate::metric::quick_settings as m;
 use triton_design::icon::{Icon, IconStyle};

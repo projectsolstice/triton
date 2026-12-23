@@ -315,6 +315,15 @@ fn where_vpn_files_are() -> Vec<PathBuf> {
 }
 
 impl Draft {
+    /// Close any open form drafts when leaving a network sub-page or page.
+    pub fn close_forms(&mut self) {
+        self.form = None;
+        self.details = None;
+        self.proxy = None;
+        self.import = None;
+        self.tailscale_exit = false;
+    }
+
     /// Take a choice; what to ask of the system, if anything.
     pub fn update(&mut self, msg: NetworkMsg, network: &Network) -> Option<Command> {
         match msg {

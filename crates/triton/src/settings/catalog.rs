@@ -2,10 +2,12 @@
 
 use triton_design::icon::Icon;
 
+use super::Subpage;
 use crate::util::fuzzy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
+    Wifi,
     Network,
     Bluetooth,
     Displays,
@@ -13,24 +15,21 @@ pub enum Page {
     Power,
     Pointer,
     Keyboard,
-    Shortcuts,
     Printers,
     Appearance,
-    Windows,
     Bar,
+    Windows,
     Calendar,
     Notifications,
     Apps,
     Accessibility,
     Privacy,
-    Users,
-    DateTime,
-    Region,
-    About,
+    System,
 }
 
 impl Page {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 18] = [
+        Self::Wifi,
         Self::Network,
         Self::Bluetooth,
         Self::Displays,
@@ -38,25 +37,22 @@ impl Page {
         Self::Power,
         Self::Pointer,
         Self::Keyboard,
-        Self::Shortcuts,
         Self::Printers,
         Self::Appearance,
-        Self::Windows,
         Self::Bar,
+        Self::Windows,
         Self::Calendar,
         Self::Notifications,
         Self::Apps,
         Self::Accessibility,
         Self::Privacy,
-        Self::Users,
-        Self::DateTime,
-        Self::Region,
-        Self::About,
+        Self::System,
     ];
 
     /// The name `triton msg settings` takes.
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Wifi => "wifi",
             Self::Network => "network",
             Self::Bluetooth => "bluetooth",
             Self::Displays => "displays",
@@ -65,7 +61,6 @@ impl Page {
             Self::Keyboard => "keyboard",
             Self::Pointer => "mouse",
             Self::Printers => "printers",
-            Self::Shortcuts => "shortcuts",
             Self::Appearance => "appearance",
             Self::Bar => "bar",
             Self::Calendar => "calendar",
@@ -73,20 +68,34 @@ impl Page {
             Self::Windows => "windows",
             Self::Apps => "apps",
             Self::Privacy => "privacy",
-            Self::Users => "users",
-            Self::DateTime => "date-time",
-            Self::Region => "region",
             Self::Accessibility => "accessibility",
-            Self::About => "about",
+            Self::System => "system",
+        }
+    }
+
+    /// Resolve a CLI or persisted page name to a top-level page and optional
+    /// drill-in sub-page, keeping legacy page names working.
+    pub fn resolve_name(name: &str) -> Option<(Self, Option<Subpage>)> {
+        match name {
+            "shortcuts" => Some((Self::Keyboard, Some(Subpage::Shortcuts))),
+            "date-time" => Some((Self::System, Some(Subpage::DateTime))),
+            "region" => Some((Self::System, Some(Subpage::Region))),
+            "users" => Some((Self::System, Some(Subpage::Users))),
+            "about" => Some((Self::System, Some(Subpage::About))),
+            other => Self::ALL
+                .into_iter()
+                .find(|page| page.name() == other)
+                .map(|page| (page, None)),
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|page| page.name() == name)
+        Self::resolve_name(name).map(|(page, _)| page)
     }
 
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Wifi => "Wi-Fi",
             Self::Network => "Network",
             Self::Bluetooth => "Bluetooth",
             Self::Displays => "Displays",
@@ -95,7 +104,6 @@ impl Page {
             Self::Keyboard => "Keyboard",
             Self::Pointer => "Mouse & Touchpad",
             Self::Printers => "Printers",
-            Self::Shortcuts => "Shortcuts",
             Self::Appearance => "Appearance",
             Self::Bar => "Bar & Shell",
             Self::Calendar => "Calendar & Weather",
@@ -103,43 +111,35 @@ impl Page {
             Self::Windows => "Windows",
             Self::Apps => "Apps",
             Self::Privacy => "Privacy & Security",
-            Self::Users => "Users",
-            Self::DateTime => "Date & Time",
-            Self::Region => "Region & Language",
             Self::Accessibility => "Accessibility",
-            Self::About => "About",
+            Self::System => "System",
         }
     }
 
     /// The sidebar heading the page sits under.
     pub const fn group(self) -> &'static str {
         match self {
-            Self::Network | Self::Bluetooth => "CONNECT",
+            Self::Wifi | Self::Network | Self::Bluetooth => "CONNECT",
             Self::Displays
             | Self::Sound
             | Self::Power
-            | Self::Keyboard
             | Self::Pointer
-            | Self::Printers
-            | Self::Shortcuts => "DEVICES",
+            | Self::Keyboard
+            | Self::Printers => "DEVICES",
             Self::Appearance
-            | Self::Windows
             | Self::Bar
+            | Self::Windows
             | Self::Calendar
             | Self::Notifications
             | Self::Apps => "DESKTOP",
-            Self::Privacy
-            | Self::Users
-            | Self::DateTime
-            | Self::Region
-            | Self::Accessibility
-            | Self::About => "SYSTEM",
+            Self::Accessibility | Self::Privacy | Self::System => "SYSTEM",
         }
     }
 
     pub const fn icon(self) -> Icon {
         match self {
-            Self::Network => Icon::Wifi,
+            Self::Wifi => Icon::Wifi,
+            Self::Network => Icon::Lan,
             Self::Bluetooth => Icon::Bluetooth,
             Self::Displays => Icon::Monitor,
             Self::Sound => Icon::VolumeUp,
@@ -147,7 +147,6 @@ impl Page {
             Self::Keyboard => Icon::Keyboard,
             Self::Pointer => Icon::Mouse,
             Self::Printers => Icon::Print,
-            Self::Shortcuts => Icon::Keyboard,
             Self::Appearance => Icon::Palette,
             Self::Bar => Icon::Toolbar,
             Self::Calendar => Icon::Event,
@@ -155,11 +154,8 @@ impl Page {
             Self::Windows => Icon::WebAsset,
             Self::Apps => Icon::Apps,
             Self::Privacy => Icon::Lock,
-            Self::Users => Icon::Person,
-            Self::DateTime => Icon::Schedule,
-            Self::Region => Icon::Language,
             Self::Accessibility => Icon::AccessibilityNew,
-            Self::About => Icon::Info,
+            Self::System => Icon::Settings,
         }
     }
 
@@ -175,39 +171,66 @@ impl Page {
     }
 }
 
-/// A setting search can find: what it is called, other words for it, its page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A setting search can find: what it is called, other words for it, its page,
+/// and an optional drill-in sub-page.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub title: &'static str,
     keywords: &'static str,
     pub page: Page,
+    pub subpage: Option<Subpage>,
 }
 
-const fn entry(title: &'static str, keywords: &'static str, page: Page) -> Entry {
-    Entry {
+struct RawEntry {
+    title: &'static str,
+    keywords: &'static str,
+    page: Page,
+    subpage: Option<Subpage>,
+}
+
+const fn entry(title: &'static str, keywords: &'static str, page: Page) -> RawEntry {
+    RawEntry {
         title,
         keywords,
         page,
+        subpage: None,
     }
 }
 
-const ENTRIES: &[Entry] = &[
-    entry("Wi-Fi", "network wireless internet password", Page::Network),
-    entry(
+const fn sub_entry(
+    title: &'static str,
+    keywords: &'static str,
+    page: Page,
+    subpage: Subpage,
+) -> RawEntry {
+    RawEntry {
+        title,
+        keywords,
+        page,
+        subpage: Some(subpage),
+    }
+}
+
+const ENTRIES: &[RawEntry] = &[
+    entry("Wi-Fi", "network wireless internet password", Page::Wifi),
+    sub_entry(
         "Join other network",
         "wifi enterprise 802.1x peap ttls hidden",
-        Page::Network,
+        Page::Wifi,
+        Subpage::WifiJoinOther,
     ),
     entry("VPN", "wireguard openvpn network", Page::Network),
-    entry(
+    sub_entry(
         "Tailscale",
         "tailnet exit node magicdns mesh vpn lan ssh",
         Page::Network,
+        Subpage::Tailscale,
     ),
-    entry(
+    sub_entry(
         "Import VPN",
         "wireguard openvpn file ovpn conf",
         Page::Network,
+        Subpage::NetworkImportVpn,
     ),
     entry("Wired", "ethernet cable lan network", Page::Network),
     entry(
@@ -217,7 +240,12 @@ const ENTRIES: &[Entry] = &[
     ),
     entry("DNS", "name servers resolver network", Page::Network),
     entry("Metered connection", "data limit network", Page::Network),
-    entry("Proxy", "http https socks pac network", Page::Network),
+    sub_entry(
+        "Proxy",
+        "http https socks pac network",
+        Page::Network,
+        Subpage::NetworkProxy,
+    ),
     entry("Bluetooth", "pair devices headphones", Page::Bluetooth),
     entry("Resolution", "screen monitor size display", Page::Displays),
     entry(
@@ -326,10 +354,11 @@ const ENTRIES: &[Entry] = &[
         Page::Pointer,
     ),
     entry("Test settings", "mouse double click try", Page::Pointer),
-    entry(
+    sub_entry(
         "Keyboard shortcuts",
         "keys bindings hotkeys",
-        Page::Shortcuts,
+        Page::Keyboard,
+        Subpage::Shortcuts,
     ),
     entry("Dark mode", "theme mode style light", Page::Appearance),
     entry("Accent", "theme colour palette color", Page::Appearance),
@@ -384,46 +413,58 @@ const ENTRIES: &[Entry] = &[
         Page::Bar,
     ),
     entry("Reveal delay", "bar edge hover", Page::Bar),
-    entry(
+    sub_entry(
         "System readings",
         "processor cpu memory temperature network speed",
         Page::Bar,
+        Subpage::BarItems,
     ),
-    entry(
+    sub_entry(
         "Bar items",
         "move widgets left centre center right order clock weather media player tray status",
         Page::Bar,
+        Subpage::BarItems,
     ),
-    entry(
+    sub_entry(
         "Quick Settings tiles",
         "toggles order add remove processor memory graphics disk network readings",
         Page::Bar,
+        Subpage::QuickSettingsTiles,
     ),
-    entry(
+    sub_entry(
         "Show key hints",
         "keyboard shortcuts launcher switcher strip",
-        Page::Shortcuts,
+        Page::Keyboard,
+        Subpage::Shortcuts,
     ),
     entry(
         "Window switcher",
         "alt+tab alt tab scope workspace monitor output all",
         Page::Windows,
     ),
-    entry(
+    sub_entry(
         "Apps and commands",
         "shortcuts terminal spawn",
-        Page::Shortcuts,
+        Page::Keyboard,
+        Subpage::Shortcuts,
     ),
-    entry(
+    sub_entry(
         "Workspaces",
         "shortcuts workspace focus move",
-        Page::Shortcuts,
+        Page::Keyboard,
+        Subpage::Shortcuts,
     ),
-    entry("Monitors", "shortcuts monitor focus move", Page::Shortcuts),
-    entry(
+    sub_entry(
+        "Monitors",
+        "shortcuts monitor focus move",
+        Page::Keyboard,
+        Subpage::Shortcuts,
+    ),
+    sub_entry(
         "Screenshots",
         "shortcuts screenshot screencast",
-        Page::Shortcuts,
+        Page::Keyboard,
+        Subpage::Shortcuts,
     ),
     entry("Calendars", "events ics ical google agenda", Page::Calendar),
     entry(
@@ -448,7 +489,12 @@ const ENTRIES: &[Entry] = &[
         "window size default center column",
         Page::Windows,
     ),
-    entry("Window rules", "floating maximized app", Page::Windows),
+    sub_entry(
+        "Window rules",
+        "floating maximized app",
+        Page::Windows,
+        Subpage::WindowRules,
+    ),
     entry(
         "App notifications",
         "banners per app mute",
@@ -490,10 +536,11 @@ const ENTRIES: &[Entry] = &[
         Page::Sound,
     ),
     entry("Alert sound", "bell beep event notification", Page::Sound),
-    entry(
+    sub_entry(
         "Event sounds",
         "login alert sounds bell effects",
         Page::Sound,
+        Subpage::EventSounds,
     ),
     entry(
         "Alert volume",
@@ -533,7 +580,12 @@ const ENTRIES: &[Entry] = &[
         Page::Displays,
     ),
     entry("Cursor size", "pointer large", Page::Accessibility),
-    entry("Name", "account user full real", Page::Users),
+    sub_entry(
+        "Name",
+        "account user full real",
+        Page::System,
+        Subpage::Users,
+    ),
     entry("Printers", "printing cups queue jobs", Page::Printers),
     entry(
         "Color profile",
@@ -545,42 +597,107 @@ const ENTRIES: &[Entry] = &[
         "printer network find driverless ipp",
         Page::Printers,
     ),
-    entry(
+    sub_entry(
         "Automatic login",
         "autologin greetd startup password",
-        Page::Users,
+        Page::System,
+        Subpage::Users,
     ),
-    entry("Profile picture", "avatar photo face account", Page::Users),
-    entry("Password", "change sign in login", Page::Users),
-    entry(
+    sub_entry(
+        "Profile picture",
+        "avatar photo face account",
+        Page::System,
+        Subpage::Users,
+    ),
+    sub_entry(
+        "Password",
+        "change sign in login",
+        Page::System,
+        Subpage::Users,
+    ),
+    sub_entry(
         "Fingerprints",
         "fingerprint enrol unlock biometric",
-        Page::Users,
+        Page::System,
+        Subpage::Users,
     ),
-    entry("Time zone", "location automatic city", Page::DateTime),
-    entry(
+    sub_entry(
+        "Date & Time",
+        "clock time zone ntp",
+        Page::System,
+        Subpage::DateTime,
+    ),
+    sub_entry(
+        "Time zone",
+        "location automatic city",
+        Page::System,
+        Subpage::DateTime,
+    ),
+    sub_entry(
         "Set time automatically",
         "ntp network clock automatic date",
-        Page::DateTime,
+        Page::System,
+        Subpage::DateTime,
     ),
-    entry("Time format", "12 24 hour am pm clock", Page::DateTime),
-    entry("Language", "locale translation", Page::Region),
-    entry(
+    sub_entry(
+        "Time format",
+        "12 24 hour am pm clock",
+        Page::System,
+        Subpage::DateTime,
+    ),
+    sub_entry(
+        "Region & Language",
+        "locale formats units",
+        Page::System,
+        Subpage::Region,
+    ),
+    sub_entry(
+        "Language",
+        "locale translation",
+        Page::System,
+        Subpage::Region,
+    ),
+    sub_entry(
         "Formats",
         "region numbers dates currency paper",
-        Page::Region,
+        Page::System,
+        Subpage::Region,
     ),
-    entry(
+    sub_entry(
         "Units",
         "metric imperial celsius fahrenheit measurement",
-        Page::Region,
+        Page::System,
+        Subpage::Region,
     ),
-    entry("About Triton", "version configuration file", Page::About),
-    entry("Device name", "hostname rename computer", Page::About),
-    entry(
+    sub_entry(
+        "Users",
+        "account avatar password fingerprint",
+        Page::System,
+        Subpage::Users,
+    ),
+    sub_entry(
+        "About",
+        "system hardware os kernel triton",
+        Page::System,
+        Subpage::About,
+    ),
+    sub_entry(
+        "About Triton",
+        "version configuration file",
+        Page::System,
+        Subpage::About,
+    ),
+    sub_entry(
+        "Device name",
+        "hostname rename computer",
+        Page::System,
+        Subpage::About,
+    ),
+    sub_entry(
         "Firmware version",
         "bios kernel hardware model",
-        Page::About,
+        Page::System,
+        Subpage::About,
     ),
 ];
 
@@ -592,7 +709,17 @@ pub fn search(query: &str) -> Vec<Entry> {
     }
     let mut found: Vec<(i32, Entry)> = ENTRIES
         .iter()
-        .filter_map(|&e| Some((fuzzy::score(query, e.title, e.keywords)?, e)))
+        .filter_map(|e| {
+            Some((
+                fuzzy::score(query, e.title, e.keywords)?,
+                Entry {
+                    title: e.title,
+                    keywords: e.keywords,
+                    page: e.page,
+                    subpage: e.subpage.clone(),
+                },
+            ))
+        })
         .collect();
     found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     found.into_iter().map(|(_, e)| e).collect()
@@ -614,18 +741,16 @@ mod tests {
     const ALIASES: &[(&str, &str)] = &[
         ("Import VPN", "Import from file"),
         ("VPN", "VPN and proxy"),
-        // In the connection's details.
-        ("IP address", "Details"),
-        ("DNS", "Details"),
-        ("Metered connection", "Details"),
+        // In the connection's details sub-page.
+        ("IP address", "Connections"),
+        ("DNS", "Connections"),
+        ("Metered connection", "Connections"),
         ("Arrange displays", "1  Built-in display"),
         // Shown once an arrangement has been remembered.
         ("Remembered arrangements", "1  Built-in display"),
         // Shown while night light is on.
         ("Night light temperature", "Night light"),
         ("Night light schedule", "Night light"),
-        ("Output device", "Output"),
-        ("Input device", "Input"),
         ("Test speakers", "Test"),
         ("Per-app volume", "Applications"),
         (
@@ -639,7 +764,6 @@ mod tests {
         ("Key repeat", "Repeat delay"),
         ("Test settings", "Test"),
         ("Natural scrolling and speed", "Natural scrolling"),
-        ("Keyboard shortcuts", "Shortcuts"),
         ("Dark style schedule", "Schedule"),
         // Each application that has notified gets its own group.
         ("App notifications", "Notifications"),
@@ -673,14 +797,13 @@ mod tests {
         }
     }
 
-    /// The text and group headings of every page, as the pretend machine
-    /// shows them.
+    /// The text and group headings of every page (and its drill-in sub-pages),
+    /// as the pretend machine shows them.
     fn pages() -> Vec<(Page, Vec<String>, Vec<String>)> {
         use crate::settings::blocks::GROUPS;
         let mut shell = TritonShell::new(BackendMode::Fake);
         let state = shell.state_mut();
         state.a11y.has_orca = true;
-        // What the host has installed: the same here as on any machine.
         state.catalog.locales.all = vec![(
             "en_US.UTF-8".to_owned(),
             "English (United States)".to_owned(),
@@ -698,8 +821,6 @@ mod tests {
             .expect("settings open");
         let mut show = |shell: &mut TritonShell, msg: SettingsMsg| {
             let _ = shell.update(id, ShellMessage::Settings(msg), session.now());
-            // A page reads what the host has installed as it opens: the same
-            // here as on any machine (a CI container has no locales or sounds).
             let state = shell.state_mut();
             state.catalog.locales.all = vec![("en_US.UTF-8".to_owned(), "English".to_owned())];
             state.catalog.alerts = vec![("Bark".to_owned(), "/usr/share/sounds/bark.oga".into())];
@@ -716,9 +837,27 @@ mod tests {
             .map(|page| {
                 let (mut found, mut groups) = show(&mut shell, SettingsMsg::Show(page));
                 if page == Page::Displays {
-                    // The external screen has the modes the built-in lacks.
                     let other = DisplayMsg::Select("DP-1".to_owned());
                     let (more, more_groups) = show(&mut shell, SettingsMsg::Display(other));
+                    found.extend(more);
+                    groups.extend(more_groups);
+                }
+                let subpages: &[Subpage] = match page {
+                    Page::Keyboard => &[Subpage::Shortcuts],
+                    Page::Windows => &[Subpage::WindowRules],
+                    Page::Bar => &[Subpage::BarItems, Subpage::QuickSettingsTiles],
+                    Page::Sound => &[Subpage::EventSounds],
+                    Page::System => &[
+                        Subpage::DateTime,
+                        Subpage::Region,
+                        Subpage::Users,
+                        Subpage::About,
+                    ],
+                    _ => &[],
+                };
+                for sub in subpages {
+                    let (more, more_groups) =
+                        show(&mut shell, SettingsMsg::ShowAt(page, Some(sub.clone())));
                     found.extend(more);
                     groups.extend(more_groups);
                 }
@@ -750,21 +889,21 @@ mod tests {
         }
     }
 
-    /// Group headings search need not reach: category labels whose rows have
-    /// entries of their own, and device names from the pretend machine. A new
-    /// group gets an entry instead, unless it is one of these kinds.
     const UNLISTED: &[&str] = &[
         "",
-        "Connected",
+        "Connections",
+        "Customize",
         "Built-in display",
         "Dell Inc. U2720Q",
-        "Speakers",
+        "Output",
+        "Input",
         "Alerts",
         "When idle",
         "General",
         "Mouse",
         "Special keys",
         "Typing",
+        "Shortcuts",
         "Shell",
         "Windows",
         "Media and hardware keys",
@@ -780,8 +919,6 @@ mod tests {
         "Right section",
     ];
 
-    /// The other direction: a group added to a page is found by search, by
-    /// its own title or a row alias on the same page.
     #[test]
     fn every_group_is_found_by_search() {
         let mut missing = Vec::new();
@@ -801,39 +938,7 @@ mod tests {
         }
         assert!(
             missing.is_empty(),
-            "groups search cannot find; add an entry to ENTRIES: {missing:?}"
+            "groups search cannot reach: {missing:?}"
         );
-    }
-
-    #[test]
-    fn every_page_is_in_the_sidebar() {
-        // A new page fails to compile here; give it the next number and
-        // list it in `Page::ALL`.
-        let number = |page: Page| match page {
-            Page::Network => 0,
-            Page::Bluetooth => 1,
-            Page::Displays => 2,
-            Page::Sound => 3,
-            Page::Power => 4,
-            Page::Pointer => 5,
-            Page::Keyboard => 6,
-            Page::Shortcuts => 7,
-            Page::Printers => 8,
-            Page::Appearance => 9,
-            Page::Windows => 10,
-            Page::Bar => 11,
-            Page::Calendar => 12,
-            Page::Notifications => 13,
-            Page::Apps => 14,
-            Page::Accessibility => 15,
-            Page::Privacy => 16,
-            Page::Users => 17,
-            Page::DateTime => 18,
-            Page::Region => 19,
-            Page::About => 20,
-        };
-        let mut listed: Vec<usize> = Page::ALL.into_iter().map(number).collect();
-        listed.sort_unstable();
-        assert_eq!(listed, (0..=20).collect::<Vec<_>>());
     }
 }

@@ -76,10 +76,14 @@ impl TritonShell {
     }
 
     fn ipc_settings(&mut self, name: Option<&str>, now: Instant) -> Reply {
-        let page = name.map(|name| Page::from_name(name).ok_or(name));
-        match page.transpose() {
-            Ok(page) => {
-                let cmds = self.open_settings(page, now);
+        let resolved = name.map(|name| Page::resolve_name(name).ok_or(name));
+        match resolved.transpose() {
+            Ok(Some((page, subpage))) => {
+                let cmds = self.open_settings_at(Some(page), subpage, now);
+                (IpcResponse::ok("settings open"), cmds)
+            }
+            Ok(None) => {
+                let cmds = self.open_settings(None, now);
                 (IpcResponse::ok("settings open"), cmds)
             }
             Err(name) => (

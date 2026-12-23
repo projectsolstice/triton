@@ -457,6 +457,7 @@ fn escape_steps_back_before_it_dismisses() {
 fn forgetting_a_network_makes_it_ask_again() {
     let mut rig = Rig::open();
     rig.drill("qs-wifi");
+    rig.tap("qs-net-options-Neptune");
     rig.tap("qs-forget-Neptune");
     assert!(rig.sent().contains(&Command::ForgetWifi {
         ssid: "Neptune".to_owned()
@@ -478,6 +479,7 @@ fn a_network_still_joining_can_be_stopped_and_kept_from_joining() {
     rig.update(Update::Network(Box::new(network)));
     assert!(rig.tree().contains("Stop"));
 
+    rig.tap("qs-net-options-Proteus");
     rig.tap("qs-wifi-auto-Proteus");
     assert!(rig.sent().contains(&Command::SetAutoconnect {
         ssid: "Proteus".to_owned(),
@@ -501,10 +503,10 @@ fn a_saved_network_out_of_use_opens_its_settings_without_joining() {
         ssid: "Proteus".to_owned(),
         on: false,
     }));
-    assert!(rig.tree().contains("Not automatic"));
 
-    rig.tap("qs-net-options-Proteus");
+    rig.tap("qs-net-back");
     rig.render();
+    assert!(rig.tree().contains("Not automatic"));
     assert!(
         rig.session.hit_rect("qs-wifi-auto-Proteus").is_none(),
         "closes"
@@ -646,15 +648,14 @@ fn the_output_port_and_card_profile_can_be_chosen() {
 fn the_network_in_use_can_be_shared_kept_from_joining_and_tethered() {
     let mut rig = Rig::open();
     rig.drill("qs-wifi");
-    assert!(
-        rig.tree()
-            .contains("5 GHz · 866 Mb/s · WPA2 · 192.168.1.20")
-    );
+    rig.tap("qs-net-options-Neptune");
+    assert!(rig.tree().contains("5 GHz · WPA2 · 192.168.1.20"));
     rig.tap("qs-wifi-auto-Neptune");
     rig.tap("qs-wifi-share-Neptune");
     assert!(rig.tree().contains("Password: correct horse"));
     rig.tap("qs-share-done");
     assert!(rig.shell.state().system.wifi_share.is_none(), "not kept");
+    rig.tap("qs-net-back");
     rig.tap("qs-hotspot");
     for expected in [
         Command::SetAutoconnect {
@@ -667,7 +668,7 @@ fn the_network_in_use_can_be_shared_kept_from_joining_and_tethered() {
     ] {
         assert!(rig.sent().contains(&expected), "{expected:?}");
     }
-    assert!(rig.tree().contains("Sharing this connection"));
+    assert!(rig.tree().contains("Hotspot active"));
 }
 
 #[test]

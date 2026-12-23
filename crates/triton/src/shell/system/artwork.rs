@@ -65,7 +65,7 @@ impl TritonShell {
             .state
             .settings
             .as_ref()
-            .is_some_and(|s| s.page == Page::Users);
+            .is_some_and(|s| s.page == Page::System);
         if users && real {
             let account = self.state.system.account.as_ref();
             wanted.extend(

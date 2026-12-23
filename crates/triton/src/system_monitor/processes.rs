@@ -12,12 +12,14 @@ use crate::metric::system_monitor as m;
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::shape::{RADII, SIZE};
 use triton_design::typography::TypeStyle;
-use triton_engine::{Edges, Element, FontSpec, NodeKey, ViewContext, box_, col, icon, row, text};
+use triton_engine::{
+    Edges, Element, FontSpec, NodeKey, ViewContext, VirtualList, box_, col, icon, row, text,
+    virtual_list,
+};
 use triton_kit::Theme;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, Chip, ScrollAreaOptions, ScrollExtent, SearchField, SortDir,
-    TableColumn, TableDensity, button, chip, row_inks, scroll_area, search_field, table_header,
-    table_row,
+    Button, ButtonSize, ButtonTone, Chip, SearchField, SortDir, TableColumn, TableDensity, button,
+    chip, row_inks, search_field, table_header, table_row,
 };
 use triton_services::sysmon::ProcState;
 use triton_services::{Process, ProcessDetail, Signal};
@@ -26,9 +28,6 @@ use super::{Column, MonitorMsg, State, search_key, send};
 use crate::monitor;
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
-
-/// Rows drawn at most; a search finds the rest.
-const MOST: usize = 300;
 
 fn disk(p: &Process) -> Option<u64> {
     Some(p.read? + p.write?)
@@ -194,7 +193,7 @@ fn header(
                 .map(|&(column, label, width)| head(column, label, Some(width))),
         )
         .collect();
-    table_header(&state.theme, TableDensity::Regular, columns)
+    table_header(&state.theme, TableDensity::Compact, columns)
 }
 
 fn state_tag(p: &Process) -> Option<&'static str> {
@@ -257,7 +256,7 @@ fn process_row(
     table_row(
         triton_kit::TableRow {
             key: NodeKey::named(&format!("monitor-row-{pid}")),
-            density: TableDensity::Regular,
+            density: TableDensity::Compact,
             selected: picked,
         },
         &state.theme,
@@ -486,7 +485,6 @@ pub(super) fn page(
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     let theme = &state.theme;
-    let muted = theme.scheme.on_surface_variant;
     let search = search_field(
         theme,
         ctx.interaction,
@@ -528,72 +526,28 @@ pub(super) fn page(
     } else if shown.is_empty() {
         empty_state(Some(Icon::Search), "Nothing running matches", None, theme)
     } else {
-        let count = shown.len().min(MOST);
-        let more = shown.len().saturating_sub(MOST);
-        let row_h = crate::metric::table::ROW;
-        let scroll_y = ctx.interaction.scroll_offset(list_key).max(0.0);
-        let viewport_h = if ctx.logical_size.1 > 0 {
-            ctx.logical_size.1 as f32
-        } else {
-            m::HEIGHT
-        };
-        let overscan = 6usize;
-        let first = ((scroll_y / row_h).floor() as usize)
-            .saturating_sub(overscan)
-            .min(count);
-        let visible = (viewport_h / row_h).ceil() as usize + overscan * 2 + 1;
-        let end = (first + visible).min(count);
-
-        let mut items: Vec<Element<ShellMessage>> = Vec::with_capacity(end - first + 3);
-        if first > 0 {
-            items.push(box_().w_full().h(first as f32 * row_h).flex_shrink(0.0));
-        }
-        items.extend(shown[first..end].iter().map(|&(depth, p)| {
-            let has_children = tree && parents.contains(&p.pid);
-            process_row(
-                depth,
-                p,
-                has_children,
-                view.selected == Some(p.pid),
-                &cols,
-                state,
-            )
-        }));
-        if end < count {
-            items.push(
-                box_()
-                    .w_full()
-                    .h((count - end) as f32 * row_h)
-                    .flex_shrink(0.0),
-            );
-        }
-        if more > 0 {
-            items.push(
-                row()
-                    .h(row_h)
-                    .px(m::SMALL_GAP)
-                    .items_center()
-                    .flex_shrink(0.0)
-                    .child(text(
-                        format!("{more} more; search to find them"),
-                        TypeStyle::BODY_S,
-                        muted,
-                    )),
-            );
-        }
-        scroll_area(
-            triton_kit::ScrollArea {
-                key: list_key,
-                extent: ScrollExtent::Fill,
-                options: ScrollAreaOptions {
-                    bleed: m::PAD,
-                    ..ScrollAreaOptions::default()
-                },
+        let row_h = triton_kit::metric::table::ROW_COMPACT;
+        virtual_list(
+            ctx,
+            VirtualList::new(list_key, shown.len(), row_h)
+                .overscan(6)
+                .keyboard_navigation(false),
+            |idx| {
+                let (depth, p) = shown[idx];
+                let has_children = tree && parents.contains(&p.pid);
+                process_row(
+                    depth,
+                    p,
+                    has_children,
+                    view.selected == Some(p.pid),
+                    &cols,
+                    state,
+                )
             },
-            theme,
-            ctx.widgets(),
-            items,
         )
+        .w_full()
+        .flex_1()
+        .min_h(0.0)
     };
     col()
         .w(width)

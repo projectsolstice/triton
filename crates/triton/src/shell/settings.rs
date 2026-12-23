@@ -13,7 +13,7 @@ use triton_services::Command;
 use super::{SurfaceId, TritonShell};
 use crate::TimerTag;
 use crate::keys::KeyPress;
-use crate::settings::{self, Page, SettingsMsg, closes, nav_key};
+use crate::settings::{self, Page, SettingsMsg, Subpage, closes, nav_key};
 use crate::settings::{OpenList, Picking};
 use crate::state::{OutputKey, ShellEvent, SurfaceRole};
 use crate::surfaces::panel::PanelKind;
@@ -53,6 +53,16 @@ impl TritonShell {
 
     /// Show the window on `page`, or where it was left.
     pub(crate) fn open_settings(&mut self, page: Option<Page>, now: Instant) -> Commands {
+        self.open_settings_at(page, None, now)
+    }
+
+    /// Show the window on `page` and optionally drill into `subpage`.
+    pub(crate) fn open_settings_at(
+        &mut self,
+        page: Option<Page>,
+        subpage: Option<Subpage>,
+        now: Instant,
+    ) -> Commands {
         let mut cmds = self.close_panel(now);
         let first = self.state.settings.is_none();
         let was = self
@@ -67,9 +77,13 @@ impl TritonShell {
         } else {
             was
         };
+        let explicit = page.is_some();
         let page = page.unwrap_or(was);
-        if first || page != was {
+        if first || explicit || page != was {
             cmds.extend(self.show_page(page, now));
+        }
+        if let Some(sub) = subpage {
+            cmds.extend(self.open_subpage(sub, now));
         }
         cmds.push(AppCommand::RedrawAll);
         cmds
@@ -112,6 +126,7 @@ impl TritonShell {
             return Vec::new();
         };
         open.page = page;
+        open.subpage = None;
         self.state.prefs.settings_page = page;
         open.browsing = false;
         // A list left open stays behind with its page.
@@ -119,10 +134,11 @@ impl TritonShell {
         open.bar_drag = None;
         open.window_rules.close_modal();
         open.shortcuts.leave_subpage();
+        open.network.close_forms();
         open.query = triton_kit::TextInputState::new("");
         // Scanning and discovery run only while their page is up.
         let wanted = match page {
-            Page::Network => quick_settings::Page::Wifi,
+            Page::Wifi => quick_settings::Page::Wifi,
             Page::Bluetooth => quick_settings::Page::Bluetooth,
             _ => quick_settings::Page::Main,
         };
@@ -150,28 +166,92 @@ impl TritonShell {
                 self.read_displays();
                 self.read_color_profiles();
             }
-            Page::Keyboard | Page::Pointer | Page::Accessibility => self.read_input(),
+            Page::Keyboard => {
+                self.read_input();
+                self.read_niri();
+            }
+            Page::Pointer | Page::Accessibility => self.read_input(),
             Page::Power => {
                 self.read_input();
                 // What keeps the machine awake, as of now.
                 self.tell(Command::Refresh);
             }
-            Page::Shortcuts | Page::Windows => self.read_niri(),
+            Page::Windows => self.read_niri(),
             Page::Appearance => self.read_themes(),
             Page::Apps => self.read_default_apps(),
-            Page::Users | Page::DateTime | Page::Region | Page::Sound => {
+            Page::System | Page::Sound => {
                 self.read_system_page(page);
             }
             // Kept in GNOME's settings, where anything may change it.
             Page::Network => self.tell(Command::ReadProxy),
-            Page::Bluetooth
+            Page::Wifi
+            | Page::Bluetooth
             | Page::Bar
             | Page::Calendar
             | Page::Notifications
             | Page::Privacy
-            | Page::Printers
-            | Page::About => {}
+            | Page::Printers => {}
         }
+    }
+
+    fn open_subpage(&mut self, subpage: Subpage, _now: Instant) -> Commands {
+        match &subpage {
+            Subpage::Shortcuts | Subpage::WindowRules => self.read_niri(),
+            Subpage::NetworkProxy => self.tell(Command::ReadProxy),
+            _ => {}
+        }
+        let network = &self.state.system.network;
+        let Some(open) = self.state.settings.as_mut() else {
+            return Vec::new();
+        };
+        open.list = None;
+        open.bar_drag = None;
+        open.network.close_forms();
+        match &subpage {
+            Subpage::WifiJoinOther => {
+                let _ = open.network.update(settings::NetworkMsg::Form, network);
+            }
+            Subpage::NetworkDetails(id) => {
+                let _ = open
+                    .network
+                    .update(settings::NetworkMsg::Details(Some(id.clone())), network);
+            }
+            Subpage::NetworkProxy => {
+                let _ = open
+                    .network
+                    .update(settings::NetworkMsg::ProxyForm, network);
+            }
+            Subpage::NetworkImportVpn => {
+                let _ = open
+                    .network
+                    .update(settings::NetworkMsg::ImportForm, network);
+            }
+            _ => {}
+        }
+        open.subpage = Some(subpage);
+        Vec::new()
+    }
+
+    fn back_subpage(&mut self) -> Commands {
+        let Some(open) = self.state.settings.as_mut() else {
+            return Vec::new();
+        };
+        if open.page == Page::Windows && open.window_rules.has_modal() {
+            open.window_rules.close_modal();
+            return Vec::new();
+        }
+        if open.page == Page::Keyboard
+            && open.subpage == Some(Subpage::Shortcuts)
+            && open.shortcuts.in_subpage_or_modal()
+        {
+            open.shortcuts.step_back();
+            return Vec::new();
+        }
+        open.subpage = None;
+        open.list = None;
+        open.bar_drag = None;
+        open.network.close_forms();
+        Vec::new()
     }
 
     /// Close the open inline list, whichever it is.
@@ -184,6 +264,15 @@ impl TritonShell {
     pub(super) fn update_settings(&mut self, msg: SettingsMsg, now: Instant) -> Commands {
         let mut cmds = match msg {
             SettingsMsg::Show(page) => self.show_page(page, now),
+            SettingsMsg::ShowAt(page, subpage) => {
+                let mut cmds = self.show_page(page, now);
+                if let Some(sub) = subpage {
+                    cmds.extend(self.open_subpage(sub, now));
+                }
+                cmds
+            }
+            SettingsMsg::OpenSubpage(subpage) => self.open_subpage(subpage, now),
+            SettingsMsg::BackSubpage => self.back_subpage(),
             SettingsMsg::Browse => {
                 if let Some(open) = &mut self.state.settings {
                     open.browsing = true;
@@ -390,6 +479,18 @@ impl TritonShell {
                     .settings
                     .as_mut()
                     .and_then(|open| open.network.update(msg, network));
+                if let Some(open) = self.state.settings.as_mut() {
+                    let closed = match open.subpage.as_ref() {
+                        Some(Subpage::WifiJoinOther) => open.network.form.is_none(),
+                        Some(Subpage::NetworkDetails(_)) => open.network.details.is_none(),
+                        Some(Subpage::NetworkProxy) => open.network.proxy.is_none(),
+                        Some(Subpage::NetworkImportVpn) => open.network.import.is_none(),
+                        _ => false,
+                    };
+                    if closed {
+                        open.subpage = None;
+                    }
+                }
                 match command {
                     Some(command) => self.send(command, now),
                     None => Vec::new(),
@@ -477,20 +578,27 @@ impl TritonShell {
         let Some(open) = self.state.settings.as_mut() else {
             return Vec::new();
         };
-        if open.page == Page::Windows && open.window_rules.has_modal() {
+        let in_modal_or_subpage = (open.page == Page::Windows && open.window_rules.has_modal())
+            || (open.page == Page::Keyboard
+                && open.subpage == Some(Subpage::Shortcuts)
+                && open.shortcuts.in_subpage_or_modal());
+        if in_modal_or_subpage {
             if press.key == triton_engine::Key::Escape {
-                open.window_rules.close_modal();
+                return self.back_subpage();
             }
             return Vec::new();
         }
-        if open.page == Page::Shortcuts && open.shortcuts.in_subpage_or_modal() {
-            if press.key == triton_engine::Key::Escape {
-                open.shortcuts.step_back();
-            }
-            return Vec::new();
+        if press.key == triton_engine::Key::Escape && !open.searching() && open.subpage.is_some() {
+            return self.back_subpage();
         }
         match open.key(press, narrow) {
-            Some(page) => self.show_page(page, now),
+            Some((page, subpage)) => {
+                let mut cmds = self.show_page(page, now);
+                if let Some(sub) = subpage {
+                    cmds.extend(self.open_subpage(sub, now));
+                }
+                cmds
+            }
             None => Vec::new(),
         }
     }

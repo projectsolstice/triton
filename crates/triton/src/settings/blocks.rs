@@ -11,9 +11,10 @@ use triton_design::shape::SIZE;
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, NodeKey, ViewContext, col, icon, row};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, IconButton, ListFill, SectionStyle, SegmentedItem,
-    SegmentedStyle, button, empty_state, icon_button, list_group, list_row, list_row_text,
-    page_heading, row_inks, section, segmented, slider, switch,
+    Button, ButtonSize, ButtonTone, ComboRow, IconButton, ListFill, PreferencesGroup,
+    SegmentedItem, SegmentedStyle, SwitchRow, button, combo_row, empty_state, icon_button,
+    list_group, list_row, list_row_text, page_heading, preferences_group, row_inks, segmented,
+    slider, switch,
 };
 
 type Message = Element<ShellMessage>;
@@ -33,6 +34,7 @@ pub(super) struct Setting {
     glyph: Option<Icon>,
     title: String,
     subtitle: Option<String>,
+    tabular_subtitle: bool,
     control: Option<Element<ShellMessage>>,
     below: Option<Element<ShellMessage>>,
     selected: bool,
@@ -54,6 +56,13 @@ impl Setting {
 
     pub(super) fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Subtitle rendered with tabular numerals (for live counters/percentages).
+    pub(super) fn subtitle_tabular(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self.tabular_subtitle = true;
         self
     }
 
@@ -82,16 +91,36 @@ impl Setting {
 
     pub(super) fn build(self, state: &ShellState) -> Element<ShellMessage> {
         let theme = &state.theme;
-        let (ink, _) = row_inks(self.selected, theme);
+        let (ink, sub_ink) = row_inks(self.selected, theme);
         let glyph = self
             .glyph
             .map(|g| icon(g, IconStyle::Outlined, SIZE.icon_m, ink));
-        let text = row().flex_1().min_w(0.).child(list_row_text(
-            &self.title,
-            self.subtitle.as_deref(),
-            self.selected,
-            theme,
-        ));
+        let label = if self.tabular_subtitle {
+            col()
+                .flex_1()
+                .min_w(0.0)
+                .gap(triton_kit::metric::list::TEXT_GAP)
+                .child(
+                    triton_engine::text(
+                        self.title,
+                        triton_design::typography::TypeStyle::LABEL_L,
+                        ink,
+                    )
+                    .truncate(),
+                )
+                .child_opt(self.subtitle.map(|sub| {
+                    triton_engine::text(
+                        sub,
+                        triton_engine::FontSpec::from(triton_design::typography::TypeStyle::BODY_S)
+                            .tabular(),
+                        sub_ink,
+                    )
+                    .truncate()
+                }))
+        } else {
+            list_row_text(&self.title, self.subtitle.as_deref(), self.selected, theme)
+        };
+        let text = row().flex_1().min_w(0.).child(label);
         let (key, on_click) = self
             .click
             .map(|(key, msg)| (key, ClickHandler::new(send(msg))))
@@ -115,7 +144,7 @@ thread_local! {
     pub(super) static GROUPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A titled run of connected rows.
+/// A titled run of connected rows backed by `triton-kit::PreferencesGroup`.
 pub(super) fn group(
     title: &str,
     rows: impl IntoIterator<Item = Element<ShellMessage>>,
@@ -123,13 +152,11 @@ pub(super) fn group(
 ) -> Element<ShellMessage> {
     #[cfg(test)]
     GROUPS.with(|g| g.borrow_mut().push(title.to_owned()));
-    let theme = &state.theme;
-    section(
-        title,
-        SectionStyle::Group,
-        list_group(ListFill::Container, theme, rows),
-        theme,
-    )
+    let mut spec = PreferencesGroup::new().rows(rows.into_iter().collect());
+    if !title.is_empty() {
+        spec = spec.title(title);
+    }
+    preferences_group(&state.theme, spec)
 }
 
 pub(super) fn placeholder(glyph: Icon, title: &str, state: &ShellState) -> Elements {
@@ -211,33 +238,48 @@ pub(super) fn picker(
     picker_or("Custom", title, open, toggle, options, state, ctx)
 }
 
-/// A [`picker`] whose button says `unset` when none of the options is held.
+/// A [`picker`] rendered as a Libadwaita `ComboRow` with an anchored popover.
 pub(super) fn picker_or(
     unset: &str,
     title: &str,
-    open: bool,
-    toggle: SettingsMsg,
+    _open: bool,
+    _toggle: SettingsMsg,
     options: Vec<(String, bool, SettingsMsg)>,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
-    let held = options
-        .iter()
-        .find(|(_, held, _)| *held)
-        .map_or_else(|| unset.to_owned(), |(label, ..)| label.clone());
-    let value = button(
+    let held_idx = options.iter().position(|(_, held, _)| *held);
+    let mut labels: Vec<String> = Vec::with_capacity(options.len() + 1);
+    let mut msgs: Vec<Option<SettingsMsg>> = Vec::with_capacity(options.len() + 1);
+    let selected = if let Some(idx) = held_idx {
+        for (label, _, msg) in options {
+            labels.push(label);
+            msgs.push(Some(msg));
+        }
+        idx
+    } else {
+        labels.push(unset.to_owned());
+        msgs.push(None);
+        for (label, _, msg) in options {
+            labels.push(label);
+            msgs.push(Some(msg));
+        }
+        0
+    };
+    combo_row(
         &state.theme,
-        ctx.widgets(),
-        Button::new(format!("settings-pick-{title}"), held)
-            .tone(ButtonTone::Tonal)
-            .size(ButtonSize::S)
-            .on_click(send(toggle)),
-    );
-    let mut setting = Setting::new(title).control(value);
-    if open {
-        setting = setting.below(self::options(options, state));
-    }
-    setting.build(state)
+        ctx,
+        ComboRow::new(
+            format!("settings-pick-{title}"),
+            title,
+            labels,
+            selected,
+            move |idx| match msgs.get(idx).and_then(Clone::clone) {
+                Some(msg) => ShellMessage::Settings(msg),
+                None => ShellMessage::None,
+            },
+        ),
+    )
 }
 
 /// The list a picker opens.
@@ -482,12 +524,11 @@ pub(super) fn switch_row(
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
 ) -> Message {
-    let mut row = Setting::new(title);
+    let mut spec = SwitchRow::new(key, title, on, send(msg));
     if let Some(subtitle) = subtitle {
-        row = row.subtitle(subtitle);
+        spec = spec.subtitle(subtitle);
     }
-    row.control(toggle(key, on, send(msg), state, ctx))
-        .build(state)
+    triton_kit::switch_row(&state.theme, ctx, spec)
 }
 
 pub(super) struct ResetDialog {

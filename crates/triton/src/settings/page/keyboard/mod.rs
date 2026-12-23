@@ -5,8 +5,8 @@ pub(crate) mod draft;
 use crate::keyboard::{Change, Choice, DELAY_RANGE, Keyboard, MAX_LAYOUTS, RATE_RANGE, Rules};
 use crate::keys::KeyPress;
 use crate::metric::settings as m;
-use crate::settings::blocks::{Elements, Setting, group, picker, send, toggle};
-use crate::settings::{KeyboardMsg, KeyboardPart, OpenList, SettingsMsg, State};
+use crate::settings::blocks::{Elements, Setting, chevron, group, picker, send, toggle};
+use crate::settings::{KeyboardMsg, KeyboardPart, OpenList, SettingsMsg, State, Subpage};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use triton_design::icon::Icon;
@@ -275,5 +275,14 @@ pub(super) fn body(
         .control(toggle("settings-numlock", on, numlock, state, ctx))
         .build(state);
     page.push(group("Typing", [delay, rate, numlock], state));
+    let shortcuts = Setting::new("Keyboard shortcuts")
+        .glyph(Icon::Keyboard)
+        .control(chevron(state))
+        .on_click(
+            NodeKey::named("settings-keyboard-shortcuts"),
+            SettingsMsg::OpenSubpage(Subpage::Shortcuts),
+        )
+        .build(state);
+    page.push(group("Shortcuts", [shortcuts], state));
     page
 }

@@ -2,8 +2,8 @@
 
 use crate::metric::settings as m;
 use crate::prefs::REVEAL_DELAYS;
-use crate::settings::blocks::{Elements, Setting, choice, group, send, toggle};
-use crate::settings::{OpenList, SettingsMsg};
+use crate::settings::blocks::{Elements, Setting, chevron, choice, group, send, toggle};
+use crate::settings::{OpenList, SettingsMsg, Subpage};
 use crate::shell::ShellMessage;
 use crate::state::{BarMode, DockMode, ShellState};
 use crate::surfaces::bar_layout::{BarItem, BarLayout, Section, SectionDir};
@@ -43,13 +43,50 @@ pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
         page.push(group("", [reveal_delay(state)], state));
     }
     page.push(dock_section(state, ctx));
-    page.push(bar_items_overview(state, ctx));
+
+    let bar_count: usize = Section::ALL
+        .into_iter()
+        .map(|s| state.prefs.bar_layout.section(s).len())
+        .sum();
+    let tile_count = state.prefs.qs_tiles.shown().len();
+    let customize = [
+        Setting::new("Bar items")
+            .glyph(Icon::Toolbar)
+            .subtitle(format!("{bar_count} items"))
+            .control(chevron(state))
+            .on_click(
+                NodeKey::named("settings-bar-items-nav"),
+                SettingsMsg::OpenSubpage(Subpage::BarItems),
+            )
+            .build(state),
+        Setting::new("Quick Settings tiles")
+            .glyph(Icon::GridView)
+            .subtitle(format!("{tile_count} tiles"))
+            .control(chevron(state))
+            .on_click(
+                NodeKey::named("settings-qs-tiles-nav"),
+                SettingsMsg::OpenSubpage(Subpage::QuickSettingsTiles),
+            )
+            .build(state),
+    ];
+    page.push(group("Customize", customize, state));
+    page
+}
+
+/// Bar Items drill-in sub-page: live mini-preview, Left/Center/Right sections,
+/// and System Readings toggles.
+pub(super) fn items_body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
+    let mut page = vec![bar_items_overview(state, ctx)];
     for section in Section::ALL {
         page.push(bar_section_group(section, state, ctx));
     }
     page.push(readings(state, ctx));
-    page.push(qs_tiles(state, ctx));
     page
+}
+
+/// Quick Settings Tiles drill-in sub-page.
+pub(super) fn qs_tiles_body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
+    vec![qs_tiles(state, ctx)]
 }
 
 fn section_meta(section: Section) -> (&'static str, &'static str) {
