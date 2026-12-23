@@ -28,10 +28,10 @@ Before adding **any** new automated check (static or runtime), it must pass all 
 
 ## 2. Pre-Flight Check (Before Building New UI)
 
-Before writing a new surface or major view, spend 30 seconds answering:
-1. **Dial:** Calm Utility or Expressive Shell? (`foundations.md`)
-2. **Patterns:** Which `triton-kit` components match each user intent? Are any marked as a gap? (`patterns.md`)
-3. **Layering:** Does this need a new `kit` component or `engine` primitive rather than a surface workaround? (`layers.md`)
+Before writing a new surface, desktop app view, or widget, spend 30 seconds answering:
+1. **Dial & Density:** **Balanced Futura Desktop** (`Default` vs. `Compact`) or **Expressive Shell**? (`foundations.md`, `design/boards/FuturaDesktop.dc.html`)
+2. **Patterns:** Which `triton-kit` components match each user intent? (`patterns.md`)
+3. **Layering:** Does this belong in `triton-kit` or `triton-engine` rather than a surface workaround? (`layers.md`)
 
 ---
 
@@ -50,9 +50,9 @@ Use this workflow to audit existing surfaces, evolve the design system, and catc
    ```
    Inspect the rendered PNGs (Demo + `--data worst` when testing text/layout resilience) alongside the surface code.
 3. **Critique across 4 lenses:**
-   - **Coherence & Hierarchy:** Right expression dial, material/surface tier, optical rails, type scale, and negative space?
-   - **Pattern Fit:** Right control for the intent? Any awkward compositions (e.g. rows of toggleable buttons that need a better component)?
-   - **Craft & Motion:** Frequency budget respected, press/hover/focus crisp, edge cases handled?
+   - **Coherence & Hierarchy:** Right expression dial, Mica/Solid split, scroll-under `HeaderBar`, optical rails, `Jost` + `Google Sans Flex` `.tabular()` (zero monospace in UI chrome), 90/9/1 color restraint, and 1px top-rim tonal craft?
+   - **Pattern Fit:** Right Libadwaita-class control for the intent? Any awkward compositions (e.g. hand-rolled rows or 6 segmented buttons)?
+   - **Craft & Motion:** Frequency budget respected, pill-to-`10px` press / hover / `:focus-visible` crisp, unfocused settling calm, hover-revealed secondary actions?
    - **System Gaps:** What was missing in `triton-kit` or `triton-engine`? What workaround can be deleted by promoting a primitive?
 4. **Output in 3 clean buckets:**
    - **Local polish** — `| Before | After | Why |` table for surface-level fixes.
