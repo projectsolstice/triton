@@ -14,7 +14,7 @@
 use std::rc::Rc;
 
 use crate::input::{TextInput, TextInputState, text_input};
-use crate::surface::{ScrollArea, ScrollAreaOptions, ScrollExtent, panel, scroll_area};
+use crate::surface::{ListFill, ScrollArea, ScrollAreaOptions, ScrollExtent, panel, scroll_area};
 use crate::theme::StateLayerExt;
 use crate::toolbar::{CLAMP_DEFAULT_WIDTH, Clamp};
 use crate::{ButtonSize, ButtonTone, IconButton, Switch, Theme, icon_button, switch};
@@ -117,6 +117,7 @@ pub struct PreferencesGroup<M> {
     pub description: Option<String>,
     pub header_suffix: Option<Element<M>>,
     pub density: Density,
+    pub fill: ListFill,
     pub rows: Vec<Element<M>>,
 }
 
@@ -127,6 +128,7 @@ impl<M> Default for PreferencesGroup<M> {
             description: None,
             header_suffix: None,
             density: Density::Default,
+            fill: ListFill::Container,
             rows: Vec::new(),
         }
     }
@@ -161,6 +163,15 @@ impl<M> PreferencesGroup<M> {
         self
     }
 
+    /// Surface fill tier for rows in this group. Use [`ListFill::Veil`] when
+    /// placing a `PreferencesGroup` inside a `Material::Glass` or
+    /// `Material::Thick` dialog card.
+    #[must_use]
+    pub fn fill(mut self, fill: ListFill) -> Self {
+        self.fill = fill;
+        self
+    }
+
     #[must_use]
     pub fn row(mut self, row_el: Element<M>) -> Self {
         self.rows.push(row_el);
@@ -180,7 +191,11 @@ pub fn preferences_group<M>(theme: &Theme, spec: PreferencesGroup<M>) -> Element
     let s = &theme.scheme;
     let pad_x = spec.density.pad_x();
     let count = spec.rows.len();
-    let fill = s.surface_container;
+    let fill = match spec.fill {
+        ListFill::Container => s.surface_container,
+        ListFill::Raised => s.surface_container_high,
+        ListFill::Veil => theme.veil(),
+    };
     let rim = material::surface_rim(theme.variant);
 
     let header =

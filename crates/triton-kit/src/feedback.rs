@@ -643,6 +643,7 @@ pub struct Toast<M> {
     pub id: u64,
     pub message: String,
     pub icon: Option<Icon>,
+    pub tone: StatusTone,
     pub action_label: Option<String>,
     pub on_action: Option<ClickHandler<M>>,
     pub timeout: Duration,
@@ -657,6 +658,7 @@ impl<M> Toast<M> {
             id: 0,
             message: message.into(),
             icon: None,
+            tone: StatusTone::Accent,
             action_label: None,
             on_action: None,
             timeout: TOAST_DEFAULT_TIMEOUT,
@@ -669,6 +671,12 @@ impl<M> Toast<M> {
     #[must_use]
     pub fn icon(mut self, glyph: Icon) -> Self {
         self.icon = Some(glyph);
+        self
+    }
+
+    #[must_use]
+    pub fn tone(mut self, tone: StatusTone) -> Self {
+        self.tone = tone;
         self
     }
 
@@ -712,8 +720,11 @@ impl<M> ToastQueue<M> {
         }
     }
 
-    /// Enqueue a toast and return its assigned ID.
+    /// Enqueue a toast and return its assigned ID, pruning any already-expired
+    /// front toasts first so long-running sessions never accumulate stale items.
     pub fn push(&mut self, mut toast: Toast<M>) -> u64 {
+        let now = toast.created_at;
+        self.tick(now);
         let id = self.next_id;
         self.next_id += 1;
         toast.id = id;
@@ -743,9 +754,11 @@ impl<M> ToastQueue<M> {
         self.dismiss_at(id, Instant::now())
     }
 
-    /// Dismiss the currently visible (front) toast, initializing its successor
-    /// at `now`.
+    /// Dismiss the currently visible (front) toast, first draining any
+    /// already-expired front toasts at `now` so manual dismissal always removes
+    /// the visible toast rather than a stale expired entry.
     pub fn dismiss_current_at(&mut self, now: Instant) -> bool {
+        self.tick(now);
         if self.items.pop_front().is_some() {
             if let Some(next) = self.items.front_mut() {
                 next.created_at = now;
@@ -794,17 +807,27 @@ impl<M> ToastQueue<M> {
         }
     }
 
-    /// Advance timers and expire the front toast if its deadline has passed.
-    /// Returns `true` if a toast was removed.
+    /// Advance timers and drain all expired front toasts whose deadlines have
+    /// passed. Returns `true` if at least one toast was removed.
     pub fn tick(&mut self, now: Instant) -> bool {
-        let expired = self.items.front().is_some_and(|front| {
-            !front.paused && now.saturating_duration_since(front.created_at) >= front.remaining
-        });
-        if expired {
-            self.dismiss_current_at(now)
-        } else {
-            false
+        let mut removed = false;
+        while let Some(front) = self.items.front() {
+            if front.paused {
+                break;
+            }
+            let elapsed = now.saturating_duration_since(front.created_at);
+            if elapsed < front.remaining {
+                break;
+            }
+            let expire_at = front.created_at + front.remaining;
+            self.items.pop_front();
+            removed = true;
+            if let Some(next) = self.items.front_mut() {
+                next.created_at = expire_at;
+                next.paused = false;
+            }
         }
+        removed
     }
 
     /// Remaining duration until the active toast expires (for scheduling an `AppCommand::ScheduleTimer`).
@@ -985,11 +1008,14 @@ pub fn with_toast_overlay<M: 'static>(
             row()
                 .items_center()
                 .gap(SPACE[2])
-                .child_opt(
-                    toast
-                        .icon
-                        .map(|g| icon(g, IconStyle::Filled, SIZE.icon_m, s.primary)),
-                )
+                .child_opt(toast.icon.map(|g| {
+                    let ink = match toast.tone {
+                        StatusTone::Accent => s.primary,
+                        StatusTone::Error => s.error,
+                        StatusTone::Neutral => s.on_surface_variant,
+                    };
+                    icon(g, IconStyle::Filled, SIZE.icon_m, ink)
+                }))
                 .child(text(toast.message.clone(), TypeStyle::BODY_M, s.on_surface))
                 .child_opt(action_el)
                 .child(close_btn),
@@ -1182,10 +1208,18 @@ pub fn with_alert_dialog<M: 'static>(
         .collect();
 
     let dialog_key = spec.key;
-    let host_key = dialog_key.child("alert-host");
-    let host = box_().id(host_key).w_full().h_full().flex_1().child(host);
+    let mut host = host;
+    let host_key = match host.key {
+        Some(existing) => existing,
+        None => {
+            let k = dialog_key.child("alert-host");
+            host = host.id(k);
+            k
+        }
+    };
+    let state_key = host_key.child(dialog_key);
     let locally_dismissed =
-        spec.on_dismiss.is_none() && ctx.state::<AlertDialogLocalState>(host_key).dismissed;
+        spec.on_dismiss.is_none() && ctx.state::<AlertDialogLocalState>(state_key).dismissed;
     if locally_dismissed {
         return host;
     }
@@ -1212,7 +1246,7 @@ pub fn with_alert_dialog<M: 'static>(
     } else {
         modal = modal.on_dismiss_local(move |cx| {
             cx.state
-                .get_or_default::<AlertDialogLocalState>(host_key)
+                .get_or_default::<AlertDialogLocalState>(state_key)
                 .dismissed = true;
             cx.mark_dirty();
         });
