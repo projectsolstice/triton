@@ -271,6 +271,10 @@ fn run_daemon(args: &DaemonArgs) -> Result<()> {
         } else {
             connect_services(&mut app, event_tx.clone());
         }
+        // Now that services are connected, sync gsettings (color-scheme,
+        // gtk-theme, accent-color) and greeter/lock backdrop from the initial
+        // wallpaper palette so first boot matches immediately.
+        app.flush_external_theme();
         app.follow_calendars();
         app.follow_color_profiles();
         app.follow_weather();
@@ -406,10 +410,13 @@ fn configure_theme_sync(app: &mut TritonShell) {
         }
     }
     let state = app.state();
-    if let Err(err) =
-        pipeline::write_gtk_css(&config_root, &state.theme.scheme, state.theme.variant)
-    {
-        error!(dir = %config_root.display(), error = %err, "initial GTK css write failed");
+    if let Err(err) = pipeline::sync_config_files_for_bar(
+        &config_root,
+        &state.theme.scheme,
+        state.theme.variant,
+        state.prefs.bar_mode,
+    ) {
+        error!(dir = %config_root.display(), error = %err, "initial theme config sync failed");
     }
     if let Some(state_root) = triton_services::xdg::state_home()
         && let Err(err) =

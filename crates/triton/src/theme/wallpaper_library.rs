@@ -206,6 +206,37 @@ pub(crate) fn load_choice(file: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// System default wallpaper fallback when the user has not chosen one yet:
+/// checks `/etc/triton/default-wallpaper`, `/usr/share/triton/default-wallpaper`,
+/// then the first image under `/usr/share/backgrounds`.
+pub(crate) fn load_default_wallpaper() -> Option<PathBuf> {
+    load_default_wallpaper_from(
+        &[
+            Path::new("/etc/triton/default-wallpaper"),
+            Path::new("/usr/share/triton/default-wallpaper"),
+        ],
+        Path::new("/usr/share/backgrounds"),
+    )
+}
+
+fn load_default_wallpaper_from(pointer_files: &[&Path], system_dir: &Path) -> Option<PathBuf> {
+    for file in pointer_files {
+        if let Some(path) = load_choice(file) {
+            return Some(path);
+        }
+    }
+    let root = list(system_dir);
+    if let Some(first) = root.images.first() {
+        return Some(first.path.clone());
+    }
+    for sub in root.folders {
+        if let Some(first) = list(&sub).images.first() {
+            return Some(first.path.clone());
+        }
+    }
+    None
+}
+
 /// Remember the choice. Blocking. `false` when it could not be written.
 pub(crate) fn save_choice(file: &Path, wallpaper: &Path) -> bool {
     let Some(text) = wallpaper.to_str() else {
@@ -291,5 +322,36 @@ mod tests {
         assert_eq!(load_choice(&state), Some(inside.clone()));
         std::fs::remove_file(&inside).expect("remove");
         assert_eq!(load_choice(&state), None);
+    }
+
+    #[test]
+    fn default_wallpaper_prefers_pointer_file_then_system_backgrounds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backgrounds = dir.path().join("backgrounds");
+        let sub = backgrounds.join("mercury");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let alpha = sub.join("alpha.jpg");
+        let beta = sub.join("beta.jpg");
+        std::fs::write(&alpha, b"x").expect("alpha");
+        std::fs::write(&beta, b"x").expect("beta");
+
+        let etc_ptr = dir.path().join("etc-default");
+        let usr_ptr = dir.path().join("usr-default");
+        assert_eq!(
+            load_default_wallpaper_from(&[&etc_ptr, &usr_ptr], &backgrounds),
+            Some(alpha.clone())
+        );
+
+        std::fs::write(&usr_ptr, format!("{}\n", beta.display())).expect("usr_ptr");
+        assert_eq!(
+            load_default_wallpaper_from(&[&etc_ptr, &usr_ptr], &backgrounds),
+            Some(beta)
+        );
+
+        std::fs::write(&etc_ptr, format!("{}\n", alpha.display())).expect("etc_ptr");
+        assert_eq!(
+            load_default_wallpaper_from(&[&etc_ptr, &usr_ptr], &backgrounds),
+            Some(alpha)
+        );
     }
 }
