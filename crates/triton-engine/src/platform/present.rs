@@ -66,7 +66,10 @@ impl<A: ShellApp> Runtime<A> {
                     SurfaceKind::Window(w) if !w.title.is_empty() => w.title.as_str(),
                     _ => host.spec.namespace.as_str(),
                 };
-                let _ = self.a11y.publish(title, &built, host.interaction.focused);
+                let surface_key = crate::ui::NodeKey::from_hash(id).0;
+                let _ =
+                    self.a11y
+                        .publish_surface(surface_key, title, &built, host.interaction.focused);
             }
             host.animator.end_frame();
             host.widget_state

@@ -73,23 +73,105 @@ pub enum ScrollAlign {
     Center,
 }
 
+/// Tuning preset for kinetic scroll deceleration and rubber-band snap-back.
+const SCROLL_FRICTION: f32 = 5.5;
+const OVERSCROLL_SPRING_K: f32 = 280.0;
+const OVERSCROLL_SPRING_DAMP: f32 = 34.0;
+const MAX_OVERSCROLL_PX: f32 = 72.0;
+const OVERSCROLL_RESISTANCE_SPAN: f32 = 90.0;
+
+/// Single-axis kinetic scroll velocity and rubber-band overscroll state.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AxisPhysics {
+    /// Kinetic velocity in logical px/s.
+    pub vel: f32,
+    /// Rubber-band overscroll displacement in logical px.
+    pub overscroll: f32,
+    /// `true` while fingers are actively scrolling on this axis.
+    pub finger_active: bool,
+}
+
+impl AxisPhysics {
+    pub fn is_animating(&self) -> bool {
+        !self.finger_active && (self.vel.abs() > 12.0 || self.overscroll.abs() > 0.25)
+    }
+
+    fn apply_touchpad(&mut self, cur: f32, delta: f32, max_scroll: f32, dt: f32) -> (f32, bool) {
+        self.finger_active = true;
+        let mut next = cur + delta;
+        let mut over = self.overscroll;
+
+        if over.abs() > 0.01 && (over * delta) < 0.0 {
+            let absorbed = delta.abs().min(over.abs()) * delta.signum();
+            over += absorbed;
+            let rem = delta - absorbed;
+            next = cur + rem;
+        }
+        if next < 0.0 {
+            let past = next;
+            next = 0.0;
+            let resist = 1.0 / (1.0 + over.abs() / OVERSCROLL_RESISTANCE_SPAN);
+            over = (over + past * resist).clamp(-MAX_OVERSCROLL_PX, MAX_OVERSCROLL_PX);
+        } else if next > max_scroll {
+            let past = next - max_scroll;
+            next = max_scroll;
+            let resist = 1.0 / (1.0 + over.abs() / OVERSCROLL_RESISTANCE_SPAN);
+            over = (over + past * resist).clamp(-MAX_OVERSCROLL_PX, MAX_OVERSCROLL_PX);
+        }
+        let changed = (next - cur).abs() > 0.001 || (over - self.overscroll).abs() > 0.001;
+        self.overscroll = over;
+        let inst_vel = (delta / dt).clamp(-4500.0, 4500.0);
+        self.vel = self.vel * 0.45 + inst_vel * 0.55;
+        (next, changed)
+    }
+
+    fn step(&mut self, cur: f32, max_scroll: f32, dt: f32) -> (Option<f32>, bool) {
+        if self.finger_active {
+            return (None, false);
+        }
+        if self.overscroll.abs() > 0.25 {
+            let acc = -OVERSCROLL_SPRING_K * self.overscroll - OVERSCROLL_SPRING_DAMP * self.vel;
+            self.vel += acc * dt;
+            self.overscroll =
+                (self.overscroll + self.vel * dt).clamp(-MAX_OVERSCROLL_PX, MAX_OVERSCROLL_PX);
+            if self.overscroll.abs() < 0.25 && self.vel.abs() < 12.0 {
+                self.overscroll = 0.0;
+                self.vel = 0.0;
+            }
+            return (None, true);
+        }
+        if self.vel.abs() > 12.0 {
+            let decay = (-SCROLL_FRICTION * dt).exp();
+            let step = self.vel * dt;
+            self.vel *= decay;
+            let raw = cur + step;
+            let next = if raw < 0.0 {
+                self.overscroll = (raw * 0.35).clamp(-MAX_OVERSCROLL_PX, 0.0);
+                self.vel *= 0.25;
+                0.0
+            } else if raw > max_scroll {
+                self.overscroll = ((raw - max_scroll) * 0.35).clamp(0.0, MAX_OVERSCROLL_PX);
+                self.vel *= 0.25;
+                max_scroll
+            } else {
+                raw
+            };
+            if self.vel.abs() <= 12.0 {
+                self.vel = 0.0;
+            }
+            return (Some(next), true);
+        }
+        (None, false)
+    }
+}
+
 /// Per-container kinetic scroll momentum and rubber-band overscroll physics
 /// (Phase 5 · #119). Settles cleanly to 0fps at rest and collapses to instant
 /// clamped scrolling under `reduce_motion`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScrollPhysics {
-    /// Vertical kinetic velocity in logical px/s.
-    pub vel_y: f32,
-    /// Horizontal kinetic velocity in logical px/s.
-    pub vel_x: f32,
-    /// Vertical rubber-band overscroll displacement in logical px (negative = pulled past top, positive = pulled past bottom).
-    pub overscroll_y: f32,
-    /// Horizontal rubber-band overscroll displacement in logical px.
-    pub overscroll_x: f32,
-    /// `true` while fingers are actively scrolling on the Y axis (until `axis_stop`).
-    pub finger_active_y: bool,
-    /// `true` while fingers are actively scrolling on the X axis (until `axis_stop`).
-    pub finger_active_x: bool,
+    pub x: AxisPhysics,
+    pub y: AxisPhysics,
     /// Timestamp of the last touchpad scroll sample (for velocity estimation).
     pub last_input_at: Option<Instant>,
     /// Timestamp of the last physics integration step.
@@ -100,17 +182,16 @@ impl ScrollPhysics {
     /// Whether this container still has active kinetic glide or overscroll
     /// spring-back that requires vsync frames.
     pub fn is_animating(&self) -> bool {
-        let y_active =
-            !self.finger_active_y && (self.vel_y.abs() > 12.0 || self.overscroll_y.abs() > 0.25);
-        let x_active =
-            !self.finger_active_x && (self.vel_x.abs() > 12.0 || self.overscroll_x.abs() > 0.25);
-        y_active || x_active
+        self.y.is_animating() || self.x.is_animating()
     }
 }
 
 /// Live 1:1 2-finger touchpad swipe-back gesture state (Phase 5 · #119).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SwipeBackState {
+    /// Key of the `NavigationView` (or `on_back_click` container) that owns
+    /// this active swipe gesture, so adjacent views never move together.
+    pub target: Option<NodeKey>,
     /// Current rightward drag offset in logical px (`>= 0.0`).
     pub offset_x: f32,
     /// Estimated rightward velocity in logical px/s.
@@ -132,6 +213,87 @@ impl SwipeBackState {
 
     pub fn is_animating(&self) -> bool {
         !self.active && (self.offset_x.abs() > 0.25 || self.vel_x.abs() > 12.0)
+    }
+
+    /// Record a horizontal touchpad scroll sample (`delta_x`) for `target`.
+    pub fn sample(&mut self, target: NodeKey, delta_x: f32, now: Instant) -> bool {
+        let rightward = -delta_x;
+        if !self.active && rightward <= 0.0 {
+            return false;
+        }
+        let dt = self
+            .last_input_at
+            .map(|p| now.saturating_duration_since(p).as_secs_f32())
+            .unwrap_or(0.016)
+            .clamp(0.004, 0.08);
+        self.target = Some(target);
+        self.active = true;
+        self.last_input_at = Some(now);
+        self.last_step_at = Some(now);
+        let next = (self.offset_x + rightward).clamp(0.0, 240.0);
+        let inst_vel = (rightward / dt).clamp(-3000.0, 3000.0);
+        self.vel_x = self.vel_x * 0.45 + inst_vel * 0.55;
+        if (next - self.offset_x).abs() > 0.01 {
+            self.offset_x = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Complete a horizontal touchpad swipe on `axis_stop`. Returns
+    /// `(Some(committed_target), dirty)` when the swipe passed the commit
+    /// threshold, or `(None, dirty)` when springing back to `0`.
+    pub fn finish(&mut self, now: Instant) -> (Option<NodeKey>, bool) {
+        if !self.active {
+            return (None, false);
+        }
+        self.active = false;
+        self.last_step_at = Some(now);
+        let commit = self.offset_x >= Self::COMMIT_DISTANCE
+            || (self.offset_x > 24.0 && self.vel_x >= Self::COMMIT_VELOCITY);
+        if commit {
+            let target = self.target.take();
+            self.offset_x = 0.0;
+            self.vel_x = 0.0;
+            (target, true)
+        } else {
+            (None, self.offset_x > 0.0)
+        }
+    }
+
+    /// Advance spring-back to `0` after a cancelled swipe.
+    pub fn step_spring(&mut self, now: Instant, reduce_motion: bool) -> bool {
+        if self.active {
+            return false;
+        }
+        if reduce_motion {
+            if self.offset_x != 0.0 || self.vel_x != 0.0 || self.target.is_some() {
+                self.offset_x = 0.0;
+                self.vel_x = 0.0;
+                self.target = None;
+                return true;
+            }
+            return false;
+        }
+        if !self.is_animating() {
+            return false;
+        }
+        let dt = self
+            .last_step_at
+            .map(|p| now.saturating_duration_since(p).as_secs_f32())
+            .unwrap_or(0.016)
+            .clamp(0.001, 0.05);
+        self.last_step_at = Some(now);
+        let acc = -OVERSCROLL_SPRING_K * self.offset_x - OVERSCROLL_SPRING_DAMP * self.vel_x;
+        self.vel_x += acc * dt;
+        self.offset_x = (self.offset_x + self.vel_x * dt).max(0.0);
+        if self.offset_x < 0.25 && self.vel_x.abs() < 12.0 {
+            self.offset_x = 0.0;
+            self.vel_x = 0.0;
+            self.target = None;
+        }
+        true
     }
 }
 
@@ -285,17 +447,27 @@ impl InteractionState {
     pub fn overscroll_y(&self, key: NodeKey) -> f32 {
         self.scroll_physics
             .get(&key)
-            .map_or(0.0, |p| p.overscroll_y)
+            .map_or(0.0, |p| p.y.overscroll)
     }
 
     /// Current horizontal rubber-band overscroll displacement for `key` (logical px).
     pub fn overscroll_x(&self, key: NodeKey) -> f32 {
         self.scroll_physics
             .get(&key)
-            .map_or(0.0, |p| p.overscroll_x)
+            .map_or(0.0, |p| p.x.overscroll)
     }
 
-    /// Live rightward pixel offset of an active 2-finger swipe-back gesture (`>= 0.0`).
+    /// Live rightward pixel offset of an active 2-finger swipe-back gesture
+    /// owned by `key` (`0.0` if another view owns the gesture).
+    pub fn swipe_back_offset_for(&self, key: NodeKey) -> f32 {
+        if self.swipe_back.target == Some(key) {
+            self.swipe_back.offset_x.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Live rightward pixel offset of any active 2-finger swipe-back gesture (`>= 0.0`).
     pub fn swipe_back_offset(&self) -> f32 {
         self.swipe_back.offset_x.max(0.0)
     }
@@ -325,10 +497,9 @@ impl InteractionState {
         let (dx, dy) = delta;
         let (max_x, max_y) = max;
         let (scrollable_x, scrollable_y) = axes;
-        const MAX_OVERSCROLL: f32 = 72.0;
-        const RESISTANCE_SPAN: f32 = 90.0;
 
-        let mut changed = false;
+        let cur_y = self.scroll_offsets.get(&key).copied().unwrap_or(0.0);
+        let cur_x = self.scroll_offsets_x.get(&key).copied().unwrap_or(0.0);
         let phys = self.scroll_physics.entry(key).or_default();
         let dt = phys
             .last_input_at
@@ -338,72 +509,27 @@ impl InteractionState {
         phys.last_input_at = Some(now);
         phys.last_step_at = Some(now);
 
+        let mut changed = false;
+        let mut next_y = None;
+        let mut next_x = None;
+
         if scrollable_y && dy.abs() > 0.001 {
-            phys.finger_active_y = true;
-            let cur = self.scroll_offsets.get(&key).copied().unwrap_or(0.0);
-            let mut next = cur + dy;
-            let mut over = phys.overscroll_y;
-
-            if over.abs() > 0.01 && (over * dy) < 0.0 {
-                // Pulling back out of overscroll first.
-                let absorbed = dy.abs().min(over.abs()) * dy.signum();
-                over += absorbed;
-                let rem = dy - absorbed;
-                next = cur + rem;
-            }
-            if next < 0.0 {
-                let past = next;
-                next = 0.0;
-                let resist = 1.0 / (1.0 + over.abs() / RESISTANCE_SPAN);
-                over = (over + past * resist).clamp(-MAX_OVERSCROLL, MAX_OVERSCROLL);
-            } else if next > max_y {
-                let past = next - max_y;
-                next = max_y;
-                let resist = 1.0 / (1.0 + over.abs() / RESISTANCE_SPAN);
-                over = (over + past * resist).clamp(-MAX_OVERSCROLL, MAX_OVERSCROLL);
-            }
-            if (next - cur).abs() > 0.001 || (over - phys.overscroll_y).abs() > 0.001 {
-                changed = true;
-            }
-            phys.overscroll_y = over;
-            let inst_vel = (dy / dt).clamp(-4500.0, 4500.0);
-            phys.vel_y = phys.vel_y * 0.45 + inst_vel * 0.55;
-            self.set_scroll_offset(key, next);
+            let (ny, c) = phys.y.apply_touchpad(cur_y, dy, max_y, dt);
+            next_y = Some(ny);
+            changed |= c;
         }
-
         if scrollable_x && dx.abs() > 0.001 {
-            let phys = self.scroll_physics.entry(key).or_default();
-            phys.finger_active_x = true;
-            let cur = self.scroll_offsets_x.get(&key).copied().unwrap_or(0.0);
-            let mut next = cur + dx;
-            let mut over = phys.overscroll_x;
-
-            if over.abs() > 0.01 && (over * dx) < 0.0 {
-                let absorbed = dx.abs().min(over.abs()) * dx.signum();
-                over += absorbed;
-                let rem = dx - absorbed;
-                next = cur + rem;
-            }
-            if next < 0.0 {
-                let past = next;
-                next = 0.0;
-                let resist = 1.0 / (1.0 + over.abs() / RESISTANCE_SPAN);
-                over = (over + past * resist).clamp(-MAX_OVERSCROLL, MAX_OVERSCROLL);
-            } else if next > max_x {
-                let past = next - max_x;
-                next = max_x;
-                let resist = 1.0 / (1.0 + over.abs() / RESISTANCE_SPAN);
-                over = (over + past * resist).clamp(-MAX_OVERSCROLL, MAX_OVERSCROLL);
-            }
-            if (next - cur).abs() > 0.001 || (over - phys.overscroll_x).abs() > 0.001 {
-                changed = true;
-            }
-            phys.overscroll_x = over;
-            let inst_vel = (dx / dt).clamp(-4500.0, 4500.0);
-            phys.vel_x = phys.vel_x * 0.45 + inst_vel * 0.55;
-            self.set_scroll_offset_x(key, next);
+            let (nx, c) = phys.x.apply_touchpad(cur_x, dx, max_x, dt);
+            next_x = Some(nx);
+            changed |= c;
         }
 
+        if let Some(ny) = next_y {
+            self.set_scroll_offset(key, ny);
+        }
+        if let Some(nx) = next_x {
+            self.set_scroll_offset_x(key, nx);
+        }
         changed
     }
 
@@ -412,24 +538,20 @@ impl InteractionState {
     pub fn stop_touchpad_scroll(&mut self, horizontal: bool, vertical: bool, now: Instant) -> bool {
         let mut animating = false;
         for phys in self.scroll_physics.values_mut() {
-            if vertical && phys.finger_active_y {
-                phys.finger_active_y = false;
-                // Discard stale velocity if the user paused fingers before lifting.
-                if phys
-                    .last_input_at
-                    .is_some_and(|t| now.saturating_duration_since(t).as_millis() > 60)
-                {
-                    phys.vel_y = 0.0;
+            let stale = phys
+                .last_input_at
+                .is_some_and(|t| now.saturating_duration_since(t).as_millis() > 60);
+            if vertical && phys.y.finger_active {
+                phys.y.finger_active = false;
+                if stale {
+                    phys.y.vel = 0.0;
                 }
                 phys.last_step_at = Some(now);
             }
-            if horizontal && phys.finger_active_x {
-                phys.finger_active_x = false;
-                if phys
-                    .last_input_at
-                    .is_some_and(|t| now.saturating_duration_since(t).as_millis() > 60)
-                {
-                    phys.vel_x = 0.0;
+            if horizontal && phys.x.finger_active {
+                phys.x.finger_active = false;
+                if stale {
+                    phys.x.vel = 0.0;
                 }
                 phys.last_step_at = Some(now);
             }
@@ -442,60 +564,30 @@ impl InteractionState {
     /// cancelled swipe-back spring-back by one frame. Returns `true` if any
     /// scroll offset, overscroll, or swipe offset changed.
     pub fn step_scroll_physics(&mut self, now: Instant, reduce_motion: bool) -> bool {
-        const FRICTION: f32 = 5.5;
-        const SPRING_K: f32 = 280.0;
-        const SPRING_DAMP: f32 = 34.0;
-        const MAX_OVERSCROLL: f32 = 72.0;
-
-        let mut changed = false;
+        let mut changed = self.swipe_back.step_spring(now, reduce_motion);
 
         if reduce_motion {
             for phys in self.scroll_physics.values_mut() {
-                if phys.vel_y != 0.0
-                    || phys.vel_x != 0.0
-                    || phys.overscroll_y != 0.0
-                    || phys.overscroll_x != 0.0
+                if phys.y.vel != 0.0
+                    || phys.x.vel != 0.0
+                    || phys.y.overscroll != 0.0
+                    || phys.x.overscroll != 0.0
                 {
-                    phys.vel_y = 0.0;
-                    phys.vel_x = 0.0;
-                    phys.overscroll_y = 0.0;
-                    phys.overscroll_x = 0.0;
+                    phys.y.vel = 0.0;
+                    phys.x.vel = 0.0;
+                    phys.y.overscroll = 0.0;
+                    phys.x.overscroll = 0.0;
                     changed = true;
                 }
             }
-            if !self.swipe_back.active
-                && (self.swipe_back.offset_x != 0.0 || self.swipe_back.vel_x != 0.0)
-            {
-                self.swipe_back.offset_x = 0.0;
-                self.swipe_back.vel_x = 0.0;
-                changed = true;
-            }
             return changed;
-        }
-
-        // Step cancelled swipe-back spring return to 0.
-        if self.swipe_back.is_animating() {
-            let dt = self
-                .swipe_back
-                .last_step_at
-                .map(|p| now.saturating_duration_since(p).as_secs_f32())
-                .unwrap_or(0.016)
-                .clamp(0.001, 0.05);
-            self.swipe_back.last_step_at = Some(now);
-            let acc = -SPRING_K * self.swipe_back.offset_x - SPRING_DAMP * self.swipe_back.vel_x;
-            self.swipe_back.vel_x += acc * dt;
-            self.swipe_back.offset_x =
-                (self.swipe_back.offset_x + self.swipe_back.vel_x * dt).max(0.0);
-            if self.swipe_back.offset_x < 0.25 && self.swipe_back.vel_x.abs() < 12.0 {
-                self.swipe_back.offset_x = 0.0;
-                self.swipe_back.vel_x = 0.0;
-            }
-            changed = true;
         }
 
         let keys: Vec<NodeKey> = self.scroll_physics.keys().copied().collect();
         for key in keys {
             let metrics = self.scroll_metrics.get(&key).copied().unwrap_or_default();
+            let cur_y = self.scroll_offsets.get(&key).copied().unwrap_or(0.0);
+            let cur_x = self.scroll_offsets_x.get(&key).copied().unwrap_or(0.0);
             let Some(phys) = self.scroll_physics.get_mut(&key) else {
                 continue;
             };
@@ -509,82 +601,9 @@ impl InteractionState {
                 .clamp(0.001, 0.05);
             phys.last_step_at = Some(now);
 
-            let mut next_y = None;
-            let mut next_x = None;
-
-            // Vertical kinetic glide / overscroll snap-back.
-            if !phys.finger_active_y {
-                if phys.overscroll_y.abs() > 0.25 {
-                    let acc = -SPRING_K * phys.overscroll_y - SPRING_DAMP * phys.vel_y;
-                    phys.vel_y += acc * dt;
-                    phys.overscroll_y = (phys.overscroll_y + phys.vel_y * dt)
-                        .clamp(-MAX_OVERSCROLL, MAX_OVERSCROLL);
-                    if phys.overscroll_y.abs() < 0.25 && phys.vel_y.abs() < 12.0 {
-                        phys.overscroll_y = 0.0;
-                        phys.vel_y = 0.0;
-                    }
-                    changed = true;
-                } else if phys.vel_y.abs() > 12.0 {
-                    let cur = self.scroll_offsets.get(&key).copied().unwrap_or(0.0);
-                    let decay = (-FRICTION * dt).exp();
-                    let step = phys.vel_y * dt;
-                    phys.vel_y *= decay;
-                    let raw = cur + step;
-                    if raw < 0.0 {
-                        next_y = Some(0.0);
-                        phys.overscroll_y = (raw * 0.35).clamp(-MAX_OVERSCROLL, 0.0);
-                        phys.vel_y *= 0.25;
-                    } else if raw > metrics.max_scroll_y {
-                        next_y = Some(metrics.max_scroll_y);
-                        phys.overscroll_y =
-                            ((raw - metrics.max_scroll_y) * 0.35).clamp(0.0, MAX_OVERSCROLL);
-                        phys.vel_y *= 0.25;
-                    } else {
-                        next_y = Some(raw);
-                    }
-                    if phys.vel_y.abs() <= 12.0 {
-                        phys.vel_y = 0.0;
-                    }
-                    changed = true;
-                }
-            }
-
-            // Horizontal kinetic glide / overscroll snap-back.
-            if !phys.finger_active_x {
-                if phys.overscroll_x.abs() > 0.25 {
-                    let acc = -SPRING_K * phys.overscroll_x - SPRING_DAMP * phys.vel_x;
-                    phys.vel_x += acc * dt;
-                    phys.overscroll_x = (phys.overscroll_x + phys.vel_x * dt)
-                        .clamp(-MAX_OVERSCROLL, MAX_OVERSCROLL);
-                    if phys.overscroll_x.abs() < 0.25 && phys.vel_x.abs() < 12.0 {
-                        phys.overscroll_x = 0.0;
-                        phys.vel_x = 0.0;
-                    }
-                    changed = true;
-                } else if phys.vel_x.abs() > 12.0 {
-                    let cur = self.scroll_offsets_x.get(&key).copied().unwrap_or(0.0);
-                    let decay = (-FRICTION * dt).exp();
-                    let step = phys.vel_x * dt;
-                    phys.vel_x *= decay;
-                    let raw = cur + step;
-                    if raw < 0.0 {
-                        next_x = Some(0.0);
-                        phys.overscroll_x = (raw * 0.35).clamp(-MAX_OVERSCROLL, 0.0);
-                        phys.vel_x *= 0.25;
-                    } else if raw > metrics.max_scroll_x {
-                        next_x = Some(metrics.max_scroll_x);
-                        phys.overscroll_x =
-                            ((raw - metrics.max_scroll_x) * 0.35).clamp(0.0, MAX_OVERSCROLL);
-                        phys.vel_x *= 0.25;
-                    } else {
-                        next_x = Some(raw);
-                    }
-                    if phys.vel_x.abs() <= 12.0 {
-                        phys.vel_x = 0.0;
-                    }
-                    changed = true;
-                }
-            }
+            let (next_y, cy) = phys.y.step(cur_y, metrics.max_scroll_y, dt);
+            let (next_x, cx) = phys.x.step(cur_x, metrics.max_scroll_x, dt);
+            changed |= cy || cx;
 
             if let Some(y) = next_y {
                 self.set_scroll_offset(key, y);
@@ -597,8 +616,8 @@ impl InteractionState {
         // Prune settled physics entries for unmounted containers.
         self.scroll_physics.retain(|k, p| {
             p.is_animating()
-                || p.finger_active_y
-                || p.finger_active_x
+                || p.y.finger_active
+                || p.x.finger_active
                 || self.scroll_metrics.contains_key(k)
         });
 

@@ -213,6 +213,8 @@ pub struct NodeInfo {
     pub label: Option<String>,
     /// Optional checked/toggled state for switches, checkboxes, and toggle controls.
     pub checked: Option<bool>,
+    /// Optional expanded/collapsed state for disclosures and `ExpanderRow`s.
+    pub expanded: Option<bool>,
     pub flags: NodeFlags,
 }
 
@@ -1043,33 +1045,23 @@ impl<M> BuiltFrame<M> {
                 };
             }
             InputEvent::ScrollStop {
-                x,
-                y,
                 horizontal,
                 vertical,
+                ..
             } => {
                 let mut d = interaction.stop_touchpad_scroll(horizontal, vertical, now);
-                if horizontal && interaction.swipe_back.active {
-                    interaction.swipe_back.active = false;
-                    interaction.swipe_back.last_step_at = Some(now);
-                    let commit = interaction.swipe_back.offset_x
-                        >= super::SwipeBackState::COMMIT_DISTANCE
-                        || (interaction.swipe_back.offset_x > 24.0
-                            && interaction.swipe_back.vel_x
-                                >= super::SwipeBackState::COMMIT_VELOCITY);
-                    if commit
+                if horizontal {
+                    let (committed_target, swipe_dirty) = interaction.swipe_back.finish(now);
+                    d |= swipe_dirty;
+                    if let Some(target_key) = committed_target
                         && let Some(entry) = self
                             .hits
                             .iter()
                             .rev()
-                            .find(|e| e.on_back_click.is_some() && e.contains(x, y))
+                            .find(|e| e.key == Some(target_key) && e.on_back_click.is_some())
                         && let Some(on_back) = &entry.on_back_click
                     {
                         msgs.push(on_back.call());
-                        interaction.swipe_back.offset_x = 0.0;
-                        interaction.swipe_back.vel_x = 0.0;
-                        d = true;
-                    } else if interaction.swipe_back.offset_x > 0.0 {
                         d = true;
                     }
                 }
@@ -1389,39 +1381,21 @@ impl<M> BuiltFrame<M> {
         }
 
         // If no horizontal scroll container consumed a dominant horizontal
-        // touchpad gesture, drive 1:1 swipe-back on any enclosing `on_back_click`
-        // target (e.g. `NavigationView`).
-        let has_back_target = self
-            .hits
-            .iter()
-            .rev()
-            .any(|e| e.on_back_click.is_some() && e.contains(x, y));
+        // touchpad gesture, drive 1:1 swipe-back on the owning `on_back_click`
+        // target (e.g. the specific `NavigationView` where the swipe started).
+        let target_key = interaction.swipe_back.target.or_else(|| {
+            self.hits
+                .iter()
+                .rev()
+                .find(|e| e.on_back_click.is_some() && e.contains(x, y))
+                .and_then(|e| e.key)
+        });
         if !consumed_x
-            && has_back_target
+            && let Some(target) = target_key
             && delta.dx.abs() > 0.01
             && (interaction.swipe_back.active || delta.dx.abs() > delta.dy.abs() * 1.15)
         {
-            // Natural touchpad swipe-right produces negative `delta.dx` (scroll left).
-            let rightward = -delta.dx;
-            if interaction.swipe_back.active || rightward > 0.0 {
-                let dt = interaction
-                    .swipe_back
-                    .last_input_at
-                    .map(|p| now.saturating_duration_since(p).as_secs_f32())
-                    .unwrap_or(0.016)
-                    .clamp(0.004, 0.08);
-                interaction.swipe_back.active = true;
-                interaction.swipe_back.last_input_at = Some(now);
-                interaction.swipe_back.last_step_at = Some(now);
-                let next = (interaction.swipe_back.offset_x + rightward).clamp(0.0, 240.0);
-                let inst_vel = (rightward / dt).clamp(-3000.0, 3000.0);
-                interaction.swipe_back.vel_x =
-                    interaction.swipe_back.vel_x * 0.45 + inst_vel * 0.55;
-                if (next - interaction.swipe_back.offset_x).abs() > 0.01 {
-                    interaction.swipe_back.offset_x = next;
-                    dirty = true;
-                }
-            }
+            dirty |= interaction.swipe_back.sample(target, delta.dx, now);
         }
 
         (Vec::new(), dirty)

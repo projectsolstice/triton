@@ -398,24 +398,20 @@ pub fn split_view<M: 'static>(
             .collect::<Vec<_>>()
     };
 
-    let sidebar_resize_key = key.child("sidebar-resize");
-    let inspector_resize_key = key.child("inspector-resize");
-    let effective_sidebar_w = if let Some((min_w, max_w)) = spec.sidebar_resize_bounds {
-        ctx.state::<SplitResizeState>(sidebar_resize_key)
-            .width
-            .unwrap_or(spec.sidebar_width)
-            .clamp(min_w, max_w)
-    } else {
-        spec.sidebar_width
-    };
-    let effective_inspector_w = if let Some((min_w, max_w)) = spec.inspector_resize_bounds {
-        ctx.state::<SplitResizeState>(inspector_resize_key)
-            .width
-            .unwrap_or(spec.inspector_width)
-            .clamp(min_w, max_w)
-    } else {
-        spec.inspector_width
-    };
+    let sidebar_resize = PaneResizeConfig::new(
+        key.child("sidebar-resize"),
+        spec.sidebar_width,
+        spec.sidebar_resize_bounds,
+        1.0,
+    );
+    let inspector_resize = PaneResizeConfig::new(
+        key.child("inspector-resize"),
+        spec.inspector_width,
+        spec.inspector_resize_bounds,
+        -1.0,
+    );
+    let effective_sidebar_w = sidebar_resize.resolve_width(ctx);
+    let effective_inspector_w = inspector_resize.resolve_width(ctx);
 
     let build_sidebar = |ctx: &mut ViewContext<'_>, full_width: bool, items: Vec<Element<M>>| {
         let scroll = scroll_area(
@@ -512,19 +508,7 @@ pub fn split_view<M: 'static>(
     let show_inspector = spec.show_inspector && size_class == SizeClass::Expanded;
     let inspector_pair = (show_inspector).then_some(spec.inspector).flatten();
 
-    let sidebar_divider = if let Some((min_w, max_w)) = spec.sidebar_resize_bounds {
-        split_resize_handle(
-            sidebar_resize_key,
-            spec.sidebar_width,
-            min_w,
-            max_w,
-            1.0,
-            theme,
-            ctx.interaction,
-        )
-    } else {
-        divider(Orientation::Vertical, theme)
-    };
+    let sidebar_divider = sidebar_resize.build_divider(theme, ctx.interaction);
 
     let mut root = row()
         .id(key)
@@ -536,19 +520,7 @@ pub fn split_view<M: 'static>(
         .child(content_el);
 
     if let Some(inspector) = inspector_pair {
-        let inspector_divider = if let Some((min_w, max_w)) = spec.inspector_resize_bounds {
-            split_resize_handle(
-                inspector_resize_key,
-                spec.inspector_width,
-                min_w,
-                max_w,
-                -1.0,
-                theme,
-                ctx.interaction,
-            )
-        } else {
-            divider(Orientation::Vertical, theme)
-        };
+        let inspector_divider = inspector_resize.build_divider(theme, ctx.interaction);
         root = root.child(inspector_divider).child(
             col()
                 .id(key.child("inspector"))
@@ -563,62 +535,99 @@ pub fn split_view<M: 'static>(
     root
 }
 
-fn split_resize_handle<M: 'static>(
-    handle_key: NodeKey,
+#[derive(Debug, Clone, Copy)]
+struct PaneResizeConfig {
+    key: NodeKey,
     default_width: f32,
-    min_w: f32,
-    max_w: f32,
+    bounds: Option<(f32, f32)>,
     sign: f32,
-    theme: &Theme,
-    interaction: &triton_engine::InteractionState,
-) -> Element<M> {
-    let active = interaction.is_dragging(handle_key) || interaction.is_hovered(handle_key);
-    let line_color = if active {
-        theme.scheme.primary
-    } else {
-        theme.scheme.outline_variant
-    };
-    let line_w = if active { 2.0 } else { 1.0 };
+}
 
-    row()
-        .id(handle_key)
-        .w(7.0)
-        .h_full()
-        .flex_shrink(0.0)
-        .justify_center()
-        .cursor(CursorShape::EwResize)
-        .input_opaque()
-        .on_drag_local(move |ev, cx| {
-            let st = cx.state.get_or_default::<SplitResizeState>(handle_key);
-            match ev.phase {
-                DragPhase::Start => {
-                    st.drag_start_width = st.width.unwrap_or(default_width).clamp(min_w, max_w);
-                }
-                DragPhase::Move => {
-                    let dx = (ev.pos.0 - ev.origin.0) * sign;
-                    let next = (st.drag_start_width + dx).clamp(min_w, max_w);
-                    if st.width.is_none_or(|w| (w - next).abs() > 0.25) {
-                        st.width = Some(next);
-                        cx.mark_dirty();
+impl PaneResizeConfig {
+    fn new(key: NodeKey, default_width: f32, bounds: Option<(f32, f32)>, sign: f32) -> Self {
+        Self {
+            key,
+            default_width,
+            bounds,
+            sign,
+        }
+    }
+
+    fn resolve_width(&self, ctx: &mut ViewContext<'_>) -> f32 {
+        if let Some((min_w, max_w)) = self.bounds {
+            ctx.state::<SplitResizeState>(self.key)
+                .width
+                .unwrap_or(self.default_width)
+                .clamp(min_w, max_w)
+        } else {
+            self.default_width
+        }
+    }
+
+    fn build_divider<M: 'static>(
+        &self,
+        theme: &Theme,
+        interaction: &triton_engine::InteractionState,
+    ) -> Element<M> {
+        let Some((min_w, max_w)) = self.bounds else {
+            return divider(Orientation::Vertical, theme);
+        };
+        let handle_key = self.key;
+        let default_width = self.default_width;
+        let sign = self.sign;
+        let active = interaction.is_dragging(handle_key) || interaction.is_hovered(handle_key);
+        let line_color = if active {
+            theme.scheme.primary
+        } else {
+            theme.scheme.outline_variant
+        };
+        let line_w = if active { 2.0 } else { 1.0 };
+
+        // 1px layout slot holding the visible hairline + an overlaid 24px
+        // pointer hit target (HIG Audit §1 minimum touch/pointer target).
+        let hit_strip = row()
+            .id(handle_key)
+            .absolute()
+            .inset_xy(-11.5, 0.0)
+            .w(24.0)
+            .h_full()
+            .justify_center()
+            .cursor(CursorShape::EwResize)
+            .input_opaque()
+            .on_drag_local(move |ev, cx| {
+                let st = cx.state.get_or_default::<SplitResizeState>(handle_key);
+                match ev.phase {
+                    DragPhase::Start => {
+                        st.drag_start_width = st.width.unwrap_or(default_width).clamp(min_w, max_w);
                     }
+                    DragPhase::Move => {
+                        let dx = (ev.pos.0 - ev.origin.0) * sign;
+                        let next = (st.drag_start_width + dx).clamp(min_w, max_w);
+                        if st.width.is_none_or(|w| (w - next).abs() > 0.25) {
+                            st.width = Some(next);
+                            cx.mark_dirty();
+                        }
+                    }
+                    DragPhase::End | DragPhase::Cancel => {}
                 }
-                DragPhase::End | DragPhase::Cancel => {}
-            }
-        })
-        .on_click_local(move |cx| {
-            let st = cx.state.get_or_default::<SplitResizeState>(handle_key);
-            let is_double = st.last_click_at.is_some_and(|prev| {
-                cx.now.saturating_duration_since(prev) <= Duration::from_millis(350)
-            });
-            if is_double {
-                st.width = Some(default_width.clamp(min_w, max_w));
-                st.last_click_at = None;
-                cx.mark_dirty();
-            } else {
-                st.last_click_at = Some(cx.now);
-            }
-        })
-        .child(box_().w(line_w).h_full().bg(line_color))
+            })
+            .on_click_local(move |cx| {
+                let st = cx.state.get_or_default::<SplitResizeState>(handle_key);
+                let is_double = st.last_click_at.is_some_and(|prev| {
+                    cx.now.saturating_duration_since(prev) <= Duration::from_millis(350)
+                });
+                if is_double {
+                    st.width = Some(default_width.clamp(min_w, max_w));
+                    st.last_click_at = None;
+                    cx.mark_dirty();
+                } else {
+                    st.last_click_at = Some(cx.now);
+                }
+            })
+            .child(box_().w(line_w).h_full().bg(line_color));
+
+        box_().w(1.0).h_full().flex_shrink(0.0).child(hit_strip)
+    }
 }
 
 /// Programmatically switch a [`SplitView`] back to the sidebar on `SizeClass::Compact`
@@ -857,7 +866,7 @@ pub fn navigation_view<M: 'static>(
         ctx.anim.spring(slide_key, 1.0, Spring::SPATIAL)
     };
     let swipe_x = if spec.can_pop && !ctx.anim.reduce_motion() {
-        ctx.interaction.swipe_back_offset()
+        ctx.interaction.swipe_back_offset_for(key)
     } else {
         0.0
     };

@@ -102,6 +102,7 @@ pub(super) fn record_node<M>(
         role: elem.role,
         label: elem.label.clone(),
         checked: elem.checked,
+        expanded: elem.expanded,
         flags: NodeFlags {
             scrollable: elem.scrollable,
             scrollable_x: elem.scrollable_x,

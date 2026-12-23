@@ -1,19 +1,25 @@
 //! Standard Libadwaita `AdwAboutDialog`-inspired About sheet (Phase 5 · #117).
 //!
-//! Renders inside an engine-managed `OverlaySpec::modal` (`Material::Thick`,
-//! scrim, focus trap, `Esc` dismissal) with:
+//! Renders inside an engine-managed `OverlaySpec::modal` (`Material::Thick`
+//! floating modal card, scrim, focus trap, `Esc` dismissal) with:
 //! - App icon (optional [`Icon`] or custom [`Element`])
 //! - `Jost` (`HEADLINE_M`) application name and developer subtitle
-//! - Interactive version pill (copies `"<name> <version>"` to clipboard)
+//! - Interactive version pill with press-scale & pill-to-squircle feedback
+//!   (copies `"<name> <version>"` to clipboard)
 //! - Website & issue-tracker links, license summary, credits sections
-//! - Expandable & copyable debug info section (`EngineAction::CopyClipboard`)
+//! - `ExpanderRow`-based Troubleshooting disclosure with copyable debug info
 
-use crate::feedback::with_dialog;
-use crate::preferences::{ActionRow, PreferencesGroup, action_row, preferences_group};
+use crate::feedback::{Tooltip, with_dialog, with_tooltip};
+use crate::preferences::{
+    ActionRow, ExpanderRow, PreferencesGroup, action_row, expander_row, preferences_group,
+};
 use crate::surface::{ListFill, ScrollArea, ScrollAreaOptions, ScrollExtent, scroll_area};
+use crate::theme::{MaterialExt, StateLayerExt};
 use crate::{Button, ButtonSize, ButtonTone, IconButton, Theme, button, icon_button};
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::shape::{CORNER_SMOOTHING, RADII, SIZE, SPACE};
+use triton_design::material::{Material, ShadowToken};
+use triton_design::motion::{PRESS_SCALE, Spring};
+use triton_design::shape::{CORNER_SMOOTHING, RADII, SPACE};
 use triton_design::typography::TypeStyle;
 use triton_engine::ViewContext;
 use triton_engine::style::Edges;
@@ -71,7 +77,6 @@ impl AboutCreditSection {
 
 #[derive(Debug, Default)]
 struct AboutDialogState {
-    debug_expanded: bool,
     copied_version: bool,
     copied_debug: bool,
 }
@@ -177,8 +182,8 @@ impl<M> AboutDialog<M> {
     }
 }
 
-/// Build the inner card content of an [`AboutDialog`] (use [`with_about_dialog`]
-/// to present it in a managed modal portal).
+/// Build the `Material::Thick` floating card of an [`AboutDialog`] (use
+/// [`with_about_dialog`] to present it in a managed modal portal).
 pub fn about_dialog<M: 'static>(
     theme: &Theme,
     ctx: &mut ViewContext<'_>,
@@ -188,24 +193,32 @@ pub fn about_dialog<M: 'static>(
     let key = spec.key;
     let s = &theme.scheme;
 
-    let (debug_expanded, copied_version, copied_debug) = {
+    let (copied_version, copied_debug) = {
         let st = ctx.state::<AboutDialogState>(key);
-        (st.debug_expanded, st.copied_version, st.copied_debug)
+        (st.copied_version, st.copied_debug)
     };
 
-    // Header row with close button.
+    // Header row with Veil close icon button + Tooltip (HIG Patterns §3).
     let close_btn = spec.on_dismiss.as_ref().map(|dismiss| {
-        icon_button(
+        let btn_key = key.child("close");
+        let btn = icon_button(
             theme,
             ctx.widgets(),
             IconButton {
-                key: key.child("close"),
+                key: btn_key,
                 icon: Icon::Close,
                 size: ButtonSize::S,
-                tone: ButtonTone::Text,
+                tone: ButtonTone::Veil,
                 on_click: Some(dismiss.clone()),
                 ..IconButton::default()
             },
+        );
+        with_tooltip(
+            btn,
+            btn_key,
+            Tooltip::new("Close").shortcut("Esc"),
+            theme,
+            ctx,
         )
     });
 
@@ -231,7 +244,18 @@ pub fn about_dialog<M: 'static>(
         })
     };
 
-    // Version pill: clicking copies "<app_name> <version>" to clipboard.
+    // Version pill: press-scale + pill-to-squircle morph (Foundations §§3, 5).
+    let version_key = key.child("version-pill");
+    let version_pressed = ctx.interaction.is_pressed(version_key);
+    let version_radius = ctx.anim.spring(
+        version_key.child("radius"),
+        if version_pressed {
+            RADII.sm
+        } else {
+            RADII.full
+        },
+        Spring::SPATIAL_FAST,
+    );
     let copy_version_text = format!("{} {}", spec.app_name, spec.version);
     let version_label = if copied_version {
         format!("{} · Copied", spec.version)
@@ -239,12 +263,14 @@ pub fn about_dialog<M: 'static>(
         spec.version.clone()
     };
     let version_pill = row()
-        .id(key.child("version-pill"))
+        .id(version_key)
         .px(12.0)
         .py(4.0)
-        .rounded(RADII.full)
+        .rounded(version_radius)
         .smoothing(CORNER_SMOOTHING)
         .bg(s.primary_container)
+        .state_layers(s.primary_container, s.on_primary_container)
+        .press_scale(PRESS_SCALE)
         .cursor(CursorShape::Pointer)
         .focusable()
         .focus_ring(2.0, s.primary)
@@ -362,91 +388,51 @@ pub fn about_dialog<M: 'static>(
         ));
     }
 
-    // Debug info section with expandable preview and Copy button.
+    // Troubleshooting disclosure built on ExpanderRow (48px row + animated chevron).
     if let Some(debug_info) = spec.debug_info {
-        let toggle_label = if debug_expanded {
-            "Hide Troubleshooting Details"
-        } else {
-            "Troubleshooting"
-        };
-        let mut debug_rows = vec![
-            row()
-                .id(key.child("debug-toggle"))
-                .w_full()
-                .min_h(44.0)
-                .px(SPACE[2])
-                .py(SPACE[1])
-                .items_center()
-                .gap(SPACE[2])
-                .cursor(CursorShape::Pointer)
-                .focusable()
-                .focus_ring(2.0, s.primary)
-                .semantic_role("button")
-                .semantic_label(toggle_label)
-                .on_click_local(move |cx| {
-                    let st = cx.state.get_or_default::<AboutDialogState>(key);
-                    st.debug_expanded = !st.debug_expanded;
-                    cx.mark_dirty();
-                })
-                .child(
-                    col()
-                        .flex_1()
-                        .child(text(toggle_label, TypeStyle::BODY_M, s.on_surface)),
-                )
-                .child(icon(
-                    if debug_expanded {
-                        Icon::ExpandLess
-                    } else {
-                        Icon::ExpandMore
-                    },
-                    IconStyle::Outlined,
-                    SIZE.icon_m,
-                    s.on_surface_variant,
-                )),
-        ];
-
-        if debug_expanded {
-            let copy_payload = debug_info.clone();
-            let copy_btn = button(
-                theme,
-                ctx.widgets(),
-                Button {
-                    key: key.child("copy-debug"),
-                    label: if copied_debug {
-                        "Copied".into()
-                    } else {
-                        "Copy Debug Info".into()
-                    },
-                    lead_icon: Some(Icon::ContentCopy),
-                    tone: ButtonTone::Tonal,
-                    size: ButtonSize::S,
-                    ..Button::default()
+        let copy_payload = debug_info.clone();
+        let copy_btn = button(
+            theme,
+            ctx.widgets(),
+            Button {
+                key: key.child("copy-debug"),
+                label: if copied_debug {
+                    "Copied".into()
+                } else {
+                    "Copy Debug Info".into()
                 },
-            )
-            .on_click_local(move |cx| {
-                cx.copy_clipboard(copy_payload.clone());
-                cx.state
-                    .get_or_default::<AboutDialogState>(key)
-                    .copied_debug = true;
-                cx.mark_dirty();
-            });
+                lead_icon: Some(Icon::ContentCopy),
+                tone: ButtonTone::Tonal,
+                size: ButtonSize::S,
+                ..Button::default()
+            },
+        )
+        .on_click_local(move |cx| {
+            cx.copy_clipboard(copy_payload.clone());
+            cx.state
+                .get_or_default::<AboutDialogState>(key)
+                .copied_debug = true;
+            cx.mark_dirty();
+        });
 
-            debug_rows.push(
-                col()
-                    .w_full()
-                    .p(Edges::all(SPACE[2]))
-                    .gap(SPACE[2])
-                    .bg(s.surface_container_low)
-                    .child(text(debug_info, TypeStyle::BODY_S, s.on_surface_variant).wrap())
-                    .child(row().w_full().justify_end().child(copy_btn)),
-            );
-        }
+        let detail_row = col()
+            .w_full()
+            .p(Edges::all(SPACE[2]))
+            .gap(SPACE[2])
+            .child(text(debug_info, TypeStyle::BODY_S, s.on_surface_variant).wrap())
+            .child(row().w_full().justify_end().child(copy_btn));
+
+        let exp = expander_row(
+            theme,
+            ctx,
+            ExpanderRow::new(key.child("troubleshooting"), "Troubleshooting")
+                .subtitle("System & environment details")
+                .child(detail_row),
+        );
 
         body_items.push(preferences_group(
             theme,
-            PreferencesGroup::new()
-                .fill(ListFill::Veil)
-                .rows(debug_rows),
+            PreferencesGroup::new().fill(ListFill::Veil).rows(vec![exp]),
         ));
     }
 
@@ -470,6 +456,11 @@ pub fn about_dialog<M: 'static>(
         .max_w(460.0)
         .p(Edges::all(SPACE[3]))
         .gap(SPACE[2])
+        .rounded(RADII.xl)
+        .smoothing(CORNER_SMOOTHING)
+        .material(Material::Thick, theme)
+        .shadow(ShadowToken::FLOATING_LARGE)
+        .clip()
         .semantic_role("dialog")
         .semantic_label(format!("About {}", spec.app_name))
         .child(header)
@@ -500,7 +491,7 @@ mod tests {
     use triton_engine::{Animator, ImageStore, TextEngine};
 
     #[test]
-    fn about_dialog_renders_and_toggles_debug_info() {
+    fn about_dialog_renders_thick_modal_with_accessible_controls() {
         let theme = Theme::dark();
         let mut text_engine = TextEngine::new();
         let mut anim = Animator::new();
@@ -538,11 +529,15 @@ mod tests {
         let frame =
             layout.layout_and_paint(el, (Some(960.0), Some(720.0)), &mut ctx, &mut draw_list);
         assert_eq!(frame.overlays.len(), 1);
-        assert!(frame.rect_of(NodeKey::named("about")).is_some());
         assert!(
             frame
-                .rect_of(NodeKey::named("about").child("version-pill"))
-                .is_some()
+                .nodes
+                .iter()
+                .any(|n| n.role == Some("dialog") && n.label.as_deref() == Some("About Crucible"))
         );
+        assert!(frame.nodes.iter().any(|n| {
+            n.role == Some("button") && n.label.as_deref() == Some("Copy version 0.4.2")
+        }));
+        assert!(frame.nodes.iter().any(|n| n.expanded == Some(false)));
     }
 }

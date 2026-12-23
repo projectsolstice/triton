@@ -93,15 +93,15 @@ pub use style::{Corners, DropShadow, Edges, FontSpec, Rect, Rgba, SubtreeTransfo
 pub use text::{ShapedHitMap, TextEngine};
 pub use triton_design::motion::{Easing, Motion, Spring};
 pub use ui::{
-    ActiveOverlay, BlurRect, BuiltFrame, Chord, CursorShape, DispatchResult, DragEvent, DragPhase,
-    Element, EngineAction, FocusNode, InputEvent, InteractionState, Key, LayoutTree, LocalEventCtx,
-    Modifiers, NodeFlags, NodeInfo, NodeKey, NodeKind, OverlayAlign, OverlayAnchor, OverlayDismiss,
-    OverlayLayer, OverlayPlacement, OverlaySpec, PathContent, PointerButton, PointerDownLocal,
-    PopupPromotion, RawInputEvent, ResizeEdge, ScrollAlign, ScrollDelta, ScrollMetrics,
-    ScrollPhysics, ScrollUpdate, ScrollbarStyle, Shortcut, ShortcutBinding, SwipeBackState,
-    TextAlign, TextOverflow, VirtualGrid, VirtualList, VirtualScrollState, WidgetStateStore, box_,
-    col, detect_popup_overflow, icon, image, measure_tree, measure_tree_keyed, path, place_overlay,
-    polyline, row, text, virtual_grid, virtual_list, virtual_list_variable,
-    virtual_scroll_to_index,
+    ActiveOverlay, AxisPhysics, BlurRect, BuiltFrame, Chord, CursorShape, DispatchResult,
+    DragEvent, DragPhase, Element, EngineAction, FocusNode, InputEvent, InteractionState, Key,
+    LayoutTree, LocalEventCtx, Modifiers, NodeFlags, NodeInfo, NodeKey, NodeKind, OverlayAlign,
+    OverlayAnchor, OverlayDismiss, OverlayLayer, OverlayPlacement, OverlaySpec, PathContent,
+    PointerButton, PointerDownLocal, PopupPromotion, RawInputEvent, ResizeEdge, ScrollAlign,
+    ScrollDelta, ScrollMetrics, ScrollPhysics, ScrollUpdate, ScrollbarStyle, Shortcut,
+    ShortcutBinding, SwipeBackState, TextAlign, TextOverflow, VirtualGrid, VirtualList,
+    VirtualScrollState, WidgetStateStore, box_, col, detect_popup_overflow, icon, image,
+    measure_tree, measure_tree_keyed, path, place_overlay, polyline, row, text, virtual_grid,
+    virtual_list, virtual_list_variable, virtual_scroll_to_index,
 };
 pub use vector::{ColorStop, Gradient, LineJoin, Paint, Path, Stroke};

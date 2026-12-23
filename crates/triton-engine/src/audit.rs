@@ -179,6 +179,7 @@ mod tests {
             role: None,
             label: None,
             checked: None,
+            expanded: None,
             flags: NodeFlags::default(),
         }
     }

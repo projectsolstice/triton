@@ -100,6 +100,8 @@ impl<A: ShellApp> Runtime<A> {
             let _ = self.egl.make_current(None);
             self.egl.destroy_surface(host.egl_surface);
             drop(host);
+            let surface_key = crate::ui::NodeKey::from_hash(id).0;
+            let _ = self.a11y.remove_surface(surface_key);
         }
         if self.keyboard_surface == Some(id) {
             self.keyboard_surface = None;

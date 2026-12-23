@@ -106,10 +106,12 @@ pub enum SingleInstanceOutcome {
     ForwardedToExisting,
 }
 
-/// Holds the single-instance Unix socket until dropped.
+/// Holds the single-instance Unix socket and its exclusive lock file until dropped.
 #[derive(Debug)]
 pub struct SingleInstanceGuard {
     socket_path: PathBuf,
+    lock_path: PathBuf,
+    _lock_file: fs::File,
     listener: Option<UnixListener>,
     stop: Arc<AtomicBool>,
 }
@@ -159,7 +161,16 @@ impl Drop for SingleInstanceGuard {
         // Poke the blocking accept() loop if a listener thread was spawned.
         let _ = UnixStream::connect(&self.socket_path);
         let _ = fs::remove_file(&self.socket_path);
+        let _ = fs::remove_file(&self.lock_path);
     }
+}
+
+fn forward_payload(socket_path: &Path, payload: &ActivationPayload) -> std::io::Result<()> {
+    let mut stream = UnixStream::connect(socket_path)?;
+    stream.set_write_timeout(Some(Duration::from_millis(500)))?;
+    let line = payload.to_json_line();
+    stream.write_all(line.as_bytes())?;
+    stream.flush()
 }
 
 /// Single-instance coordinator backed by a per-user Unix domain socket.
@@ -188,46 +199,66 @@ impl SingleInstance {
 
     /// Acquire at an explicit socket path with a custom [`ActivationPayload`]
     /// (useful for tests and custom CLI argument forwarding).
+    ///
+    /// Uses an exclusive OS file lock on `<socket_path>.lock` to prevent two
+    /// concurrent launches from racing to unlink/bind the same socket.
     pub fn acquire_at(
         socket_path: PathBuf,
         payload: ActivationPayload,
     ) -> std::io::Result<SingleInstanceOutcome> {
-        // First try connecting to a live primary instance.
-        if let Ok(mut stream) = UnixStream::connect(&socket_path) {
-            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-            let line = payload.to_json_line();
-            let _ = stream.write_all(line.as_bytes());
-            let _ = stream.flush();
-            return Ok(SingleInstanceOutcome::ForwardedToExisting);
-        }
-
-        // Remove any stale socket file left behind after a crash.
-        if socket_path.exists() {
-            let _ = fs::remove_file(&socket_path);
-        }
         if let Some(parent) = socket_path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let lock_path = socket_path.with_extension("sock.lock");
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
 
-        match UnixListener::bind(&socket_path) {
-            Ok(listener) => Ok(SingleInstanceOutcome::Primary(SingleInstanceGuard {
-                socket_path,
-                listener: Some(listener),
-                stop: Arc::new(AtomicBool::new(false)),
-            })),
-            Err(err) if err.kind() == ErrorKind::AddrInUse => {
-                // Lost a startup race: forward to the winner.
-                if let Ok(mut stream) = UnixStream::connect(&socket_path) {
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                    let line = payload.to_json_line();
-                    let _ = stream.write_all(line.as_bytes());
-                    let _ = stream.flush();
-                    Ok(SingleInstanceOutcome::ForwardedToExisting)
-                } else {
-                    Err(err)
+        match lock_file.try_lock() {
+            Ok(()) => {
+                // We hold the exclusive lock: any existing socket file is stale.
+                if socket_path.exists() {
+                    let _ = fs::remove_file(&socket_path);
                 }
+                let listener = UnixListener::bind(&socket_path)?;
+                Ok(SingleInstanceOutcome::Primary(SingleInstanceGuard {
+                    socket_path,
+                    lock_path,
+                    _lock_file: lock_file,
+                    listener: Some(listener),
+                    stop: Arc::new(AtomicBool::new(false)),
+                }))
             }
-            Err(err) => Err(err),
+            Err(fs::TryLockError::WouldBlock) => {
+                // Another instance holds the lock; wait briefly if it is still
+                // between locking and binding, then forward the payload.
+                let mut last_err = None;
+                for _ in 0..5 {
+                    match forward_payload(&socket_path, &payload) {
+                        Ok(()) => return Ok(SingleInstanceOutcome::ForwardedToExisting),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                            ) =>
+                        {
+                            last_err = Some(e);
+                            std::thread::yield_now();
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                Err(last_err.unwrap_or_else(|| {
+                    std::io::Error::new(
+                        ErrorKind::ConnectionRefused,
+                        "existing primary instance did not bind single-instance socket",
+                    )
+                }))
+            }
+            Err(fs::TryLockError::Error(err)) => Err(err),
         }
     }
 }

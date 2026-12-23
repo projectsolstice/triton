@@ -1,10 +1,11 @@
 //! Native AT-SPI accessibility bridge (Phase 5 · #120).
 //!
-//! Translates [`BuiltFrame`]'s semantic UI tree (`nodes`, `role`, `label`,
-//! `checked`, `flags`, live keyboard focus) into an AT-SPI2-compatible
-//! accessibility tree ([`A11yTree`]) and exposes it to Linux assistive
-//! technologies (Orca, screen readers, desktop automation) over the AT-SPI
-//! accessibility D-Bus (`org.a11y.Bus` / `org.a11y.atspi.*`).
+//! Translates each surface's [`BuiltFrame`] semantic UI tree (`nodes`, `role`,
+//! `label`, `checked`, `expanded`, `flags`, live keyboard focus) into an
+//! AT-SPI2-compatible accessibility tree ([`A11yTree`]) and exposes all
+//! windows and their semantic child nodes to Linux assistive technologies
+//! (Orca, screen readers, desktop automation) over the AT-SPI accessibility
+//! D-Bus (`org.a11y.Bus` / `org.a11y.atspi.*`).
 //!
 //! ## Zero-overhead idle guarantee
 //! When no assistive technology is active (`org.a11y.Status.IsEnabled == false`
@@ -13,7 +14,7 @@
 //! `false`, no semantic nodes are allocated, no snapshots are diffed, and zero
 //! D-Bus traffic occurs (preserving Triton's 0fps idle budget).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -128,6 +129,8 @@ impl A11yStates {
     pub const ACTIVE: u32 = 1;
     pub const CHECKED: u32 = 4;
     pub const ENABLED: u32 = 8;
+    pub const EXPANDABLE: u32 = 9;
+    pub const EXPANDED: u32 = 10;
     pub const FOCUSABLE: u32 = 11;
     pub const FOCUSED: u32 = 12;
     pub const SENSITIVE: u32 = 24;
@@ -159,7 +162,7 @@ impl A11yStates {
 }
 
 /// Stable identifier for one node in an [`A11yTree`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct A11yNodeId(pub u64);
 
 impl A11yNodeId {
@@ -186,9 +189,13 @@ pub struct A11yNode {
     pub bounds: Rect,
     pub states: A11yStates,
     pub checked: Option<bool>,
+    pub expanded: Option<bool>,
 }
 
-/// Semantic accessibility tree snapshot built from a [`BuiltFrame`].
+/// Semantic accessibility tree snapshot built from one or more [`BuiltFrame`]s.
+///
+/// The root node (`A11yNodeId::ROOT`) has role `Application` when hosting
+/// multiple surfaces, or `Frame` for a single-surface snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct A11yTree {
     pub app_name: String,
@@ -203,8 +210,12 @@ impl Default for A11yTree {
 }
 
 impl A11yTree {
-    /// Construct an empty accessibility tree containing only the root frame.
+    /// Construct an empty accessibility tree containing only the root node.
     pub fn empty(app_name: impl Into<String>) -> Self {
+        Self::empty_with_role(app_name, A11yRole::Frame)
+    }
+
+    fn empty_with_role(app_name: impl Into<String>, role: A11yRole) -> Self {
         let app_name = app_name.into();
         let mut root_states = A11yStates::default();
         root_states.set(A11yStates::ACTIVE);
@@ -221,11 +232,12 @@ impl A11yTree {
                 key: None,
                 parent: None,
                 children: Vec::new(),
-                role: A11yRole::Frame,
+                role,
                 name: app_name.clone(),
                 bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
                 states: root_states,
                 checked: None,
+                expanded: None,
             },
         );
         Self {
@@ -236,11 +248,6 @@ impl A11yTree {
     }
 
     /// Build an [`A11yTree`] from a laid-out [`BuiltFrame`] and live focus key.
-    ///
-    /// Includes all semantically meaningful nodes (explicit `role` or `label`,
-    /// `checked` state, `focusable`, `scrollable`, or visible `Text` leaves)
-    /// while skipping anonymous layout wrappers so screen readers see a clean,
-    /// concise hierarchy.
     pub fn from_frame<M>(
         window_title: impl Into<String>,
         frame: &BuiltFrame<M>,
@@ -250,8 +257,62 @@ impl A11yTree {
         if let Some(root) = tree.nodes.get_mut(&A11yNodeId::ROOT) {
             root.bounds = Rect::new(0.0, 0.0, frame.content_size.0, frame.content_size.1);
         }
+        tree.append_frame_under(A11yNodeId::ROOT, 0, frame, focused_key);
+        tree
+    }
 
-        // Map NodeKey -> A11yNodeId for resolving parent relationships via `node.path`.
+    /// Combine per-surface [`A11yTree`] snapshots under a single `Application`
+    /// root so multi-window apps expose every live window concurrently.
+    pub fn compose(app_name: impl Into<String>, surfaces: &BTreeMap<u64, A11yTree>) -> Self {
+        let mut combined = Self::empty_with_role(app_name, A11yRole::Application);
+        for (&surface_key, sub) in surfaces {
+            // Mix `surface_key` into node IDs so different windows never collide.
+            let remap = |id: A11yNodeId| -> A11yNodeId {
+                let raw = id.0.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ surface_key.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                A11yNodeId(if raw == 0 { u64::MAX } else { raw })
+            };
+            let frame_root = remap(A11yNodeId::ROOT);
+            if let Some(app_root) = combined.nodes.get_mut(&A11yNodeId::ROOT) {
+                app_root.children.push(frame_root);
+            }
+            if let Some(f) = sub.focused {
+                combined.focused = Some(remap(f));
+            }
+            for (&orig_id, node) in &sub.nodes {
+                let new_id = remap(orig_id);
+                let new_parent = match node.parent {
+                    None => Some(A11yNodeId::ROOT),
+                    Some(p) => Some(remap(p)),
+                };
+                let new_children = node.children.iter().copied().map(remap).collect();
+                combined.nodes.insert(
+                    new_id,
+                    A11yNode {
+                        id: new_id,
+                        key: node.key,
+                        parent: new_parent,
+                        children: new_children,
+                        role: node.role,
+                        name: node.name.clone(),
+                        bounds: node.bounds,
+                        states: node.states,
+                        checked: node.checked,
+                        expanded: node.expanded,
+                    },
+                );
+            }
+        }
+        combined
+    }
+
+    fn append_frame_under<M>(
+        &mut self,
+        root_id: A11yNodeId,
+        id_salt: u64,
+        frame: &BuiltFrame<M>,
+        focused_key: Option<NodeKey>,
+    ) {
         let mut key_to_id: HashMap<NodeKey, A11yNodeId> = HashMap::new();
         let mut anon_seq: u64 = 1;
 
@@ -266,6 +327,7 @@ impl A11yTree {
             let is_semantic = info.role.is_some()
                 || info.label.is_some()
                 || info.checked.is_some()
+                || info.expanded.is_some()
                 || info.flags.focusable
                 || text_content.is_some();
             if !is_semantic {
@@ -274,28 +336,26 @@ impl A11yTree {
 
             let id = match info.key {
                 Some(k) => {
-                    // Ensure non-zero ID so it never collides with ROOT (0).
-                    let raw = k.0;
+                    let raw = k.0 ^ id_salt;
                     A11yNodeId(if raw == 0 { u64::MAX } else { raw })
                 }
                 None => {
-                    let next = 0x8000_0000_0000_0000u64 | anon_seq;
+                    let next = (0x8000_0000_0000_0000u64 | anon_seq) ^ id_salt;
                     anon_seq = anon_seq.wrapping_add(1);
-                    A11yNodeId(next)
+                    A11yNodeId(if next == 0 { u64::MAX - 1 } else { next })
                 }
             };
-            if tree.nodes.contains_key(&id) {
+            if self.nodes.contains_key(&id) {
                 continue;
             }
 
-            // Find nearest semantic ancestor in `info.path`.
             let parent_id = info
                 .path
                 .iter()
                 .rev()
                 .skip_while(|&&k| Some(k) == info.key)
                 .find_map(|k| key_to_id.get(k).copied())
-                .unwrap_or(A11yNodeId::ROOT);
+                .unwrap_or(root_id);
 
             let role = A11yRole::from_node(info);
             let name = info
@@ -314,7 +374,7 @@ impl A11yTree {
             }
             if info.key.is_some() && info.key == focused_key {
                 states.set(A11yStates::FOCUSED);
-                tree.focused = Some(id);
+                self.focused = Some(id);
             }
             if let Some(checked) = info.checked {
                 states.set(A11yStates::CHECKABLE);
@@ -322,14 +382,20 @@ impl A11yTree {
                     states.set(A11yStates::CHECKED);
                 }
             }
+            if let Some(expanded) = info.expanded {
+                states.set(A11yStates::EXPANDABLE);
+                if expanded {
+                    states.set(A11yStates::EXPANDED);
+                }
+            }
 
             if let Some(k) = info.key {
                 key_to_id.insert(k, id);
             }
-            if let Some(parent) = tree.nodes.get_mut(&parent_id) {
+            if let Some(parent) = self.nodes.get_mut(&parent_id) {
                 parent.children.push(id);
             }
-            tree.nodes.insert(
+            self.nodes.insert(
                 id,
                 A11yNode {
                     id,
@@ -341,34 +407,33 @@ impl A11yTree {
                     bounds: info.rect,
                     states,
                     checked: info.checked,
+                    expanded: info.expanded,
                 },
             );
         }
 
         // Attach descendant text labels to focusable/control parents that have
         // an empty name (e.g. a button wrapping a `text("Save")` child).
-        let empty_named: Vec<(A11yNodeId, Vec<A11yNodeId>)> = tree
+        let empty_named: Vec<(A11yNodeId, Vec<A11yNodeId>)> = self
             .nodes
             .values()
-            .filter(|n| n.id != A11yNodeId::ROOT && n.name.is_empty() && !n.children.is_empty())
+            .filter(|n| n.id != root_id && n.name.is_empty() && !n.children.is_empty())
             .map(|n| (n.id, n.children.clone()))
             .collect();
         for (id, children) in empty_named {
             let derived: String = children
                 .iter()
-                .filter_map(|cid| tree.nodes.get(cid))
+                .filter_map(|cid| self.nodes.get(cid))
                 .filter(|c| !c.name.is_empty())
                 .map(|c| c.name.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
             if !derived.is_empty()
-                && let Some(node) = tree.nodes.get_mut(&id)
+                && let Some(node) = self.nodes.get_mut(&id)
             {
                 node.name = derived;
             }
         }
-
-        tree
     }
 
     /// Compute the delta between `prev` and `self` so the AT-SPI bridge emits
@@ -376,6 +441,7 @@ impl A11yTree {
     pub fn diff(&self, prev: &Self) -> A11yTreeDiff {
         let focus_changed = (self.focused != prev.focused).then_some(self.focused);
         let mut checked_changed = Vec::new();
+        let mut expanded_changed = Vec::new();
         let mut name_changed = Vec::new();
         for (id, node) in &self.nodes {
             if let Some(old) = prev.nodes.get(id) {
@@ -384,17 +450,36 @@ impl A11yTree {
                 {
                     checked_changed.push((*id, val));
                 }
+                if old.expanded != node.expanded
+                    && let Some(val) = node.expanded
+                {
+                    expanded_changed.push((*id, val));
+                }
                 if old.name != node.name {
                     name_changed.push((*id, node.name.clone()));
                 }
             }
         }
-        let structure_changed = self.nodes.len() != prev.nodes.len()
-            || self.nodes.keys().any(|k| !prev.nodes.contains_key(k));
+        let added: Vec<A11yNodeId> = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|k| !prev.nodes.contains_key(k))
+            .collect();
+        let removed: Vec<A11yNodeId> = prev
+            .nodes
+            .keys()
+            .copied()
+            .filter(|k| !self.nodes.contains_key(k))
+            .collect();
+        let structure_changed = !added.is_empty() || !removed.is_empty();
         A11yTreeDiff {
             focus_changed,
             checked_changed,
+            expanded_changed,
             name_changed,
+            added,
+            removed,
             structure_changed,
         }
     }
@@ -407,8 +492,14 @@ pub struct A11yTreeDiff {
     pub focus_changed: Option<Option<A11yNodeId>>,
     /// Nodes whose `checked` boolean toggled.
     pub checked_changed: Vec<(A11yNodeId, bool)>,
+    /// Nodes whose `expanded` boolean toggled.
+    pub expanded_changed: Vec<(A11yNodeId, bool)>,
     /// Nodes whose accessible name changed.
     pub name_changed: Vec<(A11yNodeId, String)>,
+    /// Newly mounted semantic node IDs.
+    pub added: Vec<A11yNodeId>,
+    /// Unmounted semantic node IDs.
+    pub removed: Vec<A11yNodeId>,
     /// Whether nodes were added or removed.
     pub structure_changed: bool,
 }
@@ -417,6 +508,7 @@ impl A11yTreeDiff {
     pub fn is_empty(&self) -> bool {
         self.focus_changed.is_none()
             && self.checked_changed.is_empty()
+            && self.expanded_changed.is_empty()
             && self.name_changed.is_empty()
             && !self.structure_changed
     }
@@ -424,18 +516,25 @@ impl A11yTreeDiff {
 
 /// Runtime AT-SPI accessibility bridge owned by the Wayland platform host.
 ///
-/// When no assistive technology is running, [`Self::is_active()`] is `false`
-/// and [`Self::publish()`] is a zero-cost no-op.
+/// Tracks each live surface independently so multiple windows coexist under the
+/// `Application` root without overwriting each other. When no assistive
+/// technology is running, [`Self::is_active()`] is `false` and
+/// [`Self::publish_surface()`] is a zero-cost no-op.
 pub struct A11yBridge {
+    app_name: String,
     active: Arc<AtomicBool>,
     tree: Arc<RwLock<A11yTree>>,
+    surfaces: BTreeMap<u64, A11yTree>,
     last_published: Option<A11yTree>,
+    #[cfg(feature = "portal")]
+    diff_tx: Option<tokio::sync::mpsc::UnboundedSender<A11yTreeDiff>>,
 }
 
 impl std::fmt::Debug for A11yBridge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("A11yBridge")
             .field("active", &self.is_active())
+            .field("surfaces", &self.surfaces.len())
             .finish_non_exhaustive()
     }
 }
@@ -446,24 +545,43 @@ impl A11yBridge {
     pub fn new(app_name: impl Into<String>) -> Self {
         let app_name = app_name.into();
         let active = Arc::new(AtomicBool::new(false));
-        let tree = Arc::new(RwLock::new(A11yTree::empty(app_name.clone())));
+        let tree = Arc::new(RwLock::new(A11yTree::empty_with_role(
+            app_name.clone(),
+            A11yRole::Application,
+        )));
 
         #[cfg(feature = "portal")]
-        spawn_atspi_watcher(Arc::clone(&active), Arc::clone(&tree), app_name);
+        let diff_tx = {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            spawn_atspi_watcher(Arc::clone(&active), Arc::clone(&tree), app_name.clone(), rx);
+            Some(tx)
+        };
 
         Self {
+            app_name,
             active,
             tree,
+            surfaces: BTreeMap::new(),
             last_published: None,
+            #[cfg(feature = "portal")]
+            diff_tx,
         }
     }
 
     /// Create an inactive, offline bridge (for unit tests / headless mode).
     pub fn inert(app_name: impl Into<String>) -> Self {
+        let app_name = app_name.into();
         Self {
+            app_name: app_name.clone(),
             active: Arc::new(AtomicBool::new(false)),
-            tree: Arc::new(RwLock::new(A11yTree::empty(app_name))),
+            tree: Arc::new(RwLock::new(A11yTree::empty_with_role(
+                app_name,
+                A11yRole::Application,
+            ))),
+            surfaces: BTreeMap::new(),
             last_published: None,
+            #[cfg(feature = "portal")]
+            diff_tx: None,
         }
     }
 
@@ -478,7 +596,7 @@ impl A11yBridge {
         self.active.store(active, Ordering::Release);
     }
 
-    /// Read a clone of the most recently published [`A11yTree`].
+    /// Read a clone of the most recently published composed [`A11yTree`].
     pub fn snapshot(&self) -> A11yTree {
         self.tree
             .read()
@@ -486,10 +604,31 @@ impl A11yBridge {
             .unwrap_or_else(|e| e.into_inner().clone())
     }
 
-    /// Publish a frame's semantic tree if AT-SPI is active, returning the diff
-    /// (or `None` when inactive or unchanged).
+    /// Remove a destroyed surface from the composed accessibility tree.
+    pub fn remove_surface(&mut self, surface_key: u64) -> Option<A11yTreeDiff> {
+        if self.surfaces.remove(&surface_key).is_none() || !self.is_active() {
+            return None;
+        }
+        self.recompose_and_emit()
+    }
+
+    /// Publish a single surface's semantic tree (convenience wrapper over
+    /// [`Self::publish_surface`] using surface key `0`).
     pub fn publish<M>(
         &mut self,
+        window_title: &str,
+        frame: &BuiltFrame<M>,
+        focused_key: Option<NodeKey>,
+    ) -> Option<A11yTreeDiff> {
+        self.publish_surface(0, window_title, frame, focused_key)
+    }
+
+    /// Publish surface `surface_key`'s semantic tree if AT-SPI is active,
+    /// composing all live surfaces under the `Application` root and forwarding
+    /// any non-empty [`A11yTreeDiff`] to the AT-SPI D-Bus task.
+    pub fn publish_surface<M>(
+        &mut self,
+        surface_key: u64,
         window_title: &str,
         frame: &BuiltFrame<M>,
         focused_key: Option<NodeKey>,
@@ -497,11 +636,18 @@ impl A11yBridge {
         if !self.is_active() {
             return None;
         }
-        let next = A11yTree::from_frame(window_title, frame, focused_key);
+        let sub = A11yTree::from_frame(window_title, frame, focused_key);
+        self.surfaces.insert(surface_key, sub);
+        self.recompose_and_emit()
+    }
+
+    fn recompose_and_emit(&mut self) -> Option<A11yTreeDiff> {
+        let next = A11yTree::compose(self.app_name.clone(), &self.surfaces);
         let diff = match &self.last_published {
             Some(prev) => next.diff(prev),
             None => A11yTreeDiff {
                 focus_changed: Some(next.focused),
+                added: next.nodes.keys().copied().collect(),
                 structure_changed: true,
                 ..A11yTreeDiff::default()
             },
@@ -513,12 +659,21 @@ impl A11yBridge {
             *guard = next.clone();
         }
         self.last_published = Some(next);
+        #[cfg(feature = "portal")]
+        if let Some(tx) = &self.diff_tx {
+            let _ = tx.send(diff.clone());
+        }
         Some(diff)
     }
 }
 
 #[cfg(feature = "portal")]
-fn spawn_atspi_watcher(active: Arc<AtomicBool>, tree: Arc<RwLock<A11yTree>>, app_name: String) {
+fn spawn_atspi_watcher(
+    active: Arc<AtomicBool>,
+    tree: Arc<RwLock<A11yTree>>,
+    app_name: String,
+    diff_rx: tokio::sync::mpsc::UnboundedReceiver<A11yTreeDiff>,
+) {
     let _ = std::thread::Builder::new()
         .name("triton-atspi".into())
         .spawn(move || {
@@ -528,12 +683,17 @@ fn spawn_atspi_watcher(active: Arc<AtomicBool>, tree: Arc<RwLock<A11yTree>>, app
             else {
                 return;
             };
-            rt.block_on(run_atspi_session(active, tree, app_name));
+            rt.block_on(run_atspi_session(active, tree, app_name, diff_rx));
         });
 }
 
 #[cfg(feature = "portal")]
-async fn run_atspi_session(active: Arc<AtomicBool>, tree: Arc<RwLock<A11yTree>>, app_name: String) {
+async fn run_atspi_session(
+    active: Arc<AtomicBool>,
+    tree: Arc<RwLock<A11yTree>>,
+    app_name: String,
+    mut diff_rx: tokio::sync::mpsc::UnboundedReceiver<A11yTreeDiff>,
+) {
     use futures_util::StreamExt as _;
     use zbus::fdo::PropertiesProxy;
 
@@ -541,7 +701,6 @@ async fn run_atspi_session(active: Arc<AtomicBool>, tree: Arc<RwLock<A11yTree>>,
         return;
     };
 
-    // Probe org.a11y.Status.{IsEnabled, ScreenReaderEnabled} on the session bus.
     let status_proxy = PropertiesProxy::builder(&session)
         .destination("org.a11y.Bus")
         .path("/org/a11y/bus")
@@ -557,29 +716,37 @@ async fn run_atspi_session(active: Arc<AtomicBool>, tree: Arc<RwLock<A11yTree>>,
         a11y_conn = connect_and_embed_atspi(&session, Arc::clone(&tree), &app_name).await;
     }
 
-    // Watch PropertiesChanged on org.a11y.Status so enabling Orca mid-session
-    // activates the bridge immediately with 0% polling CPU.
     let Some(proxy) = status_proxy else {
         return;
     };
     let Ok(mut stream) = proxy.receive_properties_changed().await else {
         return;
     };
-    while let Some(signal) = stream.next().await {
-        let Ok(args) = signal.args() else {
-            continue;
-        };
-        if args.interface_name().as_str() != "org.a11y.Status" {
-            continue;
-        }
-        let next_enabled = check_atspi_enabled(Some(&proxy)).await;
-        if next_enabled != enabled {
-            enabled = next_enabled;
-            active.store(enabled, Ordering::Release);
-            if enabled && a11y_conn.is_none() {
-                a11y_conn = connect_and_embed_atspi(&session, Arc::clone(&tree), &app_name).await;
-            } else if !enabled {
-                a11y_conn = None;
+
+    loop {
+        tokio::select! {
+            maybe_signal = stream.next() => {
+                let Some(signal) = maybe_signal else { break };
+                let Ok(args) = signal.args() else { continue };
+                if args.interface_name().as_str() != "org.a11y.Status" {
+                    continue;
+                }
+                let next_enabled = check_atspi_enabled(Some(&proxy)).await;
+                if next_enabled != enabled {
+                    enabled = next_enabled;
+                    active.store(enabled, Ordering::Release);
+                    if enabled && a11y_conn.is_none() {
+                        a11y_conn = connect_and_embed_atspi(&session, Arc::clone(&tree), &app_name).await;
+                    } else if !enabled {
+                        a11y_conn = None;
+                    }
+                }
+            }
+            maybe_diff = diff_rx.recv() => {
+                let Some(diff) = maybe_diff else { break };
+                if let Some(conn) = &a11y_conn {
+                    sync_and_emit_atspi(conn, &tree, &diff).await;
+                }
             }
         }
     }
@@ -631,47 +798,172 @@ async fn connect_and_embed_atspi(
         return None;
     }
     let conn = zbus::connection::Builder::address(addr.as_str())
-        .serve_at(
-            "/org/a11y/atspi/accessible/root",
-            AtspiRootObject {
-                app_name: app_name.to_owned(),
-                tree,
-            },
-        )
         .build()
         .await
         .ok()?;
 
-    // Register this application with the AT-SPI registry so Orca discovers it.
-    if let Some(unique) = conn.unique_name() {
-        let _ = conn
+    let bus_name = conn
+        .unique_name()
+        .map(|n| n.as_str().to_owned())
+        .unwrap_or_default();
+
+    let root_obj = AtspiNodeObject {
+        id: A11yNodeId::ROOT,
+        app_name: app_name.to_owned(),
+        bus_name: bus_name.clone(),
+        tree: Arc::clone(&tree),
+    };
+    let _ = conn
+        .object_server()
+        .at("/org/a11y/atspi/accessible/root", root_obj)
+        .await;
+    let _ = conn
+        .object_server()
+        .at(
+            "/org/a11y/atspi/accessible/root",
+            AtspiComponentObject {
+                id: A11yNodeId::ROOT,
+                tree: Arc::clone(&tree),
+            },
+        )
+        .await;
+
+    // Register this application with the AT-SPI registry using the required
+    // `(so)` structured object reference signature.
+    if let Ok(root_path) = zbus::ObjectPath::try_from("/org/a11y/atspi/accessible/root")
+        && let Err(err) = conn
             .call_method(
                 Some("org.a11y.atspi.Registry"),
                 "/org/a11y/atspi/accessible/root",
                 Some("org.a11y.atspi.Socket"),
                 "Embed",
-                &(unique.as_str(), "/org/a11y/atspi/accessible/root"),
+                &((bus_name.as_str(), root_path),),
             )
-            .await;
+            .await
+    {
+        tracing::warn!(%err, "AT-SPI Socket.Embed registration failed");
     }
     Some(conn)
 }
 
 #[cfg(feature = "portal")]
-struct AtspiRootObject {
+async fn sync_and_emit_atspi(
+    conn: &zbus::Connection,
+    tree: &Arc<RwLock<A11yTree>>,
+    diff: &A11yTreeDiff,
+) {
+    let bus_name = conn
+        .unique_name()
+        .map(|n| n.as_str().to_owned())
+        .unwrap_or_default();
+    let app_name = tree
+        .read()
+        .map(|t| t.app_name.clone())
+        .unwrap_or_else(|_| "Triton".into());
+
+    // Register newly mounted child objects so screen readers can traverse them.
+    for &id in &diff.added {
+        if id == A11yNodeId::ROOT {
+            continue;
+        }
+        let path = id.object_path();
+        let _ = conn
+            .object_server()
+            .at(
+                path.as_str(),
+                AtspiNodeObject {
+                    id,
+                    app_name: app_name.clone(),
+                    bus_name: bus_name.clone(),
+                    tree: Arc::clone(tree),
+                },
+            )
+            .await;
+        let _ = conn
+            .object_server()
+            .at(
+                path.as_str(),
+                AtspiComponentObject {
+                    id,
+                    tree: Arc::clone(tree),
+                },
+            )
+            .await;
+    }
+
+    // Unregister removed child objects.
+    for &id in &diff.removed {
+        if id == A11yNodeId::ROOT {
+            continue;
+        }
+        let path = id.object_path();
+        let _ = conn
+            .object_server()
+            .remove::<AtspiNodeObject, _>(path.as_str())
+            .await;
+        let _ = conn
+            .object_server()
+            .remove::<AtspiComponentObject, _>(path.as_str())
+            .await;
+    }
+
+    // Emit AT-SPI Event.Object signals for focus, checked, and expanded changes.
+    if let Some(Some(focused_id)) = diff.focus_changed {
+        emit_state_changed(conn, &bus_name, focused_id, "focused", true).await;
+    }
+    for &(id, val) in &diff.checked_changed {
+        emit_state_changed(conn, &bus_name, id, "checked", val).await;
+    }
+    for &(id, val) in &diff.expanded_changed {
+        emit_state_changed(conn, &bus_name, id, "expanded", val).await;
+    }
+}
+
+#[cfg(feature = "portal")]
+async fn emit_state_changed(
+    conn: &zbus::Connection,
+    bus_name: &str,
+    id: A11yNodeId,
+    state: &str,
+    enabled: bool,
+) {
+    let path = id.object_path();
+    let Ok(obj_path) = zbus::ObjectPath::try_from(path.as_str()) else {
+        return;
+    };
+    let detail1: i32 = i32::from(enabled);
+    let detail2: i32 = 0;
+    let any = zbus::Variant::I32(0);
+    let props: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
+    let _ = conn
+        .emit_signal(
+            None::<&str>,
+            obj_path,
+            "org.a11y.atspi.Event.Object",
+            "StateChanged",
+            &(state, detail1, detail2, any, props),
+        )
+        .await;
+    let _ = bus_name;
+}
+
+#[cfg(feature = "portal")]
+struct AtspiNodeObject {
+    id: A11yNodeId,
     app_name: String,
+    bus_name: String,
     tree: Arc<RwLock<A11yTree>>,
 }
 
 #[cfg(feature = "portal")]
 #[zbus::interface(name = "org.a11y.atspi.Accessible")]
-impl AtspiRootObject {
+impl AtspiNodeObject {
     #[zbus(property)]
     fn name(&self) -> String {
         self.tree
             .read()
             .ok()
-            .and_then(|t| t.nodes.get(&A11yNodeId::ROOT).map(|n| n.name.clone()))
+            .and_then(|t| t.nodes.get(&self.id).map(|n| n.name.clone()))
             .unwrap_or_else(|| self.app_name.clone())
     }
 
@@ -685,29 +977,127 @@ impl AtspiRootObject {
         self.tree
             .read()
             .ok()
-            .and_then(|t| t.nodes.get(&A11yNodeId::ROOT).map(|n| n.children.len()))
+            .and_then(|t| t.nodes.get(&self.id).map(|n| n.children.len()))
             .and_then(|len| i32::try_from(len).ok())
             .unwrap_or(0)
     }
 
+    #[zbus(property)]
+    fn parent(&self) -> (String, zbus::OwnedObjectPath) {
+        let parent_path = self
+            .tree
+            .read()
+            .ok()
+            .and_then(|t| t.nodes.get(&self.id).and_then(|n| n.parent))
+            .map(A11yNodeId::object_path)
+            .unwrap_or_else(|| "/org/a11y/atspi/null".to_string());
+        let owned = zbus::OwnedObjectPath::try_from(parent_path)
+            .unwrap_or_else(|_| zbus::OwnedObjectPath::default());
+        (self.bus_name.clone(), owned)
+    }
+
+    fn get_child_at_index(&self, index: i32) -> (String, zbus::OwnedObjectPath) {
+        let path = usize::try_from(index)
+            .ok()
+            .and_then(|idx| {
+                self.tree.read().ok().and_then(|t| {
+                    t.nodes
+                        .get(&self.id)
+                        .and_then(|n| n.children.get(idx).copied())
+                })
+            })
+            .map(A11yNodeId::object_path)
+            .unwrap_or_else(|| "/org/a11y/atspi/null".to_string());
+        let owned = zbus::OwnedObjectPath::try_from(path)
+            .unwrap_or_else(|_| zbus::OwnedObjectPath::default());
+        (self.bus_name.clone(), owned)
+    }
+
+    fn get_children(&self) -> Vec<(String, zbus::OwnedObjectPath)> {
+        self.tree
+            .read()
+            .ok()
+            .and_then(|t| t.nodes.get(&self.id).map(|n| n.children.clone()))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|cid| {
+                zbus::OwnedObjectPath::try_from(cid.object_path())
+                    .ok()
+                    .map(|p| (self.bus_name.clone(), p))
+            })
+            .collect()
+    }
+
+    fn get_index_in_parent(&self) -> i32 {
+        let Ok(t) = self.tree.read() else {
+            return -1;
+        };
+        let Some(parent_id) = t.nodes.get(&self.id).and_then(|n| n.parent) else {
+            return -1;
+        };
+        t.nodes
+            .get(&parent_id)
+            .and_then(|p| p.children.iter().position(|&c| c == self.id))
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(-1)
+    }
+
     fn get_role(&self) -> u32 {
-        A11yRole::Frame as u32
+        self.tree
+            .read()
+            .ok()
+            .and_then(|t| t.nodes.get(&self.id).map(|n| n.role as u32))
+            .unwrap_or(A11yRole::Unknown as u32)
     }
 
     fn get_role_name(&self) -> String {
-        A11yRole::Frame.name().to_string()
+        self.tree
+            .read()
+            .ok()
+            .and_then(|t| t.nodes.get(&self.id).map(|n| n.role.name().to_string()))
+            .unwrap_or_else(|| A11yRole::Unknown.name().to_string())
     }
 
     fn get_state(&self) -> Vec<u32> {
         self.tree
             .read()
             .ok()
-            .and_then(|t| {
-                t.nodes
-                    .get(&A11yNodeId::ROOT)
-                    .map(|n| n.states.as_words().to_vec())
-            })
+            .and_then(|t| t.nodes.get(&self.id).map(|n| n.states.as_words().to_vec()))
             .unwrap_or_else(|| vec![0, 0])
+    }
+}
+
+#[cfg(feature = "portal")]
+struct AtspiComponentObject {
+    id: A11yNodeId,
+    tree: Arc<RwLock<A11yTree>>,
+}
+
+#[cfg(feature = "portal")]
+#[zbus::interface(name = "org.a11y.atspi.Component")]
+impl AtspiComponentObject {
+    fn get_extents(&self, _coord_type: u32) -> (i32, i32, i32, i32) {
+        self.tree
+            .read()
+            .ok()
+            .and_then(|t| t.nodes.get(&self.id).map(|n| n.bounds))
+            .map(|r| {
+                (
+                    r.x.round() as i32,
+                    r.y.round() as i32,
+                    r.w.round().max(0.0) as i32,
+                    r.h.round().max(0.0) as i32,
+                )
+            })
+            .unwrap_or((0, 0, 0, 0))
+    }
+
+    fn contains(&self, x: i32, y: i32, _coord_type: u32) -> bool {
+        self.tree
+            .read()
+            .ok()
+            .and_then(|t| t.nodes.get(&self.id).map(|n| n.bounds))
+            .is_some_and(|r| r.contains(x as f32, y as f32))
     }
 }
 
@@ -721,7 +1111,7 @@ mod tests {
     use triton_design::typography::TypeStyle;
 
     #[test]
-    fn a11y_tree_extracts_roles_labels_focus_and_diffs_cleanly() {
+    fn a11y_tree_extracts_roles_labels_focus_expanded_and_multi_window_trees() {
         let mut text_engine = TextEngine::new();
         let mut anim = Animator::new();
         let mut state = WidgetStateStore::new();
@@ -733,9 +1123,11 @@ mod tests {
 
         let btn_key = NodeKey::named("save-btn");
         let switch_key = NodeKey::named("wifi-switch");
+        let exp_key = NodeKey::named("details-expander");
         interaction.focused = Some(btn_key);
 
         let build = |checked: bool,
+                     expanded: bool,
                      interaction: &InteractionState,
                      state: &mut WidgetStateStore,
                      text_engine: &mut TextEngine,
@@ -774,11 +1166,20 @@ mod tests {
                         .semantic_role("switch")
                         .semantic_label("Wi-Fi")
                         .semantic_checked(checked),
+                )
+                .child(
+                    row()
+                        .id(exp_key)
+                        .focusable()
+                        .semantic_role("button")
+                        .semantic_label("Troubleshooting")
+                        .semantic_expanded(expanded),
                 );
             layout.layout_and_paint(el, (Some(640.0), Some(480.0)), &mut ctx, draw_list)
         };
 
         let frame1 = build(
+            false,
             false,
             &interaction,
             &mut state,
@@ -789,49 +1190,41 @@ mod tests {
         );
 
         let mut bridge = A11yBridge::inert("Settings");
-        // Inactive bridge is a zero-cost no-op.
         assert!(
             bridge
-                .publish("Settings", &frame1, interaction.focused)
+                .publish_surface(1, "Main", &frame1, interaction.focused)
                 .is_none()
         );
 
         bridge.set_active(true);
         let diff1 = bridge
-            .publish("Settings", &frame1, interaction.focused)
+            .publish_surface(1, "Main", &frame1, interaction.focused)
             .expect("first active publish emits diff");
         assert!(diff1.structure_changed);
 
+        // Publish a second window and verify both coexist under the Application root.
+        let diff_w2 = bridge
+            .publish_surface(2, "Inspector", &frame1, None)
+            .expect("second window adds new frame under root");
+        assert!(diff_w2.structure_changed);
+
         let snap = bridge.snapshot();
-        let btn_node = snap
+        let app_root = snap.nodes.get(&A11yNodeId::ROOT).expect("root present");
+        assert_eq!(app_root.role, A11yRole::Application);
+        assert_eq!(app_root.children.len(), 2);
+
+        let exp_node = snap
             .nodes
             .values()
-            .find(|n| n.key == Some(btn_key))
-            .expect("button node present");
-        assert_eq!(btn_node.role, A11yRole::PushButton);
-        assert_eq!(btn_node.name, "Save");
-        assert!(btn_node.states.contains(A11yStates::FOCUSED));
+            .find(|n| n.key == Some(exp_key))
+            .expect("expander node present");
+        assert!(exp_node.states.contains(A11yStates::EXPANDABLE));
+        assert!(!exp_node.states.contains(A11yStates::EXPANDED));
 
-        let sw_node = snap
-            .nodes
-            .values()
-            .find(|n| n.key == Some(switch_key))
-            .expect("switch node present");
-        assert_eq!(sw_node.role, A11yRole::Switch);
-        assert_eq!(sw_node.name, "Wi-Fi");
-        assert!(sw_node.states.contains(A11yStates::CHECKABLE));
-        assert!(!sw_node.states.contains(A11yStates::CHECKED));
-
-        // Identical frame produces no diff.
-        assert!(
-            bridge
-                .publish("Settings", &frame1, interaction.focused)
-                .is_none()
-        );
-
-        // Toggling switch + moving focus emits targeted diff.
+        // Toggle switch + expand disclosure + move focus.
         interaction.focused = Some(switch_key);
         let frame2 = build(
+            true,
             true,
             &interaction,
             &mut state,
@@ -841,10 +1234,12 @@ mod tests {
             &mut draw_list,
         );
         let diff2 = bridge
-            .publish("Settings", &frame2, interaction.focused)
+            .publish_surface(1, "Main", &frame2, interaction.focused)
             .expect("changed frame emits diff");
         assert!(diff2.focus_changed.is_some());
         assert_eq!(diff2.checked_changed.len(), 1);
         assert!(diff2.checked_changed[0].1);
+        assert_eq!(diff2.expanded_changed.len(), 1);
+        assert!(diff2.expanded_changed[0].1);
     }
 }

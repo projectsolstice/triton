@@ -26,7 +26,7 @@ sha2.workspace = true
 smithay-client-toolkit = { workspace = true, features = ["calloop", "xkbcommon"] }
 taffy = { workspace = true, features = ["std", "taffy_tree", "flexbox", "block_layout", "grid"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "net"], optional = true }
+tokio = { workspace = true, features = ["macros", "rt", "net", "sync"], optional = true }
 tracing.workspace = true
 triton-design.workspace = true
 # `system` exposes real `wl_proxy` pointers for EGL; `dlopen` loads

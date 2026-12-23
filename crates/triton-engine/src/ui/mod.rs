@@ -33,7 +33,7 @@ pub use input::{
     ScrollDelta,
 };
 pub use interaction::{
-    InteractionState, ScrollAlign, ScrollMetrics, ScrollPhysics, SwipeBackState,
+    AxisPhysics, InteractionState, ScrollAlign, ScrollMetrics, ScrollPhysics, SwipeBackState,
 };
 pub use layout::{LayoutTree, layout_and_paint, measure_tree, measure_tree_keyed};
 pub use overlay::{

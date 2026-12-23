@@ -67,6 +67,7 @@ Choose components by **user intent**, not by habit. Every row maps to `triton-ki
 
 ## 5. Remaining Gaps (Post–Phase 5)
 
-Phases 1–5 (desktop engine fundamentals, Libadwaita-class `triton-kit` layer, shell migration, Crucible proving-ground ergonomics, multi-window `MultiWindowApp` + single-instance + window state persistence + `AboutDialog`, Wayland `xdg_popup` overflow promotion, kinetic touchpad scroll + overscroll + 2-finger swipe-back + resizable `SplitView` panes, and native AT-SPI accessibility bridge) are complete. Remaining tracked shell-specific gaps:
+Phases 1–5 are complete (desktop engine fundamentals, Libadwaita-class `triton-kit` layer, shell migration, Crucible proving-ground ergonomics, multi-window `MultiWindowApp` + single-instance + window state persistence + `AboutDialog`, Wayland `SurfaceKind::Popup` + `BuiltFrame::overflowing_popups` promotion descriptors, kinetic touchpad scroll + overscroll + target-scoped 2-finger swipe-back + resizable `SplitView` panes, and multi-window AT-SPI accessibility bridge). Remaining tracked gaps:
 
+- **Automatic in-runtime popup promotion:** `SurfaceKind::Popup` and `BuiltFrame::overflowing_popups` (`PopupPromotion::to_popup_spec`) are live; apps/surfaces opt in via `surfaces()` until automatic runtime child-popup hosting is wired.
 - **Shell-specific gaps:** `app_icon_button` (Dock), `reorder_list`/`reorder_grid` chrome, `Element::track_pointer()` (Dock magnification).
