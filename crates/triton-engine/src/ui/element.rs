@@ -421,6 +421,8 @@ pub struct Element<M> {
     pub label: Option<String>,
     /// Optional checked/toggled state recorded on [`crate::NodeInfo::checked`].
     pub checked: Option<bool>,
+    /// Optional expanded/collapsed state recorded on [`crate::NodeInfo::expanded`].
+    pub expanded: Option<bool>,
     /// Optional pointer cursor shape applied while hovering this element.
     pub cursor: Option<CursorShape>,
     /// Marks whether this element claims pointer input for Wayland input regions
@@ -470,6 +472,7 @@ impl<M> Element<M> {
             role: None,
             label: None,
             checked: None,
+            expanded: None,
             cursor: None,
             captures_input: false,
             wave: None,
@@ -529,6 +532,12 @@ impl<M> Element<M> {
     /// Attach a semantic checked/toggled state (switches, checkboxes, toggle buttons).
     pub fn semantic_checked(mut self, checked: bool) -> Self {
         self.checked = Some(checked);
+        self
+    }
+
+    /// Attach a semantic expanded/collapsed state (disclosures, `ExpanderRow`s).
+    pub fn semantic_expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
         self
     }
 

@@ -32,6 +32,24 @@ pub enum InputEvent {
         y: f32,
         delta_x: f32,
     },
+    /// High-resolution continuous touchpad scroll (`wl_pointer::AxisSource::Finger`
+    /// or `Continuous`) driving kinetic momentum, rubber-band overscroll, and
+    /// 1:1 2-finger swipe-back gestures (Phase 5 · #119).
+    TouchpadScroll {
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+    },
+    /// Wayland `wl_pointer::axis_stop`: fingers lifted from the touchpad,
+    /// releasing kinetic scroll momentum, overscroll snap-back, or swipe-back
+    /// commit/cancel (Phase 5 · #119).
+    ScrollStop {
+        x: f32,
+        y: f32,
+        horizontal: bool,
+        vertical: bool,
+    },
     /// A key was pressed or repeats. `modifiers` is what is held with it,
     /// Super and Caps Lock included.
     KeyDown {

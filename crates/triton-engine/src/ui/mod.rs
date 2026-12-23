@@ -32,11 +32,13 @@ pub use input::{
     Chord, DragEvent, DragPhase, InputEvent, Key, Modifiers, PointerButton, RawInputEvent,
     ScrollDelta,
 };
-pub use interaction::{InteractionState, ScrollAlign, ScrollMetrics};
+pub use interaction::{
+    AxisPhysics, InteractionState, ScrollAlign, ScrollMetrics, ScrollPhysics, SwipeBackState,
+};
 pub use layout::{LayoutTree, layout_and_paint, measure_tree, measure_tree_keyed};
 pub use overlay::{
     ActiveOverlay, OverlayAlign, OverlayAnchor, OverlayDismiss, OverlayLayer, OverlayPlacement,
-    OverlaySpec, place_overlay,
+    OverlaySpec, PopupPromotion, detect_popup_overflow, place_overlay,
 };
 pub use state::{DispatchResult, EngineAction, LocalEventCtx, ResizeEdge, WidgetStateStore};
 pub use virtual_scroll::{

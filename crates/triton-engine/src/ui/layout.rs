@@ -6,7 +6,9 @@ use taffy::prelude::*;
 
 use std::cell::RefCell;
 
-use super::overlay::{ActiveOverlay, OverlayAnchor, PendingOverlay, place_overlay};
+use super::overlay::{
+    ActiveOverlay, OverlayAnchor, PendingOverlay, detect_popup_overflow, place_overlay,
+};
 use super::paint::{Inherited, PaintCtx, paint_node};
 use super::{
     BuiltFrame, Element, ElementContent, HitEntry, InteractionState, NodeKey, ScrollbarStyle,
@@ -275,10 +277,20 @@ impl LayoutTree {
                 .tree
                 .layout(ov_root_id)
                 .expect("overlay root layout");
-            let measured = (
-                ov_layout.size.width.min(max_w),
-                ov_layout.size.height.min(max_h),
-            );
+            let natural = (ov_layout.size.width, ov_layout.size.height);
+            if ov.spec.allow_popup_overflow
+                && let Some(promo) = detect_popup_overflow(
+                    ov.spec.anchor,
+                    ov.trigger_rect,
+                    natural,
+                    viewport,
+                    ov.spec.layer,
+                    ov.trigger_key,
+                )
+            {
+                frame.overflowing_popups.push(promo);
+            }
+            let measured = (natural.0.min(max_w), natural.1.min(max_h));
             let placed = place_overlay(ov.spec.anchor, ov.trigger_rect, measured, viewport);
 
             let trap_key = if ov.spec.focus_trap {

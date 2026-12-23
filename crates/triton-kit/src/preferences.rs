@@ -1412,6 +1412,8 @@ pub fn expander_row<M: 'static>(
         .py(6.0)
         .gap(SPACE[2])
         .items_center()
+        .semantic_role("button")
+        .semantic_expanded(expanded)
         .child_opt(leading_icon(spec.icon, spec.disabled, theme))
         .child(row_title_block(
             spec.title,

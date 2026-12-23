@@ -151,9 +151,19 @@ pub(super) fn resolve<M>(
             },
         ));
     }
+    let over_y = if elem.scrollable {
+        elem.key.map_or(0.0, |k| interaction.overscroll_y(k))
+    } else {
+        0.0
+    };
+    let over_x = if elem.scrollable_x {
+        elem.key.map_or(0.0, |k| interaction.overscroll_x(k))
+    } else {
+        0.0
+    };
     Scroll {
-        x: scroll_x,
-        y: scroll_y,
+        x: scroll_x + over_x,
+        y: scroll_y + over_y,
         content_w: content_width,
         content_h: content_height,
     }

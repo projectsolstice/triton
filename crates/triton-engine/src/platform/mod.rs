@@ -21,6 +21,7 @@ mod dnd;
 pub(crate) mod egl;
 mod handlers;
 mod keys;
+mod lifecycle;
 mod lock;
 pub(crate) mod memory;
 pub(crate) mod outputs;
@@ -35,12 +36,19 @@ use present::{FrameIntervals, queue_frame, redraw};
 use surfaces::{Role, rebuffer_host};
 
 pub use app::{
-    AppCommand, EventReceiver, EventSender, FileDropEvent, InputGrab, OutputInfo, SessionLockEvent,
-    ShellApp, SizeClass, SurfaceKind, SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec,
-    ViewContext, WidgetContext, WindowSpec, event_channel,
+    AppCommand, EventReceiver, EventSender, FileDropEvent, InputGrab, OutputInfo, PopupParent,
+    PopupSpec, SessionLockEvent, ShellApp, SizeClass, SurfaceKind, SurfaceMargin, SurfaceMetrics,
+    SurfaceSize, SurfaceSpec, ViewContext, WidgetContext, WindowSpec, event_channel,
 };
-pub use desktop::{DesktopApp, DesktopShell, DesktopWindow, run_desktop, run_desktop_with_events};
+pub use desktop::{
+    DesktopApp, DesktopShell, DesktopWindow, MultiWindowApp, MultiWindowShell, WindowId,
+    run_desktop, run_desktop_with_events, run_multi_window, run_multi_window_with_events,
+};
 pub use dnd::parse_uri_list;
+pub use lifecycle::{
+    ActivationPayload, SingleInstance, SingleInstanceGuard, SingleInstanceOutcome, WindowGeometry,
+    WindowStateStore,
+};
 pub use outputs::Placement;
 
 use std::collections::{HashMap, HashSet};
@@ -103,10 +111,9 @@ use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     KeyboardInteractivity, LayerShell, LayerSurface,
 };
-use smithay_client_toolkit::shell::xdg::XdgShell;
-use smithay_client_toolkit::shell::xdg::window::{
-    Window, WindowDecorations,
-};
+use smithay_client_toolkit::shell::xdg::popup::Popup;
+use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
+use smithay_client_toolkit::shell::xdg::{XdgPositioner, XdgShell};
 use region::rounded_rect_bands;
 use xkbcommon::xkb;
 
@@ -508,6 +515,7 @@ struct Runtime<A: ShellApp> {
     linger_timer: Option<(Instant, RegistrationToken)>,
     /// Global reduced-motion flag forwarded to every surface's `Animator`.
     reduce_motion: bool,
+    a11y: crate::a11y::A11yBridge,
     /// True once initial startup roundtrips complete and `on_outputs_changed` can fire.
     started: bool,
     /// Last output inventory delivered to `app.on_outputs_changed`.
@@ -744,6 +752,7 @@ impl<A: ShellApp> Runtime<A> {
             redraw_timer: None,
             linger_timer: None,
             reduce_motion: false,
+            a11y: crate::a11y::A11yBridge::new("Triton"),
             started: false,
             last_outputs: outputs::Outputs::default(),
             unplaced: HashSet::new(),
@@ -948,6 +957,12 @@ impl<A: ShellApp> Runtime<A> {
                 }
                 AppCommand::RecordShortcut(id) => self.record_shortcut(id, qh),
                 AppCommand::RequestActivation(request) => self.request_activation(request, qh),
+                AppCommand::ActivateSurface { id, token } => {
+                    if let (Some(activation), Some(host)) = (&self.activation, self.hosts.get(&id))
+                    {
+                        activation.activate::<Self>(host.wl_surface(), token);
+                    }
+                }
                 AppCommand::CopyClipboard(text) => self.copy_to_clipboard(text, qh),
                 AppCommand::RequestClipboardPaste(id) => self.request_clipboard_paste(id),
                 AppCommand::SetInputGrab(spec) => self.set_input_grab(spec, qh),

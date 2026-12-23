@@ -53,6 +53,7 @@ use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
 };
+use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
 use xkbcommon::xkb;
@@ -110,8 +111,10 @@ impl<A: ShellApp> CompositorHandler for Runtime<A> {
                 return;
             };
             host.frame_pending = false;
-            let should_present =
-                host.needs_redraw || host.animator.is_animating() || self.app.is_animating(id, now);
+            let should_present = host.needs_redraw
+                || host.animator.is_animating()
+                || host.interaction.is_scroll_animating()
+                || self.app.is_animating(id, now);
             if should_present {
                 if let Some(last) = host.last_frame {
                     host.intervals
@@ -695,6 +698,7 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
                 PointerEventKind::Axis {
                     vertical,
                     horizontal,
+                    source,
                     ..
                 } => {
                     let v120 = if vertical.value120 != 0 {
@@ -730,20 +734,65 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
                     } else {
                         let dy = scroll_delta_px(vertical);
                         let dx = scroll_delta_px(horizontal);
+                        let is_touchpad = matches!(
+                            source,
+                            Some(
+                                wl_pointer::AxisSource::Finger | wl_pointer::AxisSource::Continuous
+                            )
+                        );
                         let mut dirty = false;
-                        if dy.abs() > 0.01 {
-                            dirty |= self.dispatch_ui_event_deferred(
-                                id,
-                                &InputEvent::Scroll { x, y, delta_y: dy },
-                                qh,
-                            );
-                        }
-                        if dx.abs() > 0.01 {
-                            dirty |= self.dispatch_ui_event_deferred(
-                                id,
-                                &InputEvent::ScrollX { x, y, delta_x: dx },
-                                qh,
-                            );
+                        if is_touchpad {
+                            if dy.abs() > 0.01 || dx.abs() > 0.01 {
+                                dirty |= self.dispatch_ui_event_deferred(
+                                    id,
+                                    &InputEvent::TouchpadScroll {
+                                        x,
+                                        y,
+                                        delta_x: dx,
+                                        delta_y: dy,
+                                    },
+                                    qh,
+                                );
+                            }
+                            if vertical.stop || horizontal.stop {
+                                dirty |= self.dispatch_ui_event_deferred(
+                                    id,
+                                    &InputEvent::ScrollStop {
+                                        x,
+                                        y,
+                                        horizontal: horizontal.stop,
+                                        vertical: vertical.stop,
+                                    },
+                                    qh,
+                                );
+                            }
+                        } else {
+                            if dy.abs() > 0.01 {
+                                dirty |= self.dispatch_ui_event_deferred(
+                                    id,
+                                    &InputEvent::Scroll { x, y, delta_y: dy },
+                                    qh,
+                                );
+                            }
+                            if dx.abs() > 0.01 {
+                                dirty |= self.dispatch_ui_event_deferred(
+                                    id,
+                                    &InputEvent::ScrollX { x, y, delta_x: dx },
+                                    qh,
+                                );
+                            }
+                            if vertical.stop || horizontal.stop {
+                                dirty |= self.dispatch_ui_event_deferred(
+                                    id,
+                                    &InputEvent::ScrollStop {
+                                        x,
+                                        y,
+                                        horizontal: horizontal.stop,
+                                        vertical: vertical.stop,
+                                    },
+                                    qh,
+                                );
+                            }
                         }
                         dirty
                     }
@@ -768,6 +817,37 @@ fn scroll_delta_px(axis: AxisScroll) -> f32 {
         axis.discrete as f32 * 36.0
     } else {
         0.0
+    }
+}
+
+impl<A: ShellApp> PopupHandler for Runtime<A> {
+    fn configure(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        popup: &Popup,
+        config: PopupConfigure,
+    ) {
+        let Some(id) = self.surface_id_for_wl(popup.wl_surface()) else {
+            return;
+        };
+        let cur = self.hosts.get(&id).map_or((1, 1), |h| h.logical);
+        let w = u32::try_from(config.width)
+            .ok()
+            .filter(|&v| v > 0)
+            .unwrap_or(cur.0);
+        let h = u32::try_from(config.height)
+            .ok()
+            .filter(|&v| v > 0)
+            .unwrap_or(cur.1);
+        self.resize_host(id, w, h);
+        self.present(id, qh);
+    }
+
+    fn done(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, popup: &Popup) {
+        if let Some(id) = self.surface_id_for_wl(popup.wl_surface()) {
+            self.remove_surface(id, qh);
+        }
     }
 }
 
