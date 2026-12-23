@@ -173,32 +173,62 @@ fn writes_gtk3_gtk4_css_and_niri_colors_atomically_into_explicit_config_root() {
     let dark = extract_scheme(&img, Variant::Dark);
     let light = extract_scheme(&img, Variant::Light);
 
-    // Colours only: no rule re-lays an app out.
+    // GTK 3 is pure @define-color tokens; GTK 4 adds libadwaita 1.6+ :root
+    // custom properties (with opaque grounded sidebar and window radius token)
+    // plus navigation-sidebar selection/backdrop colours — never layout rules.
     for variant in [Variant::Dark, Variant::Light] {
         let scheme = extract_scheme(&img, variant);
-        for css in [
-            render_gtk3_css(&scheme, variant),
-            render_gtk4_css(&scheme, variant),
-        ] {
-            assert_ne!(css.trim(), "");
-            for line in css.lines().filter(|l| !l.starts_with("/*")) {
-                assert!(
-                    line.starts_with("@define-color ") || line.contains("color: "),
-                    "GTK css must only set colours, got: {line}"
-                );
-            }
-        }
-        // Three tones, and a window niri can blur behind.
+        let gtk3 = render_gtk3_css(&scheme, variant);
         let gtk4 = render_gtk4_css(&scheme, variant);
-        for (name, color) in [
-            ("view", scheme.surface_container_low),
-            ("window", scheme.surface_container),
-            ("sidebar", scheme.surface_container_high),
-        ] {
-            let line = format!("@define-color {name}_bg_color {};", hex6(color));
-            assert!(gtk4.contains(&line), "{line}");
+        assert_ne!(gtk3.trim(), "");
+        assert_ne!(gtk4.trim(), "");
+
+        for line in gtk3
+            .lines()
+            .filter(|l| !l.starts_with("/*") && !l.trim().is_empty())
+        {
+            assert!(
+                line.starts_with("@define-color "),
+                "GTK 3 css must only emit @define-color tokens, got: {line}"
+            );
         }
-        assert!(gtk4.contains("window.background { background-color: rgba("));
+
+        // Triton surface ladder: grounded surface canvas, surface_container
+        // cards, opaque surface_container_low sidebar, and matching :root vars.
+        for (name, color) in [
+            ("window", scheme.surface),
+            ("view", scheme.surface),
+            ("card", scheme.surface_container),
+            ("sidebar", scheme.surface_container_low),
+        ] {
+            let define = format!("@define-color {name}_bg_color {};", hex6(color));
+            let var = format!("--{name}-bg-color: {};", hex6(color));
+            assert!(gtk4.contains(&define), "{define}");
+            assert!(gtk4.contains(&var), "{var}");
+        }
+        assert!(gtk4.contains(&format!(
+            "--sidebar-backdrop-color: {};",
+            hex6(scheme.surface_container_low)
+        )));
+        assert!(gtk4.contains("--window-radius: 20px;"));
+        assert!(
+            !gtk4.contains("window.background"),
+            "GTK 4 must not override window.background with translucent blur"
+        );
+        assert!(gtk4.contains(".navigation-sidebar row:selected"));
+        assert!(gtk4.contains(".navigation-sidebar row:selected:backdrop"));
+
+        // Standalone warning text meets WCAG AA against the canvas in both variants.
+        let warn_hex = gtk4
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("--warning-color: "))
+            .and_then(|v| v.strip_suffix(';'))
+            .expect("--warning-color present");
+        let warn_color = Color::from_hex(warn_hex).expect("valid warning hex");
+        assert!(
+            contrast(warn_color, scheme.surface) >= 4.5,
+            "{variant:?} --warning-color {warn_hex} failed WCAG AA on canvas"
+        );
     }
 
     // Atomic write of GTK3/4 + niri theme.kdl under the explicit config root.
@@ -218,7 +248,7 @@ fn writes_gtk3_gtk4_css_and_niri_colors_atomically_into_explicit_config_root() {
     assert!(gtk3.contains(&format!(
         "@define-color theme_selected_bg_color {primary_hex};"
     )));
-    let window_hex = hex6(dark.surface_container);
+    let window_hex = hex6(dark.surface);
     assert!(gtk3.contains(&format!("@define-color theme_bg_color {window_hex};")));
     assert!(gtk4.contains(&format!("@define-color accent_bg_color {primary_hex};")));
     assert!(gtk4.contains(&format!("@define-color window_bg_color {window_hex};")));
@@ -248,7 +278,7 @@ fn writes_gtk3_gtk4_css_and_niri_colors_atomically_into_explicit_config_root() {
     assert_eq!(gtk3_path, paths.gtk3);
     assert!(gtk4_light.contains(&format!(
         "@define-color window_bg_color {};",
-        hex6(light.surface_container)
+        hex6(light.surface)
     )));
     assert_ne!(gtk4, gtk4_light);
 }
@@ -412,7 +442,7 @@ fn real_services_syncs_gtk_and_niri_files_while_fake_mode_writes_nothing() {
     let gtk4_light = std::fs::read_to_string(&gtk4_path).expect("read light gtk4");
     let kdl_light = std::fs::read_to_string(&kdl_path).expect("read light colors.kdl");
     assert!(gtk4_light.contains(&hex6(expected_light.primary)));
-    assert!(gtk4_light.contains(&hex6(expected_light.surface_container)));
+    assert!(gtk4_light.contains(&hex6(expected_light.surface)));
     assert!(kdl_light.contains(&hex6(expected_light.primary)));
 
     // Fake dev mode must NEVER write desktop config files even if configured.

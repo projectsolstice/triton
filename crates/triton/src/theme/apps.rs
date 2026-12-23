@@ -1,7 +1,11 @@
-//! The shell's colours for Qt and KDE applications: a qt6ct palette and the
-//! colour groups of `kdeglobals`. The roles follow callisto's templates, which
-//! follow dux-shell's.
+//! Triton's colours for Qt and KDE applications:
+//! - A `qt6ct` `QPalette` (`qt6ct/colors/triton.conf`) aligned with Triton's
+//!   surface ladder, including unfocused window settling on `inactive_colors`
+//! - The colour groups of `kdeglobals` for KDE/Qt Flatpaks and Plasma apps
+//!
+//! Leaves widget layout, styles, and any user-configured Qt stylesheets intact.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use triton_design::color::{Color, Scheme};
@@ -14,13 +18,35 @@ fn rgb(c: Color) -> [u8; 3] {
     [c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
+#[derive(Clone, Copy)]
+enum PaletteState {
+    Active,
+    Disabled,
+    /// Unfocused window settling: dimmer text and neutral tonal highlight.
+    Inactive,
+}
+
 /// One colour per `QPalette::ColorRole`, in Qt's order; qt6ct ignores a file
 /// with any missing.
-fn palette(s: &Scheme, disabled: bool) -> String {
-    let text = if disabled { s.outline } else { s.on_surface };
+fn palette(s: &Scheme, state: PaletteState) -> String {
+    let (text, highlight, highlighted_text, accent) = match state {
+        PaletteState::Active => (
+            s.on_surface,
+            s.primary_container,
+            s.on_primary_container,
+            s.primary,
+        ),
+        PaletteState::Disabled => (s.outline, s.surface_container_high, s.outline, s.outline),
+        PaletteState::Inactive => (
+            s.on_surface_variant,
+            s.surface_container_high,
+            s.on_surface,
+            s.secondary_container,
+        ),
+    };
     [
         text,                        // WindowText
-        s.surface_container,         // Button
+        s.surface_container_high,    // Button
         s.surface_container_highest, // Light
         s.surface_container_high,    // Midlight
         s.surface_container_lowest,  // Dark
@@ -28,19 +54,19 @@ fn palette(s: &Scheme, disabled: bool) -> String {
         text,                        // Text
         s.primary,                   // BrightText
         text,                        // ButtonText
-        s.surface_container_lowest,  // Base
+        s.surface_container_low,     // Base
         s.surface,                   // Window
         Color::BLACK,                // Shadow
-        s.primary,                   // Highlight
-        s.on_primary,                // HighlightedText
+        highlight,                   // Highlight
+        highlighted_text,            // HighlightedText
         s.primary,                   // Link
         s.tertiary,                  // LinkVisited
-        s.surface_container_low,     // AlternateBase
+        s.surface_container,         // AlternateBase
         Color::BLACK,                // NoRole
         s.surface_container_high,    // ToolTipBase
         s.on_surface,                // ToolTipText
         s.on_surface_variant,        // PlaceholderText
-        s.primary,                   // Accent
+        accent,                      // Accent
     ]
     .map(|c| {
         let [r, g, b] = rgb(c);
@@ -52,9 +78,9 @@ fn palette(s: &Scheme, disabled: bool) -> String {
 fn qt6ct_colors(s: &Scheme) -> String {
     format!(
         "{HEADER}[ColorScheme]\nactive_colors={}\ndisabled_colors={}\ninactive_colors={}\n",
-        palette(s, false),
-        palette(s, true),
-        palette(s, false),
+        palette(s, PaletteState::Active),
+        palette(s, PaletteState::Disabled),
+        palette(s, PaletteState::Inactive),
     )
 }
 
@@ -65,13 +91,13 @@ fn kde_groups(s: &Scheme) -> Vec<Group> {
         let [r, g, b] = rgb(c);
         format!("{r},{g},{b}")
     };
-    // Each set: its background, the other background, and its text.
+    // Aligned with Triton's 5-level surface ladder.
     let sets = [
         ("Window", s.surface, s.surface_container, s.on_surface),
         (
             "View",
-            s.surface_container_lowest,
             s.surface_container_low,
+            s.surface_container,
             s.on_surface,
         ),
         (
@@ -80,15 +106,20 @@ fn kde_groups(s: &Scheme) -> Vec<Group> {
             s.surface_container,
             s.on_surface,
         ),
-        ("Header", s.surface_container, s.surface, s.on_surface),
+        ("Header", s.surface, s.surface_container_low, s.on_surface),
         ("Tooltip", s.surface_container_high, s.surface, s.on_surface),
         (
             "Complementary",
+            s.surface_container_low,
             s.surface_container,
-            s.surface,
             s.on_surface,
         ),
-        ("Selection", s.primary, s.primary_container, s.on_primary),
+        (
+            "Selection",
+            s.primary_container,
+            s.primary,
+            s.on_primary_container,
+        ),
     ];
     let mut groups: Vec<Group> = sets
         .into_iter()
@@ -115,9 +146,9 @@ fn kde_groups(s: &Scheme) -> Vec<Group> {
     groups.push((
         "WM".to_owned(),
         vec![
-            ("activeBackground", value(s.surface_container)),
+            ("activeBackground", value(s.surface)),
             ("activeForeground", value(s.on_surface)),
-            ("inactiveBackground", value(s.surface)),
+            ("inactiveBackground", value(s.surface_container_low)),
             ("inactiveForeground", value(s.on_surface_variant)),
         ],
     ));
@@ -165,8 +196,17 @@ fn merge_ini(text: &str, groups: &[Group]) -> String {
     lines.join("\n") + "\n"
 }
 
+fn read_or_empty(path: &Path) -> Result<String, (&'static str, PathBuf, std::io::Error)> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(("read", path.to_path_buf(), err)),
+    }
+}
+
 /// Write the Qt/KDE colours under `config_root`: always updates `kdeglobals`
 /// (used by KDE/Qt Flatpaks), and writes the `qt6ct` palette when `qt6ct/` exists.
+/// Preserves all other user settings in `qt6ct.conf` (including `[Interface] stylesheets`).
 /// Blocking.
 pub(crate) fn write(
     config_root: &Path,
@@ -187,7 +227,7 @@ pub(crate) fn write(
         updates.push((qt6ct.join("qt6ct.conf"), vec![appearance]));
     }
     for (file, groups) in updates {
-        let was = std::fs::read_to_string(&file).unwrap_or_default();
+        let was = read_or_empty(&file)?;
         let now = merge_ini(&was, &groups);
         if now != was {
             fs_util::atomic_write(&file, &now, "colors")?;
@@ -201,23 +241,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colours_are_set_among_what_is_there() {
+    fn colours_preserve_user_settings_and_stylesheets() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir(dir.path().join("qt6ct")).expect("qt6ct");
         let conf = dir.path().join("qt6ct/qt6ct.conf");
         std::fs::write(
             &conf,
-            "[Appearance]\ncolor_scheme_path=/old\nicon_theme=MoreWaita\n\n[Other]\nx=1\n",
+            "[Appearance]\ncolor_scheme_path=/old\nicon_theme=MoreWaita\n\n\
+             [Interface]\nstylesheets=/home/user/custom.qss\n\n[Other]\nx=1\n",
         )
         .expect("write");
         write(dir.path(), &Scheme::DARK).expect("sync");
         write(dir.path(), &Scheme::DARK).expect("again");
         let text = std::fs::read_to_string(conf).expect("read");
-        assert!(text.contains("icon_theme=MoreWaita\ncustom_palette=true\n\n[Other]\nx=1\n"));
+        assert!(text.contains("icon_theme=MoreWaita\ncustom_palette=true\n"));
         assert!(text.contains("qt6ct/colors/triton.conf"), "{text}");
+        assert!(
+            text.contains("[Interface]\nstylesheets=/home/user/custom.qss\n"),
+            "user stylesheets must be preserved: {text}"
+        );
+        assert!(text.contains("[Other]\nx=1\n"));
+        assert!(!dir.path().join("qt6ct/qss/triton.qss").exists());
         let kde = std::fs::read_to_string(dir.path().join("kdeglobals")).expect("kde");
         assert_eq!(kde.matches("[Colors:View]").count(), 1);
-        assert_eq!(palette(&Scheme::DARK, false).split(", ").count(), 22);
+        assert_eq!(
+            palette(&Scheme::DARK, PaletteState::Active)
+                .split(", ")
+                .count(),
+            22
+        );
+        assert_ne!(
+            palette(&Scheme::DARK, PaletteState::Active),
+            palette(&Scheme::DARK, PaletteState::Inactive),
+            "inactive palette should settle unfocused windows"
+        );
     }
 
     #[test]
@@ -228,5 +285,16 @@ mod tests {
         let kde = std::fs::read_to_string(dir.path().join("kdeglobals")).expect("kde");
         assert!(kde.contains("[Colors:Window]"));
         assert!(kde.contains("[Colors:Selection]"));
+    }
+
+    #[test]
+    fn invalid_utf8_config_is_not_clobbered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kde = dir.path().join("kdeglobals");
+        let bad = vec![0xff, 0xfe, 0x00];
+        std::fs::write(&kde, &bad).expect("write invalid utf8");
+        let err = write(dir.path(), &Scheme::DARK).expect_err("must fail on unreadable config");
+        assert_eq!(err.0, "read");
+        assert_eq!(std::fs::read(&kde).expect("read back"), bad);
     }
 }
