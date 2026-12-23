@@ -6,11 +6,11 @@ pub(crate) mod draft;
 use crate::keys::KeyPress;
 use crate::metric::settings as m;
 use crate::settings::SystemField as Field;
-use crate::settings::blocks::small;
-use crate::settings::blocks::{Elements, Setting, send};
-use crate::settings::{OpenList, SettingsMsg, State, SystemMsg};
+use crate::settings::blocks::{Elements, Setting, chevron, group, send, small};
+use crate::settings::{OpenList, SettingsMsg, State, Subpage, SystemMsg};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
+use triton_design::icon::Icon;
 use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, InputEvent, NodeKey, ViewContext, col, text};
@@ -71,6 +71,75 @@ pub(super) fn initials(name: &str) -> String {
         .take(2)
         .collect::<String>()
         .to_uppercase()
+}
+
+/// The System hub page (GNOME 46/47 `cc-system-panel`): Date & Time,
+/// Region & Language, Users, and About as clean drill-in navigation rows.
+pub(super) fn hub_body(state: &ShellState) -> Elements {
+    let time_sub = state.system.time.as_ref().map(|t| {
+        let clock = if state.prefs.twelve_hour {
+            "12h"
+        } else {
+            "24h"
+        };
+        format!("{} · {clock}", t.zone.replace('_', " "))
+    });
+    let lang_sub = (!state.catalog.locales.language.is_empty())
+        .then(|| state.catalog.locales.name(&state.catalog.locales.language));
+    let user_sub = state.system.account.as_ref().map(|a| {
+        if a.name.is_empty() {
+            a.user.clone()
+        } else {
+            a.name.clone()
+        }
+    });
+    let about_sub = state.system.host.as_ref().map(|h| h.name.clone());
+
+    let nav = |key: &str, glyph: Icon, title: &str, sub: Option<String>, target: Subpage| {
+        let mut row = Setting::new(title)
+            .glyph(glyph)
+            .control(chevron(state))
+            .on_click(NodeKey::named(key), SettingsMsg::OpenSubpage(target));
+        if let Some(sub) = sub {
+            row = row.subtitle(sub);
+        }
+        row.build(state)
+    };
+
+    vec![group(
+        "",
+        [
+            nav(
+                "settings-system-datetime",
+                Icon::Schedule,
+                "Date & Time",
+                time_sub,
+                Subpage::DateTime,
+            ),
+            nav(
+                "settings-system-region",
+                Icon::Language,
+                "Region & Language",
+                lang_sub,
+                Subpage::Region,
+            ),
+            nav(
+                "settings-system-users",
+                Icon::Person,
+                "Users",
+                user_sub,
+                Subpage::Users,
+            ),
+            nav(
+                "settings-system-about",
+                Icon::Info,
+                "About",
+                about_sub,
+                Subpage::About,
+            ),
+        ],
+        state,
+    )]
 }
 
 // ── Date & Time, Region ──────────────────────────────────────────────────────

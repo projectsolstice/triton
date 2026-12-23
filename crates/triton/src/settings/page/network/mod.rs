@@ -1,13 +1,16 @@
-//! The Network page: Wi-Fi, wired, VPN and proxy.
+//! The Wi-Fi and Network pages: separated GNOME-style, with clean drill-in
+//! sub-pages for hidden/enterprise Wi-Fi, connection details (IPv4/IPv6/DNS),
+//! proxy, VPN import, and Tailscale.
 
 pub(crate) mod draft;
 
 use self::draft::{Details, ProxyDraft};
 use crate::keys::KeyPress;
 use crate::metric::settings as m;
-use crate::settings::blocks::{Elements, Setting, choice, group, send, toggle};
-use crate::settings::blocks::{host, placeholder};
-use crate::settings::{NetField, NetworkMsg, Security, SettingsMsg, State};
+use crate::settings::blocks::{
+    Elements, Setting, chevron, choice, group, host, placeholder, send, toggle,
+};
+use crate::settings::{NetField, NetworkMsg, Security, SettingsMsg, State, Subpage};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use crate::surfaces::panel::quick_settings::wifi_content;
@@ -16,39 +19,10 @@ use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, InputEvent, NodeKey, ViewContext, col, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, PasswordField, SectionStyle, TextInput, TextInputState, button,
-    password_field, section_header, text_input,
+    Button, ButtonSize, ButtonTone, PasswordField, TextInput, TextInputState, button,
+    password_field, text_input,
 };
 use triton_services::{Family, IpMethod, IpProblem, Link, LinkState, Metered, ProxyMode};
-
-// ── Connect ──────────────────────────────────────────────────────────────────
-
-pub(super) fn body(
-    settings: &State,
-    state: &ShellState,
-    width: f32,
-    ctx: &mut ViewContext<'_>,
-) -> Elements {
-    let rest = rest(settings, state, ctx);
-    if !state.system.network.wifi_present {
-        let wired = if state.system.network.wired_connected {
-            "Connected by cable"
-        } else {
-            "No Wi-Fi hardware"
-        };
-        let mut page = placeholder(Icon::Lan, wired, state);
-        page.extend(rest);
-        return page;
-    }
-    let (controls, networks) = wifi_content(&settings.controls, state, host(width), ctx);
-    let head = Setting::new("Wi-Fi")
-        .glyph(Icon::Wifi)
-        .control(row().gap(m::ROW_GAP).items_center().children(controls))
-        .build(state);
-    let mut page = vec![group("", [head], state), networks];
-    page.extend(rest);
-    page
-}
 
 type Message = Element<ShellMessage>;
 
@@ -76,7 +50,6 @@ fn line(
         TextInput {
             key: NodeKey::named(key),
             placeholder: hint.to_owned(),
-            // Plain text, without the magnifier's promise of results.
             lead_icon: None,
             radius: triton_design::shape::RADII.full,
             error: None,
@@ -103,24 +76,54 @@ fn action(
     )
 }
 
-fn other(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Message {
-    let form = settings.network.form.as_ref();
-    let label = if form.is_some() { "Cancel" } else { "Join" };
-    let control = action(
-        "settings-wifi-other",
-        label,
-        ButtonTone::Tonal,
-        NetworkMsg::Form,
-        state,
-        ctx,
-    );
-    let mut setting = Setting::new("Join other network")
-        .subtitle("Hidden or enterprise network")
-        .control(control);
-    let Some(form) = form else {
-        return setting.build(state);
-    };
+fn error(problem: &str, state: &ShellState) -> Message {
+    text(
+        problem.to_owned(),
+        TypeStyle::BODY_S,
+        state.theme.scheme.error,
+    )
+}
 
+// ── Wi-Fi page ───────────────────────────────────────────────────────────────
+
+pub(super) fn wifi_body(
+    settings: &State,
+    state: &ShellState,
+    width: f32,
+    ctx: &mut ViewContext<'_>,
+) -> Elements {
+    let net = &state.system.network;
+    if !net.wifi_present {
+        return placeholder(Icon::WifiOff, "No Wi-Fi hardware", state);
+    }
+    let (controls, networks) = wifi_content(&settings.controls, state, host(width), ctx);
+    let head = Setting::new("Wi-Fi")
+        .glyph(Icon::Wifi)
+        .control(row().gap(m::ROW_GAP).items_center().children(controls))
+        .build(state);
+    let mut page = vec![group("", [head], state), networks];
+    if net.wifi_enabled {
+        let join = Setting::new("Join other network")
+            .subtitle("Hidden or enterprise")
+            .control(chevron(state))
+            .on_click(
+                NodeKey::named("settings-wifi-other"),
+                SettingsMsg::OpenSubpage(Subpage::WifiJoinOther),
+            )
+            .build(state);
+        page.push(group("", [join], state));
+    }
+    page
+}
+
+pub(super) fn wifi_join_other_body(
+    settings: &State,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Elements {
+    let Some(form) = settings.network.form.as_ref() else {
+        return Vec::new();
+    };
     let kinds = [
         (Security::Open, "Open"),
         (Security::Password, "Password"),
@@ -131,91 +134,212 @@ fn other(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Mes
         let pick = msg(NetworkMsg::Security(kind));
         (label.to_owned(), form.security == kind, pick)
     });
-    let mut below = col()
-        .gap(m::HEADING_GAP)
-        .child(line(
-            "settings-wifi-name",
-            NetField::Name,
-            &form.name,
-            "Network name",
-            state,
-            ctx,
-        ))
-        .child(choice("settings-wifi-security", kinds, state));
+    let mut rows = vec![
+        Setting::new("Network name")
+            .below(line(
+                "settings-wifi-name",
+                NetField::Name,
+                &form.name,
+                "SSID",
+                state,
+                ctx,
+            ))
+            .build(state),
+        Setting::new("Security")
+            .below(choice("settings-wifi-security", kinds, state))
+            .build(state),
+    ];
     if form.enterprise() {
-        below = below.child(line(
-            "settings-wifi-identity",
-            NetField::Identity,
-            &form.identity,
-            "User name",
-            state,
-            ctx,
-        ));
+        rows.push(
+            Setting::new("User name")
+                .below(line(
+                    "settings-wifi-identity",
+                    NetField::Identity,
+                    &form.identity,
+                    "Identity",
+                    state,
+                    ctx,
+                ))
+                .build(state),
+        );
     }
     if form.security != Security::Open {
-        below = below.child(password_field(
-            &state.theme,
-            ctx.widgets(),
-            &form.password,
-            PasswordField {
-                key: NodeKey::named("settings-wifi-password"),
-                placeholder: "Password".to_owned(),
-                revealed: form.revealed,
-                error: None,
-                caps_lock_override: None,
-                on_toggle_reveal: Some(ClickHandler::new(send(msg(NetworkMsg::Reveal)))),
-                on_submit: Some(ClickHandler::new(send(msg(NetworkMsg::Join)))),
-                on_event: Some(Box::new(|event| typed(NetField::Password, event))),
-                ..PasswordField::default()
-            },
-        ));
+        rows.push(
+            Setting::new("Password")
+                .below(password_field(
+                    &state.theme,
+                    ctx.widgets(),
+                    &form.password,
+                    PasswordField {
+                        key: NodeKey::named("settings-wifi-password"),
+                        placeholder: "Password".to_owned(),
+                        revealed: form.revealed,
+                        error: None,
+                        caps_lock_override: None,
+                        on_toggle_reveal: Some(ClickHandler::new(send(msg(NetworkMsg::Reveal)))),
+                        on_submit: Some(ClickHandler::new(send(msg(NetworkMsg::Join)))),
+                        on_event: Some(Box::new(|event| typed(NetField::Password, event))),
+                        ..PasswordField::default()
+                    },
+                ))
+                .build(state),
+        );
     }
+    let mut page = vec![group("", rows, state)];
     let failed = form.sent.is_some() && state.system.network.failed_ssid == form.sent;
     if failed {
-        below = below.child(text(
+        page.push(error(
             "Connection failed. Check the name and password.",
-            TypeStyle::BODY_S,
-            state.theme.scheme.error,
+            state,
         ));
     }
     if form.request().is_some() {
-        below = below.child(action(
+        page.push(row().justify_end().child(action(
             "settings-wifi-join",
             "Connect",
             ButtonTone::Filled,
             NetworkMsg::Join,
             state,
             ctx,
-        ));
+        )));
     }
-    setting = setting.below(below);
-    setting.build(state)
+    page
 }
 
-fn wired(state: &ShellState, ctx: &mut ViewContext<'_>) -> Message {
-    let on = state.system.network.wired_connected;
-    let flip = send(msg(NetworkMsg::Wired(!on)));
-    Setting::new("Wired")
-        .glyph(Icon::Lan)
-        .subtitle(if on { "Connected" } else { "Off, or no cable" })
-        .control(toggle("settings-wired", on, flip, state, ctx))
+// ── Network page (Wired, Connections, VPN, Proxy, Tailscale) ─────────────────
+
+pub(super) fn body(_settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
+    let net = &state.system.network;
+    let mut page = Elements::new();
+
+    if net.wired_present {
+        let on = net.wired_connected;
+        let flip = send(msg(NetworkMsg::Wired(!on)));
+        let wired = Setting::new("Wired")
+            .glyph(Icon::Lan)
+            .subtitle(if on { "Connected" } else { "Unplugged" })
+            .control(toggle("settings-wired", on, flip, state, ctx))
+            .build(state);
+        page.push(group("", [wired], state));
+    }
+
+    if !net.links.is_empty() {
+        let links: Elements = net.links.iter().map(|l| link_row(l, state)).collect();
+        page.push(group("Connections", links, state));
+    }
+
+    let mut vpns = Elements::new();
+    for vpn in &net.vpns {
+        let on = vpn.state != LinkState::Idle;
+        let flip = send(msg(NetworkMsg::Vpn(vpn.id.clone(), !on)));
+        let Some(key) = VPN_SWITCHES.get(vpns.len()) else {
+            break;
+        };
+        let mut row = Setting::new(&vpn.name)
+            .glyph(Icon::VpnKey)
+            .control(toggle(key, on, flip, state, ctx));
+        if vpn.state == LinkState::Connecting {
+            row = row.subtitle("Connecting…");
+        }
+        vpns.push(row.build(state));
+    }
+    vpns.push(
+        Setting::new("Import from file")
+            .subtitle("OpenVPN or WireGuard")
+            .control(chevron(state))
+            .on_click(
+                NodeKey::named("settings-vpn-import"),
+                SettingsMsg::OpenSubpage(Subpage::NetworkImportVpn),
+            )
+            .build(state),
+    );
+    let proxy_sub = match net.proxy.mode {
+        ProxyMode::None => "Off",
+        ProxyMode::Manual => "Manual",
+        ProxyMode::Auto => "Automatic",
+    };
+    vpns.push(
+        Setting::new("Proxy")
+            .subtitle(proxy_sub)
+            .control(chevron(state))
+            .on_click(
+                NodeKey::named("settings-proxy-edit"),
+                SettingsMsg::OpenSubpage(Subpage::NetworkProxy),
+            )
+            .build(state),
+    );
+    page.push(group("VPN and proxy", vpns, state));
+
+    if let Some(ts) = state.system.tailscale.as_ref() {
+        page.push(tailscale_summary(ts, state, ctx));
+    }
+    page
+}
+
+fn link_row(link: &Link, state: &ShellState) -> Message {
+    let about = if link.addresses.is_empty() {
+        "No address".to_owned()
+    } else {
+        link.addresses.join(" · ")
+    };
+    Setting::new(&link.name)
+        .glyph(if link.wired { Icon::Lan } else { Icon::Wifi })
+        .subtitle(about)
+        .control(chevron(state))
+        .on_click(
+            NodeKey::named(&format!("settings-link-{}", link.id)),
+            SettingsMsg::OpenSubpage(Subpage::NetworkDetails(link.id.clone())),
+        )
         .build(state)
 }
 
-fn error(problem: &str, state: &ShellState) -> Message {
-    text(
-        problem.to_owned(),
-        TypeStyle::BODY_S,
-        state.theme.scheme.error,
-    )
+// ── Connection Details sub-page ──────────────────────────────────────────────
+
+pub(super) fn details_body(
+    id: &str,
+    settings: &State,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Elements {
+    let Some(details) = settings.network.details.as_ref().filter(|d| d.id == id) else {
+        return placeholder(Icon::Lan, "Connection unavailable", state);
+    };
+    let metered = [
+        (Metered::Auto, "Automatic"),
+        (Metered::Yes, "Limited"),
+        (Metered::No, "Unlimited"),
+    ]
+    .map(|(choice, label)| {
+        let pick = msg(NetworkMsg::Metered(choice));
+        (label.to_owned(), details.metered == choice, pick)
+    });
+    let metered_row = Setting::new("Metered connection")
+        .below(choice("settings-metered", metered, state))
+        .build(state);
+
+    let mut page = vec![
+        group("", [metered_row], state),
+        ip_group(details, Family::V4, state, ctx),
+        ip_group(details, Family::V6, state, ctx),
+    ];
+
+    match details.settings().problem() {
+        Some(problem) => page.push(error(problem_text(problem), state)),
+        None => {
+            page.push(row().justify_end().child(action(
+                "settings-link-save",
+                "Save",
+                ButtonTone::Filled,
+                NetworkMsg::SaveDetails,
+                state,
+                ctx,
+            )));
+        }
+    }
+    page
 }
 
-fn heading(label: &str, state: &ShellState) -> Message {
-    section_header(label, SectionStyle::Group, &state.theme)
-}
-
-/// One IP version of a connection's details.
-fn ip_form(
+fn ip_group(
     details: &Details,
     family: Family,
     state: &ShellState,
@@ -235,28 +359,36 @@ fn ip_form(
         let pick = msg(NetworkMsg::Method(family, method));
         (label.to_owned(), ip.method == method, pick)
     });
-    let mut form = col()
-        .gap(m::HEADING_GAP)
-        .child(heading(name, state))
-        .child(choice(&format!("settings-ip-method-{tag}"), methods, state));
+    let mut rows = vec![
+        Setting::new("Method")
+            .below(choice(&format!("settings-ip-method-{tag}"), methods, state))
+            .build(state),
+    ];
     if ip.method == IpMethod::Manual {
-        form = form
-            .child(line(
-                &format!("settings-ip-address-{tag}"),
-                NetField::Address(family),
-                &ip.address,
-                &format!("Address, such as {example}"),
-                state,
-                ctx,
-            ))
-            .child(line(
-                &format!("settings-ip-gateway-{tag}"),
-                NetField::Gateway(family),
-                &ip.gateway,
-                "Gateway",
-                state,
-                ctx,
-            ));
+        rows.push(
+            Setting::new("Address")
+                .below(line(
+                    &format!("settings-ip-address-{tag}"),
+                    NetField::Address(family),
+                    &ip.address,
+                    example,
+                    state,
+                    ctx,
+                ))
+                .build(state),
+        );
+        rows.push(
+            Setting::new("Gateway")
+                .below(line(
+                    &format!("settings-ip-gateway-{tag}"),
+                    NetField::Gateway(family),
+                    &ip.gateway,
+                    "Gateway",
+                    state,
+                    ctx,
+                ))
+                .build(state),
+        );
     }
     if ip.method != IpMethod::Disabled {
         let auto = ip.auto_dns;
@@ -265,89 +397,41 @@ fn ip_form(
             Family::V6 => "settings-dns-auto-6",
         };
         let flip = send(msg(NetworkMsg::AutoDns(family, !auto)));
-        form = form
-            .child(
-                Setting::new("Automatic name servers")
-                    .control(toggle(key, auto, flip, state, ctx))
-                    .build(state),
-            )
-            .child(line(
-                &format!("settings-ip-dns-{tag}"),
-                NetField::Dns(family),
-                &ip.dns,
-                &format!("Name servers, such as {dns_example}"),
-                state,
-                ctx,
-            ));
+        rows.push(
+            Setting::new("Automatic DNS")
+                .control(toggle(key, auto, flip, state, ctx))
+                .build(state),
+        );
+        rows.push(
+            Setting::new("DNS")
+                .below(line(
+                    &format!("settings-ip-dns-{tag}"),
+                    NetField::Dns(family),
+                    &ip.dns,
+                    dns_example,
+                    state,
+                    ctx,
+                ))
+                .build(state),
+        );
     }
-    form
+    group(name, rows, state)
 }
 
-/// A connection in use, and its details while they are open.
-fn link(
-    link: &Link,
-    open: Option<&Details>,
+// ── Proxy sub-page ───────────────────────────────────────────────────────────
+
+pub(super) fn proxy_body(
+    settings: &State,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
-) -> Message {
-    let open = open.filter(|d| d.id == link.id);
-    let (label, toggle_to) = match open {
-        Some(_) => ("Close", None),
-        None => ("Details", Some(link.id.clone())),
+) -> Elements {
+    let Some(draft) = settings.network.proxy.as_ref() else {
+        return Vec::new();
     };
-    let control = action(
-        &format!("settings-link-{}", link.id),
-        label,
-        ButtonTone::Tonal,
-        NetworkMsg::Details(toggle_to),
-        state,
-        ctx,
-    );
-    let about = if link.addresses.is_empty() {
-        "No address yet".to_owned()
-    } else {
-        link.addresses.join(" · ")
-    };
-    let mut setting = Setting::new(&link.name)
-        .glyph(if link.wired { Icon::Lan } else { Icon::Wifi })
-        .subtitle(about)
-        .control(control);
-    let Some(details) = open else {
-        return setting.build(state);
-    };
-    let metered = [
-        (Metered::Auto, "Automatic"),
-        (Metered::Yes, "Limited"),
-        (Metered::No, "Unlimited"),
-    ]
-    .map(|(choice, label)| {
-        let pick = msg(NetworkMsg::Metered(choice));
-        (label.to_owned(), details.metered == choice, pick)
-    });
-    let mut below = col()
-        .gap(m::HEADING_GAP)
-        .child(heading("Data limit (metered)", state))
-        .child(choice("settings-metered", metered, state))
-        .child(ip_form(details, Family::V4, state, ctx))
-        .child(ip_form(details, Family::V6, state, ctx));
-    match details.settings().problem() {
-        Some(problem) => below = below.child(error(problem_text(problem), state)),
-        None => {
-            below = below.child(action(
-                "settings-link-save",
-                "Save",
-                ButtonTone::Filled,
-                NetworkMsg::SaveDetails,
-                state,
-                ctx,
-            ));
-        }
-    }
-    setting = setting.below(below);
-    setting.build(state)
+    proxy_groups(draft, state, ctx)
 }
 
-fn proxy_form(draft: &ProxyDraft, state: &ShellState, ctx: &mut ViewContext<'_>) -> Message {
+fn proxy_groups(draft: &ProxyDraft, state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
     let modes = [
         (ProxyMode::None, "Off"),
         (ProxyMode::Manual, "Manual"),
@@ -357,211 +441,146 @@ fn proxy_form(draft: &ProxyDraft, state: &ShellState, ctx: &mut ViewContext<'_>)
         let pick = msg(NetworkMsg::ProxyMode(mode));
         (label.to_owned(), draft.mode == mode, pick)
     });
-    let mut form = col()
-        .gap(m::HEADING_GAP)
-        .child(choice("settings-proxy-mode", modes, state));
-    let fields: &[(&str, NetField, &TextInputState, &str)] = match draft.mode {
+    let mut rows = vec![
+        Setting::new("Mode")
+            .below(choice("settings-proxy-mode", modes, state))
+            .build(state),
+    ];
+    let fields: &[(&str, &str, NetField, &TextInputState, &str)] = match draft.mode {
         ProxyMode::None => &[],
         ProxyMode::Auto => &[(
+            "Configuration URL",
             "settings-proxy-url",
             NetField::ProxyUrl,
             &draft.url,
-            "Configuration URL",
+            "https://example.com/proxy.pac",
         )],
         ProxyMode::Manual => &[
             (
+                "HTTP proxy",
                 "settings-proxy-http",
                 NetField::ProxyHttp,
                 &draft.http,
-                "HTTP proxy, host:port",
+                "host:port",
             ),
             (
+                "HTTPS proxy",
                 "settings-proxy-https",
                 NetField::ProxyHttps,
                 &draft.https,
-                "HTTPS proxy, host:port",
+                "host:port",
             ),
             (
+                "FTP proxy",
                 "settings-proxy-ftp",
                 NetField::ProxyFtp,
                 &draft.ftp,
-                "FTP proxy, host:port",
+                "host:port",
             ),
             (
+                "SOCKS host",
                 "settings-proxy-socks",
                 NetField::ProxySocks,
                 &draft.socks,
-                "SOCKS host, host:port",
+                "host:port",
             ),
             (
+                "Ignore hosts",
                 "settings-proxy-ignore",
                 NetField::ProxyIgnore,
                 &draft.ignore,
-                "Hosts to reach directly, separated by commas",
+                "localhost, 127.0.0.0/8",
             ),
         ],
     };
-    for (key, field, value, hint) in fields {
-        form = form.child(line(key, *field, value, hint, state, ctx));
+    for (title, key, field, value, hint) in fields {
+        rows.push(
+            Setting::new(*title)
+                .below(line(key, *field, value, hint, state, ctx))
+                .build(state),
+        );
     }
-    form.child(action(
-        "settings-proxy-save",
-        "Save",
-        ButtonTone::Filled,
-        NetworkMsg::SaveProxy,
-        state,
-        ctx,
-    ))
+    vec![
+        group("", rows, state),
+        row().justify_end().child(action(
+            "settings-proxy-save",
+            "Save",
+            ButtonTone::Filled,
+            NetworkMsg::SaveProxy,
+            state,
+            ctx,
+        )),
+    ]
 }
 
-fn proxy(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Message {
-    let held = state.system.network.proxy.mode;
-    let draft = settings.network.proxy.as_ref();
-    let control = action(
-        "settings-proxy-edit",
-        if draft.is_some() { "Cancel" } else { "Change" },
-        ButtonTone::Tonal,
-        NetworkMsg::ProxyForm,
-        state,
-        ctx,
-    );
-    let about = match held {
-        ProxyMode::None => "Off",
-        ProxyMode::Manual => "Set by hand",
-        ProxyMode::Auto => "From a configuration URL",
-    };
-    let mut setting = Setting::new("Proxy").subtitle(about).control(control);
-    if let Some(draft) = draft {
-        setting = setting.below(proxy_form(draft, state, ctx));
-    }
-    setting.build(state)
-}
+// ── Import VPN sub-page ──────────────────────────────────────────────────────
 
-fn import(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Message {
-    let open = settings.network.import.as_ref();
-    let control = action(
-        "settings-vpn-import",
-        if open.is_some() { "Cancel" } else { "Import" },
-        ButtonTone::Tonal,
-        NetworkMsg::ImportForm,
-        state,
-        ctx,
-    );
-    let mut setting = Setting::new("Import from file")
-        .subtitle("OpenVPN (.ovpn) or WireGuard (.conf)")
-        .control(control);
-    let Some(open) = open else {
-        return setting.build(state);
+pub(super) fn import_vpn_body(
+    settings: &State,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Elements {
+    let Some(open) = settings.network.import.as_ref() else {
+        return Vec::new();
     };
-    let mut below = col().gap(m::HEADING_GAP);
-    for (at, path) in open.found.iter().enumerate().take(8) {
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let row = Setting::new(name)
-            .subtitle(
-                path.parent()
-                    .map_or_else(String::new, |p| p.display().to_string()),
-            )
-            .control(action(
-                &format!("settings-vpn-file-{at}"),
-                "Add",
-                ButtonTone::Tonal,
-                NetworkMsg::Import(Some(path.clone())),
-                state,
-                ctx,
-            ));
-        below = below.child(row.build(state));
+    let mut page = Elements::new();
+    if !open.found.is_empty() {
+        let files: Elements = open
+            .found
+            .iter()
+            .enumerate()
+            .take(8)
+            .map(|(at, path)| {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                Setting::new(name)
+                    .subtitle(
+                        path.parent()
+                            .map_or_else(String::new, |p| p.display().to_string()),
+                    )
+                    .control(action(
+                        &format!("settings-vpn-file-{at}"),
+                        "Add",
+                        ButtonTone::Tonal,
+                        NetworkMsg::Import(Some(path.clone())),
+                        state,
+                        ctx,
+                    ))
+                    .build(state)
+            })
+            .collect();
+        page.push(group("Detected files", files, state));
     }
-    if open.found.is_empty() {
-        below = below.child(text(
-            "No VPN files in Downloads or the home folder.",
-            TypeStyle::BODY_S,
-            state.theme.scheme.on_surface_variant,
-        ));
-    }
-    below = below.child(line(
-        "settings-vpn-path",
-        NetField::ImportPath,
-        &open.path,
-        "Or type the file's path",
-        state,
-        ctx,
-    ));
+    let path_row = Setting::new("File path")
+        .below(line(
+            "settings-vpn-path",
+            NetField::ImportPath,
+            &open.path,
+            "/path/to/profile.ovpn or .conf",
+            state,
+            ctx,
+        ))
+        .build(state);
+    page.push(group("", [path_row], state));
     if !open.path.value.trim().is_empty() {
-        below = below.child(action(
+        page.push(row().justify_end().child(action(
             "settings-vpn-path-add",
             "Add",
             ButtonTone::Filled,
             NetworkMsg::Import(None),
             state,
             ctx,
-        ));
-    }
-    setting = setting.below(below);
-    setting.build(state)
-}
-
-pub(super) fn rest(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
-    let net = &state.system.network;
-    let mut page = Elements::new();
-    let mut joins = Elements::new();
-    if net.wired_present {
-        joins.push(wired(state, ctx));
-    }
-    if net.wifi_present && net.wifi_enabled {
-        joins.push(other(settings, state, ctx));
-    }
-    if !joins.is_empty() {
-        page.push(group("", joins, state));
-    }
-    let open = settings.network.details.as_ref();
-    let links: Elements = net
-        .links
-        .iter()
-        .map(|l| link(l, open, state, ctx))
-        .collect();
-    if !links.is_empty() {
-        page.push(group("Connected", links, state));
-    }
-    let mut vpns = Elements::new();
-    for vpn in &net.vpns {
-        let on = vpn.state != LinkState::Idle;
-        let flip = send(msg(NetworkMsg::Vpn(vpn.id.clone(), !on)));
-        // Switch keys have to be static; one per place in the list.
-        let Some(key) = VPN_SWITCHES.get(vpns.len()) else {
-            break;
-        };
-        let mut row = Setting::new(&vpn.name)
-            .glyph(Icon::VpnKey)
-            .control(toggle(key, on, flip, state, ctx));
-        if vpn.state == LinkState::Connecting {
-            row = row.subtitle("Connecting…");
-        }
-        vpns.push(row.build(state));
-    }
-    vpns.push(import(settings, state, ctx));
-    vpns.push(proxy(settings, state, ctx));
-    page.push(group("VPN and proxy", vpns, state));
-    if let Some(ts) = state.system.tailscale.as_ref() {
-        page.push(tailscale_group(ts, settings, state, ctx));
+        )));
     }
     page
 }
 
-fn tailscale_group(
-    ts: &triton_services::Tailscale,
-    settings: &State,
-    state: &ShellState,
-    ctx: &mut ViewContext<'_>,
-) -> Message {
+// ── Tailscale summary & sub-page ─────────────────────────────────────────────
+
+fn tailscale_status(ts: &triton_services::Tailscale) -> String {
     use triton_services::TailscaleState;
-    let running = ts.is_running();
-    let needs_login = matches!(
-        ts.state,
-        TailscaleState::NeedsLogin | TailscaleState::NeedsMachineAuth
-    );
-    let subtitle = match ts.state {
+    match ts.state {
         TailscaleState::Running => {
             let ip = ts
                 .self_node
@@ -579,8 +598,19 @@ fn tailscale_group(
         TailscaleState::NeedsLogin => "Not signed in".to_owned(),
         TailscaleState::NeedsMachineAuth => "Machine approval required".to_owned(),
         TailscaleState::Stopped | TailscaleState::NoState => "Off".to_owned(),
-    };
+    }
+}
 
+fn tailscale_summary(
+    ts: &triton_services::Tailscale,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Message {
+    use triton_services::TailscaleState;
+    let needs_login = matches!(
+        ts.state,
+        TailscaleState::NeedsLogin | TailscaleState::NeedsMachineAuth
+    );
     let active = ts.is_active();
     let head_control = if needs_login {
         action(
@@ -604,18 +634,17 @@ fn tailscale_group(
         )
     };
 
-    let mut rows = Elements::new();
-    rows.push(
+    let mut rows = vec![
         Setting::new("Tailscale")
-            .subtitle(subtitle)
+            .subtitle(tailscale_status(ts))
             .control(head_control)
             .build(state),
-    );
+    ];
 
     if !ts.can_operate {
         rows.push(
             Setting::new("Operator permission required")
-                .subtitle("Run once: sudo tailscale set --operator=$USER")
+                .subtitle("sudo tailscale set --operator=$USER")
                 .control(action(
                     "settings-tailscale-copy-op",
                     "Copy",
@@ -628,168 +657,190 @@ fn tailscale_group(
         );
     }
 
-    if running {
-        let exit_name = ts
-            .active_exit_node()
-            .map_or_else(|| "None".to_owned(), |p| p.hostname.clone());
-        let exit_open = ts.can_operate && settings.network.tailscale_exit;
-        let mut exit_row = Setting::new("Exit node")
-            .glyph(Icon::AltRoute)
-            .subtitle(exit_name);
-        if ts.can_operate {
-            exit_row = exit_row.control(action(
-                "settings-tailscale-exit-toggle",
-                if exit_open { "Done" } else { "Change" },
-                ButtonTone::Tonal,
-                NetworkMsg::TailscaleExitForm,
-                state,
-                ctx,
-            ));
-        }
-        if exit_open {
-            let mut choices = col().gap(m::ROW_GAP);
-            let none_active = ts.exit_node_id.is_none();
-            choices = choices.child(
-                Setting::new("None")
-                    .control(action(
-                        "settings-tailscale-exit-none",
-                        if none_active { "Active" } else { "Use" },
-                        if none_active {
-                            ButtonTone::Filled
-                        } else {
-                            ButtonTone::Tonal
-                        },
-                        NetworkMsg::TailscaleExitNode(None),
-                        state,
-                        ctx,
-                    ))
-                    .build(state),
-            );
-            for (idx, peer) in ts.exit_node_options().enumerate() {
-                let active = ts.exit_node_id.as_deref() == Some(peer.id.as_str()) || peer.exit_node;
-                let mut item = Setting::new(&peer.hostname).control(action(
-                    &format!("settings-tailscale-exit-{idx}"),
-                    if active { "Active" } else { "Use" },
-                    if active {
+    if ts.is_running() {
+        let exit_sub = ts.active_exit_node().map_or_else(
+            || "Exit node & preferences".to_owned(),
+            |p| format!("Exit node: {}", p.hostname),
+        );
+        rows.push(
+            Setting::new("Tailscale settings")
+                .subtitle(exit_sub)
+                .control(chevron(state))
+                .on_click(
+                    NodeKey::named("settings-tailscale-more"),
+                    SettingsMsg::OpenSubpage(Subpage::Tailscale),
+                )
+                .build(state),
+        );
+    }
+
+    group("Tailscale", rows, state)
+}
+
+pub(super) fn tailscale_body(
+    settings: &State,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Elements {
+    let Some(ts) = state.system.tailscale.as_ref() else {
+        return placeholder(Icon::AltRoute, "Tailscale unavailable", state);
+    };
+    let mut page = Elements::new();
+
+    // Exit node group
+    let exit_name = ts
+        .active_exit_node()
+        .map_or_else(|| "None".to_owned(), |p| p.hostname.clone());
+    let exit_open = ts.can_operate && settings.network.tailscale_exit;
+    let mut exit_row = Setting::new("Exit node")
+        .glyph(Icon::AltRoute)
+        .subtitle(exit_name);
+    if ts.can_operate {
+        exit_row = exit_row.control(action(
+            "settings-tailscale-exit-toggle",
+            if exit_open { "Done" } else { "Change" },
+            ButtonTone::Tonal,
+            NetworkMsg::TailscaleExitForm,
+            state,
+            ctx,
+        ));
+    }
+    if exit_open {
+        let mut choices = col().gap(m::ROW_GAP);
+        let none_active = ts.exit_node_id.is_none();
+        choices = choices.child(
+            Setting::new("None")
+                .control(action(
+                    "settings-tailscale-exit-none",
+                    if none_active { "Active" } else { "Use" },
+                    if none_active {
                         ButtonTone::Filled
                     } else {
                         ButtonTone::Tonal
                     },
-                    NetworkMsg::TailscaleExitNode(Some(peer.id.clone())),
+                    NetworkMsg::TailscaleExitNode(None),
                     state,
-                    ctx,
-                ));
-                let sub = match (peer.location.as_str(), peer.latency_ms) {
-                    ("", Some(ms)) => Some(format!("{ms} ms")),
-                    (loc, Some(ms)) => Some(format!("{loc} · {ms} ms")),
-                    (loc, None) if !loc.is_empty() => Some(loc.to_owned()),
-                    _ => None,
-                };
-                if let Some(sub) = sub {
-                    item = item.subtitle(sub);
-                }
-                choices = choices.child(item.build(state));
-            }
-            exit_row = exit_row.below(choices);
-        }
-        rows.push(exit_row.build(state));
-
-        let ts_switch =
-            |key: &'static str, checked: bool, on_msg: NetworkMsg, ctx: &mut ViewContext<'_>| {
-                triton_kit::switch(
-                    triton_kit::Switch {
-                        key: NodeKey::named(key),
-                        checked,
-                        disabled: !ts.can_operate,
-                    },
-                    &state.theme,
-                    ctx.widgets(),
-                    send(msg(on_msg)),
-                )
-            };
-
-        rows.push(
-            Setting::new("Allow LAN access")
-                .subtitle("Reach local network devices while using an exit node")
-                .control(ts_switch(
-                    "settings-tailscale-lan",
-                    ts.allow_lan_access,
-                    NetworkMsg::TailscaleAllowLan(!ts.allow_lan_access),
                     ctx,
                 ))
                 .build(state),
         );
-
-        struct PrefRow {
-            key: &'static str,
-            title: &'static str,
-            sub: &'static str,
-            checked: bool,
-            flip: fn(&mut triton_services::TailscalePrefs),
-        }
-        let pref_rows = [
-            PrefRow {
-                key: "settings-tailscale-dns",
-                title: "Use Tailscale DNS",
-                sub: "MagicDNS and tailnet nameservers",
-                checked: ts.prefs.accept_dns,
-                flip: |p| p.accept_dns = !p.accept_dns,
-            },
-            PrefRow {
-                key: "settings-tailscale-routes",
-                title: "Accept subnet routes",
-                sub: "Reach networks advertised by other nodes",
-                checked: ts.prefs.accept_routes,
-                flip: |p| p.accept_routes = !p.accept_routes,
-            },
-            PrefRow {
-                key: "settings-tailscale-shields",
-                title: "Shields up",
-                sub: "Block incoming connections from the tailnet",
-                checked: ts.prefs.shields_up,
-                flip: |p| p.shields_up = !p.shields_up,
-            },
-            PrefRow {
-                key: "settings-tailscale-ssh",
-                title: "Tailscale SSH",
-                sub: "Allow SSH connections over the tailnet",
-                checked: ts.prefs.run_ssh,
-                flip: |p| p.run_ssh = !p.run_ssh,
-            },
-        ];
-        for pref in pref_rows {
-            let mut next = ts.prefs;
-            (pref.flip)(&mut next);
-            rows.push(
-                Setting::new(pref.title)
-                    .subtitle(pref.sub)
-                    .control(ts_switch(
-                        pref.key,
-                        pref.checked,
-                        NetworkMsg::TailscalePrefs(next),
-                        ctx,
-                    ))
-                    .build(state),
-            );
-        }
-
-        if ts.can_operate {
-            let mut acct = Setting::new("Sign out of tailnet").control(action(
-                "settings-tailscale-logout",
-                "Log out",
-                ButtonTone::Destructive,
-                NetworkMsg::TailscaleLogout,
+        for (idx, peer) in ts.exit_node_options().enumerate() {
+            let active = ts.exit_node_id.as_deref() == Some(peer.id.as_str()) || peer.exit_node;
+            let mut item = Setting::new(&peer.hostname).control(action(
+                &format!("settings-tailscale-exit-{idx}"),
+                if active { "Active" } else { "Use" },
+                if active {
+                    ButtonTone::Filled
+                } else {
+                    ButtonTone::Tonal
+                },
+                NetworkMsg::TailscaleExitNode(Some(peer.id.clone())),
                 state,
                 ctx,
             ));
-            if !ts.tailnet.is_empty() {
-                acct = acct.subtitle(&ts.tailnet);
+            let sub = match (peer.location.as_str(), peer.latency_ms) {
+                ("", Some(ms)) => Some(format!("{ms} ms")),
+                (loc, Some(ms)) => Some(format!("{loc} · {ms} ms")),
+                (loc, None) if !loc.is_empty() => Some(loc.to_owned()),
+                _ => None,
+            };
+            if let Some(sub) = sub {
+                item = item.subtitle(sub);
             }
-            rows.push(acct.build(state));
+            choices = choices.child(item.build(state));
         }
+        exit_row = exit_row.below(choices);
     }
 
-    group("Tailscale", rows, state)
+    let ts_switch =
+        |key: &'static str, checked: bool, on_msg: NetworkMsg, ctx: &mut ViewContext<'_>| {
+            triton_kit::switch(
+                triton_kit::Switch {
+                    key: NodeKey::named(key),
+                    checked,
+                    disabled: !ts.can_operate,
+                },
+                &state.theme,
+                ctx.widgets(),
+                send(msg(on_msg)),
+            )
+        };
+
+    let lan_row = Setting::new("Allow LAN access")
+        .control(ts_switch(
+            "settings-tailscale-lan",
+            ts.allow_lan_access,
+            NetworkMsg::TailscaleAllowLan(!ts.allow_lan_access),
+            ctx,
+        ))
+        .build(state);
+    page.push(group("Routing", [exit_row.build(state), lan_row], state));
+
+    struct PrefRow {
+        key: &'static str,
+        title: &'static str,
+        checked: bool,
+        flip: fn(&mut triton_services::TailscalePrefs),
+    }
+    let pref_rows = [
+        PrefRow {
+            key: "settings-tailscale-dns",
+            title: "Use Tailscale DNS",
+            checked: ts.prefs.accept_dns,
+            flip: |p| p.accept_dns = !p.accept_dns,
+        },
+        PrefRow {
+            key: "settings-tailscale-routes",
+            title: "Accept subnet routes",
+            checked: ts.prefs.accept_routes,
+            flip: |p| p.accept_routes = !p.accept_routes,
+        },
+        PrefRow {
+            key: "settings-tailscale-shields",
+            title: "Shields up",
+            checked: ts.prefs.shields_up,
+            flip: |p| p.shields_up = !p.shields_up,
+        },
+        PrefRow {
+            key: "settings-tailscale-ssh",
+            title: "Tailscale SSH",
+            checked: ts.prefs.run_ssh,
+            flip: |p| p.run_ssh = !p.run_ssh,
+        },
+    ];
+    let prefs: Elements = pref_rows
+        .into_iter()
+        .map(|pref| {
+            let mut next = ts.prefs;
+            (pref.flip)(&mut next);
+            Setting::new(pref.title)
+                .control(ts_switch(
+                    pref.key,
+                    pref.checked,
+                    NetworkMsg::TailscalePrefs(next),
+                    ctx,
+                ))
+                .build(state)
+        })
+        .collect();
+    page.push(group("Preferences", prefs, state));
+
+    if ts.can_operate {
+        let mut acct = Setting::new("Sign out of tailnet").control(action(
+            "settings-tailscale-logout",
+            "Log out",
+            ButtonTone::Destructive,
+            NetworkMsg::TailscaleLogout,
+            state,
+            ctx,
+        ));
+        if !ts.tailnet.is_empty() {
+            acct = acct.subtitle(&ts.tailnet);
+        }
+        page.push(group("Account", [acct.build(state)], state));
+    }
+
+    page
 }
 
 const VPN_SWITCHES: [&str; 8] = [
@@ -803,7 +854,6 @@ const VPN_SWITCHES: [&str; 8] = [
     "settings-vpn-7",
 ];
 
-/// Why the address settings cannot be saved, in words.
 fn problem_text(problem: IpProblem) -> &'static str {
     match problem {
         IpProblem::Address(Family::V4) => "The IPv4 address should read like 192.168.1.20/24",

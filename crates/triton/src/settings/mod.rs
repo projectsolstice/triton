@@ -70,9 +70,48 @@ pub enum ThemeList {
     Icons,
 }
 
+/// A drill-in sub-page inside a top-level Settings page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subpage {
+    /// Keyboard → Keyboard Shortcuts.
+    Shortcuts,
+    /// Windows → Window Rules.
+    WindowRules,
+    /// Bar & Shell → Bar Items.
+    BarItems,
+    /// Bar & Shell → Quick Settings Tiles.
+    QuickSettingsTiles,
+    /// Sound → System Sounds.
+    EventSounds,
+    /// Wi-Fi → Join Other Network.
+    WifiJoinOther,
+    /// Network → Connection Details (IPv4/IPv6/DNS/Metered).
+    NetworkDetails(String),
+    /// Network → Proxy.
+    NetworkProxy,
+    /// Network → Import VPN.
+    NetworkImportVpn,
+    /// Network → Tailscale.
+    Tailscale,
+    /// System → Date & Time.
+    DateTime,
+    /// System → Region & Language.
+    Region,
+    /// System → Users.
+    Users,
+    /// System → About.
+    About,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsMsg {
     Show(Page),
+    /// Open a page and optionally drill straight into one of its sub-pages.
+    ShowAt(Page, Option<Subpage>),
+    /// Drill into a sub-page of the active page.
+    OpenSubpage(Subpage),
+    /// Pop back from the current drill-in sub-page.
+    BackSubpage,
     /// Back to the list of pages, in a narrow window.
     Browse,
     /// A key nothing else took, and whether the window is narrow.
@@ -236,6 +275,8 @@ pub struct BarDrag {
 #[derive(Debug, Clone)]
 pub struct State {
     pub page: Page,
+    /// Active drill-in sub-page inside `page`, if any.
+    pub subpage: Option<Subpage>,
     pub query: TextInputState,
     /// Narrow: the list of pages is up rather than a page.
     pub browsing: bool,
@@ -265,6 +306,7 @@ impl State {
     pub(crate) fn new() -> Self {
         Self {
             page: Page::Appearance,
+            subpage: None,
             query: TextInputState::new(""),
             browsing: false,
             controls: quick_settings::State::default(),
@@ -288,16 +330,24 @@ impl State {
         !self.query.value.trim().is_empty()
     }
 
-    /// What a key means to the window; the page to go to, if it names one.
-    pub(crate) fn key(&mut self, press: &KeyPress, narrow: bool) -> Option<Page> {
+    /// What a key means to the window; the page (and optional sub-page) to go to.
+    pub(crate) fn key(
+        &mut self,
+        press: &KeyPress,
+        narrow: bool,
+    ) -> Option<(Page, Option<Subpage>)> {
         match press.key {
             Key::Escape if self.searching() => self.query = TextInputState::new(""),
             Key::Escape if narrow => self.browsing = true,
             Key::Up | Key::Down if !self.searching() => {
                 let by = if press.key == Key::Up { -1 } else { 1 };
-                return Some(self.page.step(by));
+                return Some((self.page.step(by), None));
             }
-            Key::Enter => return search(&self.query.value).first().map(|hit| hit.page),
+            Key::Enter => {
+                return search(&self.query.value)
+                    .first()
+                    .map(|hit| (hit.page, hit.subpage.clone()));
+            }
             Key::Char('f' | 'F') if press.ctrl => self.browsing = narrow,
             _ if press.ctrl => {}
             _ => {
@@ -340,7 +390,7 @@ mod tests {
         assert!(state.searching());
         assert_eq!(
             state.key(&press(Key::Enter, None), false),
-            Some(Page::Appearance)
+            Some((Page::Appearance, None))
         );
         assert_eq!(state.key(&press(Key::Escape, None), false), None);
         assert!(!state.searching());
@@ -351,10 +401,13 @@ mod tests {
         let mut state = State::new();
         assert_eq!(
             state.key(&press(Key::Down, None), false),
-            Some(Page::Windows)
+            Some((Page::Bar, None))
         );
-        state.page = Page::Network;
-        assert_eq!(state.key(&press(Key::Up, None), false), Some(Page::Network));
+        state.page = Page::Wifi;
+        assert_eq!(
+            state.key(&press(Key::Up, None), false),
+            Some((Page::Wifi, None))
+        );
     }
 
     #[test]

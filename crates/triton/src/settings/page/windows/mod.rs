@@ -15,7 +15,7 @@ use crate::settings::blocks::{
     Elements, Setting, chevron, choice, disclosure_chevron, flip, group, send,
     subpage_header as sub_head,
 };
-use crate::settings::{SettingsMsg, State};
+use crate::settings::{SettingsMsg, State, Subpage};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use crate::util::fuzzy;
@@ -299,14 +299,42 @@ pub(super) fn body(
     page.push(group(
         "Window switcher",
         [Setting::new("Alt+Tab scope")
-            .subtitle("Which windows appear in the switcher")
             .below(choice("settings-switcher-scope", scopes, state))
             .build(state)],
         state,
     ));
 
-    page.extend(window_rules_section(state, ctx));
+    let rule_count = state.window_rules.rules.len();
+    let rule_sub = if rule_count == 1 {
+        "1 rule".to_owned()
+    } else {
+        format!("{rule_count} rules")
+    };
+    let rules_nav = Setting::new("Window rules")
+        .glyph(Icon::Tune)
+        .subtitle(rule_sub)
+        .control(chevron(state))
+        .on_click(
+            NodeKey::named("settings-window-rules-nav"),
+            SettingsMsg::OpenSubpage(Subpage::WindowRules),
+        )
+        .build(state);
+    page.push(group("", [rules_nav], state));
     page
+}
+
+/// The Window Rules drill-in sub-page (rules list, external rules, Add/Reset,
+/// and nested rule editor).
+pub(super) fn rules_body(
+    settings: &State,
+    state: &ShellState,
+    width: f32,
+    ctx: &mut ViewContext<'_>,
+) -> Elements {
+    if let Some(WindowRulesModal::Editor(editor)) = &settings.window_rules.modal {
+        return rule_editor_body(editor, width, state, ctx);
+    }
+    window_rules_section(state, ctx)
 }
 
 // ── Window rules list ────────────────────────────────────────────────────────

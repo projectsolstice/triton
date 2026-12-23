@@ -154,7 +154,12 @@ impl State {
         match msg {
             CheatMsg::Key(press) => self.key(&press, state),
             CheatMsg::Show(category) => self.category = category,
-            CheatMsg::Edit => return vec![Effect::OpenSettings(Some(Page::Shortcuts))],
+            CheatMsg::Edit => {
+                return vec![Effect::OpenSettingsAt(
+                    Page::Keyboard,
+                    Some(crate::settings::Subpage::Shortcuts),
+                )];
+            }
         }
         Vec::new()
     }
@@ -588,7 +593,10 @@ mod tests {
         let effects = State::default().update(CheatMsg::Edit, &shipped());
         assert!(matches!(
             effects.as_slice(),
-            [Effect::OpenSettings(Some(Page::Shortcuts))]
+            [Effect::OpenSettingsAt(
+                Page::Keyboard,
+                Some(crate::settings::Subpage::Shortcuts),
+            )]
         ));
     }
 }

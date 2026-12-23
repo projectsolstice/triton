@@ -87,7 +87,7 @@ pub struct HeadlessArgs {
     pub osd: Option<OsdPayload>,
     /// Settings page to render.
     #[arg(long = "page", value_parser = settings_page, requires = "target")]
-    pub settings_page: Option<Page>,
+    pub settings_page: Option<(Page, Option<crate::settings::Subpage>)>,
     /// System Monitor page to render.
     #[arg(long = "monitor-page", value_parser = monitor_page, requires = "target")]
     pub monitor_page: Option<crate::system_monitor::Page>,
@@ -132,8 +132,8 @@ fn monitor_page(name: &str) -> Result<crate::system_monitor::Page, String> {
         .ok_or_else(|| format!("no system monitor page called {name}"))
 }
 
-fn settings_page(name: &str) -> Result<Page, String> {
-    Page::from_name(name).ok_or_else(|| format!("no settings page called {name}"))
+fn settings_page(name: &str) -> Result<(Page, Option<crate::settings::Subpage>), String> {
+    Page::resolve_name(name).ok_or_else(|| format!("no settings page called {name}"))
 }
 
 impl Default for HeadlessArgs {
@@ -768,7 +768,11 @@ fn setup_events(
         cmds.extend(app.sample_preview(now));
     }
     if surfaces.contains(&SurfaceRole::Settings) {
-        cmds.extend(app.open_settings(args.settings_page, now));
+        let (page, subpage) = match args.settings_page.clone() {
+            Some((page, sub)) => (Some(page), sub),
+            None => (None, None),
+        };
+        cmds.extend(app.open_settings_at(page, subpage, now));
     }
     if surfaces.contains(&SurfaceRole::Monitor) {
         cmds.extend(app.open_monitor(args.monitor_page.clone(), now));

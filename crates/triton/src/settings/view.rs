@@ -197,12 +197,13 @@ fn results(settings: &State, state: &ShellState) -> Element<ShellMessage> {
         .into_iter()
         .map(|hit| {
             let page = hit.page;
+            let subpage = hit.subpage.clone();
             list_row(
                 triton_kit::ListRow {
                     key: Some(NodeKey::named(&format!("settings-hit-{}", hit.title))),
                     selected: false,
                     on_click: Some(ClickHandler::new(move || {
-                        ShellMessage::Settings(SettingsMsg::Show(page))
+                        ShellMessage::Settings(SettingsMsg::ShowAt(page, subpage.clone()))
                     })),
                     below: None,
                 },

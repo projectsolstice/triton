@@ -479,6 +479,9 @@ impl TritonShell {
                     });
                 }
                 Effect::OpenSettings(page) => cmds.extend(self.open_settings(page, now)),
+                Effect::OpenSettingsAt(page, subpage) => {
+                    cmds.extend(self.open_settings_at(Some(page), subpage, now))
+                }
                 Effect::OpenPanel(kind) => {
                     let output = self.state.panel.as_ref().map(|p| p.output.clone());
                     cmds.extend(self.open_panel(kind, output, now));

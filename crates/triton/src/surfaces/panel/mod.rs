@@ -224,6 +224,7 @@ pub(crate) enum Effect {
     SetBarMode(BarMode),
     /// Open Settings, on this page if one is given.
     OpenSettings(Option<crate::settings::Page>),
+    OpenSettingsAt(crate::settings::Page, Option<crate::settings::Subpage>),
     /// Open another shell panel (replacing the current one).
     OpenPanel(PanelKind),
     /// Open the System Monitor window.

@@ -34,6 +34,7 @@ pub(super) struct Setting {
     glyph: Option<Icon>,
     title: String,
     subtitle: Option<String>,
+    tabular_subtitle: bool,
     control: Option<Element<ShellMessage>>,
     below: Option<Element<ShellMessage>>,
     selected: bool,
@@ -55,6 +56,13 @@ impl Setting {
 
     pub(super) fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Subtitle rendered with tabular numerals (for live counters/percentages).
+    pub(super) fn subtitle_tabular(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self.tabular_subtitle = true;
         self
     }
 
@@ -83,16 +91,36 @@ impl Setting {
 
     pub(super) fn build(self, state: &ShellState) -> Element<ShellMessage> {
         let theme = &state.theme;
-        let (ink, _) = row_inks(self.selected, theme);
+        let (ink, sub_ink) = row_inks(self.selected, theme);
         let glyph = self
             .glyph
             .map(|g| icon(g, IconStyle::Outlined, SIZE.icon_m, ink));
-        let text = row().flex_1().min_w(0.).child(list_row_text(
-            &self.title,
-            self.subtitle.as_deref(),
-            self.selected,
-            theme,
-        ));
+        let label = if self.tabular_subtitle {
+            col()
+                .flex_1()
+                .min_w(0.0)
+                .gap(triton_kit::metric::list::TEXT_GAP)
+                .child(
+                    triton_engine::text(
+                        self.title,
+                        triton_design::typography::TypeStyle::LABEL_L,
+                        ink,
+                    )
+                    .truncate(),
+                )
+                .child_opt(self.subtitle.map(|sub| {
+                    triton_engine::text(
+                        sub,
+                        triton_engine::FontSpec::from(triton_design::typography::TypeStyle::BODY_S)
+                            .tabular(),
+                        sub_ink,
+                    )
+                    .truncate()
+                }))
+        } else {
+            list_row_text(&self.title, self.subtitle.as_deref(), self.selected, theme)
+        };
+        let text = row().flex_1().min_w(0.).child(label);
         let (key, on_click) = self
             .click
             .map(|(key, msg)| (key, ClickHandler::new(send(msg))))

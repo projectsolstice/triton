@@ -3,21 +3,18 @@
 use crate::housekeeping::PURGE_DAYS;
 use crate::prefs::LOCK_DELAYS;
 use crate::settings::SettingsMsg;
-use crate::settings::blocks::flip;
-use crate::settings::blocks::{Elements, Setting, choice, group};
+use crate::settings::blocks::{Elements, Setting, flip, group};
 use crate::shell::{Privacy, ShellMessage};
 use crate::state::ShellState;
 use triton_design::icon::Icon;
 use triton_engine::{Element, ViewContext};
-
-// ── Privacy ──────────────────────────────────────────────────────────────────
+use triton_kit::{ComboRow, combo_row};
 
 pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
-    let set = |choice| SettingsMsg::Privacy(choice);
+    let set = SettingsMsg::Privacy;
     let mut lock = vec![
         Setting::new("Automatic screen lock")
             .glyph(Icon::Lock)
-            .subtitle("Lock after the screen turns off")
             .control(flip(
                 "settings-auto-lock",
                 state.prefs.auto_lock,
@@ -28,20 +25,34 @@ pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
             .build(state),
     ];
     if state.prefs.auto_lock {
-        let delays = LOCK_DELAYS.map(|seconds| {
-            let label = match seconds {
+        let selected = LOCK_DELAYS
+            .iter()
+            .position(|&s| s == state.prefs.lock_delay)
+            .unwrap_or(0);
+        let labels: Vec<String> = LOCK_DELAYS
+            .into_iter()
+            .map(|seconds| match seconds {
                 0 => "Instant".to_owned(),
                 s if s < 60 => format!("{s} s"),
                 s => format!("{} min", s / 60),
-            };
-            let to = set(Privacy::LockDelay(seconds));
-            (label, state.prefs.lock_delay == seconds, to)
-        });
-        lock.push(
-            Setting::new("Lock delay")
-                .below(choice("settings-lock-delay", delays, state))
-                .build(state),
-        );
+            })
+            .collect();
+        lock.push(combo_row(
+            &state.theme,
+            ctx,
+            ComboRow::new(
+                "settings-lock-delay",
+                "Lock delay",
+                labels,
+                selected,
+                |idx| match LOCK_DELAYS.get(idx) {
+                    Some(&seconds) => {
+                        ShellMessage::Settings(SettingsMsg::Privacy(Privacy::LockDelay(seconds)))
+                    }
+                    None => ShellMessage::None,
+                },
+            ),
+        ));
     }
     lock.push(
         Setting::new("Lock on suspend")
@@ -57,14 +68,12 @@ pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
     vec![group("Screen lock", lock, state), purge(state, ctx)]
 }
 
-/// GNOME's Trash & Temporary Files, done by the shell's housekeeping.
 fn purge(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage> {
-    let set = |choice| SettingsMsg::Privacy(choice);
+    let set = SettingsMsg::Privacy;
     let held = state.prefs.purge;
     let mut rows = vec![
         Setting::new("Empty trash automatically")
             .glyph(Icon::DeleteSweep)
-            .subtitle("Trash can hold personal or sensitive files")
             .control(flip(
                 "settings-purge-trash",
                 held.trash,
@@ -84,23 +93,34 @@ fn purge(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage>
             .build(state),
     ];
     if held.trash || held.temp {
-        let ages = PURGE_DAYS.map(|days| {
-            let label = match days {
+        let selected = PURGE_DAYS
+            .iter()
+            .position(|&d| d == held.after_days)
+            .unwrap_or(0);
+        let labels: Vec<String> = PURGE_DAYS
+            .into_iter()
+            .map(|days| match days {
                 0 => "1 hour".to_owned(),
                 1 => "1 day".to_owned(),
                 d => format!("{d} days"),
-            };
-            (
-                label,
-                held.after_days == days,
-                set(Privacy::DeleteAfter(days)),
-            )
-        });
-        rows.push(
-            Setting::new("Delete after")
-                .below(choice("settings-purge-after", ages, state))
-                .build(state),
-        );
+            })
+            .collect();
+        rows.push(combo_row(
+            &state.theme,
+            ctx,
+            ComboRow::new(
+                "settings-purge-after",
+                "Delete after",
+                labels,
+                selected,
+                |idx| match PURGE_DAYS.get(idx) {
+                    Some(&days) => {
+                        ShellMessage::Settings(SettingsMsg::Privacy(Privacy::DeleteAfter(days)))
+                    }
+                    None => ShellMessage::None,
+                },
+            ),
+        ));
     }
     group("Trash & temporary files", rows, state)
 }
