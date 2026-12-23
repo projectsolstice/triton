@@ -127,6 +127,10 @@ pub enum PointerButton {
     Secondary,
     /// `BTN_MIDDLE` (274).
     Middle,
+    /// `BTN_SIDE` (275) — mouse back button.
+    Back,
+    /// `BTN_EXTRA` (276) — mouse forward button.
+    Forward,
     /// Any other evdev button code.
     Other(u32),
 }
@@ -138,6 +142,10 @@ impl PointerButton {
     pub const BTN_RIGHT: u32 = 273;
     /// Linux evdev code of `BTN_MIDDLE`.
     pub const BTN_MIDDLE: u32 = 274;
+    /// Linux evdev code of `BTN_SIDE` (browser/navigation back).
+    pub const BTN_SIDE: u32 = 275;
+    /// Linux evdev code of `BTN_EXTRA` (browser/navigation forward).
+    pub const BTN_EXTRA: u32 = 276;
 
     /// Classify an evdev button code.
     pub fn from_code(code: u32) -> Self {
@@ -145,6 +153,8 @@ impl PointerButton {
             Self::BTN_LEFT => Self::Primary,
             Self::BTN_RIGHT => Self::Secondary,
             Self::BTN_MIDDLE => Self::Middle,
+            Self::BTN_SIDE => Self::Back,
+            Self::BTN_EXTRA => Self::Forward,
             other => Self::Other(other),
         }
     }
@@ -155,6 +165,8 @@ impl PointerButton {
             Self::Primary => Self::BTN_LEFT,
             Self::Secondary => Self::BTN_RIGHT,
             Self::Middle => Self::BTN_MIDDLE,
+            Self::Back => Self::BTN_SIDE,
+            Self::Forward => Self::BTN_EXTRA,
             Self::Other(c) => c,
         }
     }
@@ -219,6 +231,18 @@ pub enum Key {
     PageUp,
     PageDown,
     Space,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
     /// Either Shift key.
     Shift,
     /// Either Control key.

@@ -9,8 +9,23 @@
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use super::{InteractionState, NodeKey};
+
+/// Window edge or corner for an interactive compositor resize
+/// (`xdg_toplevel::resize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResizeEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
 
 /// Engine-level side effect requested by an internal widget handler without
 /// routing through `App::Message`.
@@ -25,6 +40,20 @@ pub enum EngineAction {
     SetFocus(Option<NodeKey>),
     /// Scroll enclosing scroll containers to bring `NodeKey` into view.
     ScrollIntoView(NodeKey),
+    /// Begin an interactive compositor window move (`xdg_toplevel::move_`).
+    StartWindowMove,
+    /// Begin an interactive compositor window resize (`xdg_toplevel::resize`).
+    StartWindowResize(ResizeEdge),
+    /// Toggle maximized state on the current desktop window.
+    ToggleMaximized,
+    /// Toggle fullscreen state on the current desktop window.
+    ToggleFullscreen,
+    /// Minimize the current desktop window (`xdg_toplevel::set_minimized`).
+    MinimizeWindow,
+    /// Request closing the current desktop window (routes through `on_close_requested`).
+    CloseWindow,
+    /// Schedule a one-shot redraw after `Duration` without spinning vsync frames.
+    ScheduleRedraw(Duration),
 }
 
 /// Typed, per-[`NodeKey`] ephemeral widget state store owned by each surface.
@@ -36,6 +65,7 @@ pub enum EngineAction {
 pub struct WidgetStateStore {
     entries: HashMap<(NodeKey, TypeId), Box<dyn Any>>,
     seen: HashSet<NodeKey>,
+    next_redraw_at: Option<Instant>,
 }
 
 impl fmt::Debug for WidgetStateStore {
@@ -154,6 +184,25 @@ impl WidgetStateStore {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.seen.clear();
+        self.next_redraw_at = None;
+    }
+
+    /// Record a one-shot redraw deadline (earliest deadline wins).
+    pub fn schedule_redraw_at(&mut self, at: Instant) {
+        self.next_redraw_at = Some(match self.next_redraw_at {
+            Some(prev) => prev.min(at),
+            None => at,
+        });
+    }
+
+    /// Take and clear any one-shot redraw deadline requested during `view()`.
+    pub fn take_scheduled_redraw(&mut self) -> Option<Instant> {
+        self.next_redraw_at.take()
+    }
+
+    /// Inspect any pending one-shot redraw deadline without clearing it.
+    pub fn peek_scheduled_redraw(&self) -> Option<Instant> {
+        self.next_redraw_at
     }
 }
 
@@ -164,12 +213,23 @@ pub struct LocalEventCtx<'a> {
     pub interaction: &'a mut InteractionState,
     pub actions: &'a mut Vec<EngineAction>,
     pub dirty: bool,
+    pub now: Instant,
 }
 
 impl LocalEventCtx<'_> {
+    /// Timestamp of the event currently being dispatched.
+    pub fn now(&self) -> Instant {
+        self.now
+    }
+
     /// Request a redraw on the current surface.
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    /// Schedule a one-shot redraw after `delay` (0% idle CPU in between).
+    pub fn schedule_redraw(&mut self, delay: Duration) {
+        self.actions.push(EngineAction::ScheduleRedraw(delay));
     }
 
     /// Copy UTF-8 text to the Wayland clipboard.
@@ -193,6 +253,39 @@ impl LocalEventCtx<'_> {
     pub fn scroll_into_view(&mut self, key: NodeKey) {
         self.interaction.request_scroll_into_view(key);
         self.actions.push(EngineAction::ScrollIntoView(key));
+        self.dirty = true;
+    }
+
+    /// Begin an interactive CSD window drag-to-move on the current toplevel.
+    pub fn start_window_move(&mut self) {
+        self.actions.push(EngineAction::StartWindowMove);
+    }
+
+    /// Begin an interactive CSD window resize from `edge` on the current toplevel.
+    pub fn start_window_resize(&mut self, edge: ResizeEdge) {
+        self.actions.push(EngineAction::StartWindowResize(edge));
+    }
+
+    /// Toggle maximized state on the current toplevel window.
+    pub fn toggle_maximized(&mut self) {
+        self.actions.push(EngineAction::ToggleMaximized);
+        self.dirty = true;
+    }
+
+    /// Toggle fullscreen state on the current toplevel window.
+    pub fn toggle_fullscreen(&mut self) {
+        self.actions.push(EngineAction::ToggleFullscreen);
+        self.dirty = true;
+    }
+
+    /// Minimize the current toplevel window.
+    pub fn minimize_window(&mut self) {
+        self.actions.push(EngineAction::MinimizeWindow);
+    }
+
+    /// Request closing the current toplevel window.
+    pub fn close_window(&mut self) {
+        self.actions.push(EngineAction::CloseWindow);
         self.dirty = true;
     }
 }

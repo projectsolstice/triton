@@ -801,9 +801,15 @@ impl<A: ShellApp> WindowHandler for Runtime<A> {
             .map_or(cur.1, std::num::NonZeroU32::get);
         let focused = configure.is_activated();
         let tiled = configure.is_tiled();
+        let fullscreen = configure.is_fullscreen();
+        let maximized = configure.is_maximized();
         if let Some(host) = self.hosts.get_mut(&id) {
             host.window_focused = focused;
             host.window_tiled = tiled;
+            host.window_fullscreen = fullscreen;
+            host.window_maximized = maximized;
+            host.pending_fullscreen = None;
+            host.pending_maximized = None;
         }
         self.resize_host(id, w, h);
         self.present(id, qh);

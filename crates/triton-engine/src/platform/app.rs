@@ -320,6 +320,10 @@ pub struct ViewContext<'a> {
     /// Whether this window is tiled by the compositor (`xdg_toplevel` tiled
     /// state). Used by CSD chrome to adapt corner radii and window controls.
     pub window_tiled: bool,
+    /// Whether this window is fullscreen (`xdg_toplevel` fullscreen state).
+    pub window_fullscreen: bool,
+    /// Whether this window is maximized (`xdg_toplevel` maximized state).
+    pub window_maximized: bool,
     pub interaction: &'a InteractionState,
     /// Per-surface keyed widget-local ephemeral state store (GC'd on unmount).
     pub state: &'a mut WidgetStateStore,
@@ -423,6 +427,17 @@ impl ViewContext<'_> {
     pub fn is_scrolled_bottom(&self, key: impl Into<NodeKey>) -> bool {
         self.interaction.is_scrolled_bottom(key.into())
     }
+
+    /// Schedule a one-shot redraw at `deadline` (for idle-safe widget timers
+    /// like tooltip hover delays or toast expiry without spinning vsync).
+    pub fn schedule_redraw_at(&mut self, deadline: Instant) {
+        self.state.schedule_redraw_at(deadline);
+    }
+
+    /// Schedule a one-shot redraw `delay` from `self.now`.
+    pub fn schedule_redraw_in(&mut self, delay: Duration) {
+        self.state.schedule_redraw_at(self.now + delay);
+    }
 }
 
 impl fmt::Debug for ViewContext<'_> {
@@ -432,6 +447,8 @@ impl fmt::Debug for ViewContext<'_> {
             .field("scale", &self.scale)
             .field("window_focused", &self.window_focused)
             .field("window_tiled", &self.window_tiled)
+            .field("window_fullscreen", &self.window_fullscreen)
+            .field("window_maximized", &self.window_maximized)
             .finish()
     }
 }
@@ -500,6 +517,15 @@ pub enum AppCommand<Id, Timer> {
     /// Toggle fullscreen on a desktop window (`xdg_toplevel::set_fullscreen` / `unset_fullscreen`).
     /// No-op on layer-shell or lock surfaces.
     SetFullscreen(Id, bool),
+    /// Toggle maximized state on a desktop window (`xdg_toplevel::set_maximized` / `unset_maximized`).
+    /// No-op on layer-shell or lock surfaces.
+    SetMaximized(Id, bool),
+    /// Minimize a desktop window (`xdg_toplevel::set_minimized`).
+    /// No-op on layer-shell or lock surfaces.
+    MinimizeWindow(Id),
+    /// Begin an interactive CSD drag-to-move on a desktop window (`xdg_toplevel::move_`).
+    /// Uses the latest pointer/touch serial; no-op on layer-shell or lock surfaces.
+    StartWindowMove(Id),
     /// Exit the event loop cleanly.
     Quit,
 }

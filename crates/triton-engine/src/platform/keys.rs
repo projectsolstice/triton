@@ -34,6 +34,18 @@ pub(super) fn map_keysym(keysym: Keysym, utf8: Option<&str>) -> Key {
         Keysym::Home | Keysym::KP_Home => Key::Home,
         Keysym::End | Keysym::KP_End => Key::End,
         Keysym::space => Key::Space,
+        Keysym::F1 => Key::F1,
+        Keysym::F2 => Key::F2,
+        Keysym::F3 => Key::F3,
+        Keysym::F4 => Key::F4,
+        Keysym::F5 => Key::F5,
+        Keysym::F6 => Key::F6,
+        Keysym::F7 => Key::F7,
+        Keysym::F8 => Key::F8,
+        Keysym::F9 => Key::F9,
+        Keysym::F10 => Key::F10,
+        Keysym::F11 => Key::F11,
+        Keysym::F12 => Key::F12,
         // With Ctrl held the text is a control code, so the key is named by
         // what it is labelled instead.
         _ => utf8
@@ -78,6 +90,7 @@ mod tests {
         // Ctrl+V reaches the client as the keysym `v` with the text U+0016.
         assert_eq!(map_keysym(Keysym::v, Some("\u{16}")), Key::Char('v'));
         assert_eq!(map_keysym(Keysym::V, Some("\u{16}")), Key::Char('V'));
-        assert_eq!(map_keysym(Keysym::F5, None), Key::Other);
+        assert_eq!(map_keysym(Keysym::F5, None), Key::F5);
+        assert_eq!(map_keysym(Keysym::F11, None), Key::F11);
     }
 }

@@ -243,6 +243,11 @@ struct SurfaceHost<A: ShellApp> {
     configured: bool,
     window_focused: bool,
     window_tiled: bool,
+    window_fullscreen: bool,
+    window_maximized: bool,
+    pending_fullscreen: Option<bool>,
+    pending_maximized: Option<bool>,
+    redraw_deadline: Option<Instant>,
     frame_pending: bool,
     needs_redraw: bool,
     interaction: InteractionState,
@@ -497,6 +502,8 @@ struct Runtime<A: ShellApp> {
     timers: TimerScheduler<A::Timer>,
     /// The single armed calloop timer (earliest deadline), if any.
     timer_token: Option<RegistrationToken>,
+    /// The single armed calloop timer for widget-scheduled one-shot redraws.
+    redraw_timer: Option<(Instant, RegistrationToken)>,
     /// The timer that reaps lingering surfaces, and when it fires.
     linger_timer: Option<(Instant, RegistrationToken)>,
     /// Global reduced-motion flag forwarded to every surface's `Animator`.
@@ -734,6 +741,7 @@ impl<A: ShellApp> Runtime<A> {
             signal,
             timers: TimerScheduler::new(),
             timer_token: None,
+            redraw_timer: None,
             linger_timer: None,
             reduce_motion: false,
             started: false,
@@ -952,6 +960,32 @@ impl<A: ShellApp> Runtime<A> {
                         } else {
                             window.unset_fullscreen();
                         }
+                    }
+                }
+                AppCommand::SetMaximized(id, maximized) => {
+                    if let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        if maximized {
+                            window.set_maximized();
+                        } else {
+                            window.unset_maximized();
+                        }
+                    }
+                }
+                AppCommand::MinimizeWindow(id) => {
+                    if let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        window.set_minimized();
+                    }
+                }
+                AppCommand::StartWindowMove(id) => {
+                    if let (Some(seat), Some((serial, _))) = (&self.seat, &self.last_input)
+                        && let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        window.move_(seat, *serial);
                     }
                 }
                 AppCommand::SetReduceMotion(enabled) => {
@@ -1199,6 +1233,51 @@ impl<A: ShellApp> Runtime<A> {
         }
     }
 
+    /// Re-arm the single calloop timer for the earliest widget-requested
+    /// one-shot redraw deadline across all live surfaces.
+    pub(super) fn rearm_redraw_timer(&mut self, qh: &QueueHandle<Self>) {
+        let earliest = self.hosts.values().filter_map(|h| h.redraw_deadline).min();
+        if self.redraw_timer.as_ref().map(|(at, _)| *at) == earliest {
+            return;
+        }
+        if let Some((_, tok)) = self.redraw_timer.take() {
+            self.loop_handle.remove(tok);
+        }
+        let Some(deadline) = earliest else {
+            return;
+        };
+        let delay = deadline.saturating_duration_since(Instant::now());
+        let qh_clone = qh.clone();
+        let source = Timer::from_duration(delay);
+        match self
+            .loop_handle
+            .insert_source(source, move |_, (), rt: &mut Runtime<A>| {
+                rt.redraw_timer = None;
+                let now = Instant::now();
+                let due_ids: Vec<A::SurfaceId> = rt
+                    .hosts
+                    .iter_mut()
+                    .filter_map(|(&id, host)| {
+                        if host.redraw_deadline.is_some_and(|at| at <= now) {
+                            host.redraw_deadline = None;
+                            host.needs_redraw = true;
+                            Some(id)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for id in due_ids {
+                    rt.present(id, &qh_clone);
+                }
+                rt.rearm_redraw_timer(&qh_clone);
+                TimeoutAction::Drop
+            }) {
+            Ok(tok) => self.redraw_timer = Some((deadline, tok)),
+            Err(e) => tracing::error!(?e, "insert redraw timer source failed"),
+        }
+    }
+
     fn dispatch_ui_event_deferred(
         &mut self,
         id: A::SurfaceId,
@@ -1210,13 +1289,15 @@ impl<A: ShellApp> Runtime<A> {
             let Some(host) = self.hosts.get_mut(&id) else {
                 return false;
             };
-            host.built.dispatch_event_with_state(
+            host.built.dispatch_event_with_state_at(
                 event,
                 &mut host.interaction,
                 &mut host.widget_state,
+                now,
             )
         };
         let mut dirty = result.dirty;
+        let mut redraw_timer_changed = false;
         for action in result.actions {
             match action {
                 EngineAction::CopyClipboard(text) => self.copy_to_clipboard(text, qh),
@@ -1233,7 +1314,85 @@ impl<A: ShellApp> Runtime<A> {
                         dirty = true;
                     }
                 }
+                EngineAction::StartWindowMove => {
+                    if let (Some(seat), Some((serial, _))) = (&self.seat, &self.last_input)
+                        && let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        window.move_(seat, *serial);
+                    }
+                }
+                EngineAction::StartWindowResize(edge) => {
+                    if let (Some(seat), Some((serial, _))) = (&self.seat, &self.last_input)
+                        && let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge as XdgEdge;
+                        let xdg_edge = match edge {
+                            crate::ui::ResizeEdge::Top => XdgEdge::Top,
+                            crate::ui::ResizeEdge::Bottom => XdgEdge::Bottom,
+                            crate::ui::ResizeEdge::Left => XdgEdge::Left,
+                            crate::ui::ResizeEdge::Right => XdgEdge::Right,
+                            crate::ui::ResizeEdge::TopLeft => XdgEdge::TopLeft,
+                            crate::ui::ResizeEdge::TopRight => XdgEdge::TopRight,
+                            crate::ui::ResizeEdge::BottomLeft => XdgEdge::BottomLeft,
+                            crate::ui::ResizeEdge::BottomRight => XdgEdge::BottomRight,
+                        };
+                        window.xdg_toplevel().resize(seat, *serial, xdg_edge);
+                    }
+                }
+                EngineAction::ToggleMaximized => {
+                    if let Some(host) = self.hosts.get_mut(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        let next = !host.pending_maximized.unwrap_or(host.window_maximized);
+                        host.pending_maximized = Some(next);
+                        if next {
+                            window.set_maximized();
+                        } else {
+                            window.unset_maximized();
+                        }
+                    }
+                }
+                EngineAction::ToggleFullscreen => {
+                    if let Some(host) = self.hosts.get_mut(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        let next = !host.pending_fullscreen.unwrap_or(host.window_fullscreen);
+                        host.pending_fullscreen = Some(next);
+                        if next {
+                            window.set_fullscreen(None);
+                        } else {
+                            window.unset_fullscreen();
+                        }
+                    }
+                }
+                EngineAction::MinimizeWindow => {
+                    if let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                    {
+                        window.set_minimized();
+                    }
+                }
+                EngineAction::CloseWindow => {
+                    let cmds = self.app.on_close_requested(id, now);
+                    self.flush_app_commands(cmds, qh, "close_action");
+                    dirty = true;
+                }
+                EngineAction::ScheduleRedraw(delay) => {
+                    if let Some(host) = self.hosts.get_mut(&id) {
+                        let at = now + delay;
+                        host.redraw_deadline = Some(match host.redraw_deadline {
+                            Some(prev) => prev.min(at),
+                            None => at,
+                        });
+                        redraw_timer_changed = true;
+                    }
+                }
             }
+        }
+        if redraw_timer_changed {
+            self.rearm_redraw_timer(qh);
         }
         let msgs = result.messages;
 
