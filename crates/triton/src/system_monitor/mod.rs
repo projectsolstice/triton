@@ -8,7 +8,7 @@ mod pages;
 mod processes;
 
 use crate::metric::system_monitor as m;
-use triton_design::shape::{SIZE, SPACE};
+use triton_design::shape::Density;
 use triton_design::typography::TypeStyle;
 use triton_engine::{
     Edges, Element, InputEvent, Key, NodeKey, SizeClass, SurfaceSpec, ViewContext, WindowSpec,
@@ -322,21 +322,32 @@ pub(crate) fn view(
     let theme = &state.theme;
     let current = open.page.resolved(state);
 
-    // As tall as Settings' search field, so both windows' lists start level.
     let sidebar_header = row()
-        .h(SIZE.search_field + SPACE[2] * 2.0)
-        .px(SPACE[2] + SPACE[2])
+        .w_full()
+        .h(Density::Compact.header_bar())
+        .px(10.0)
         .items_center()
-        .child(text(
-            "System Monitor",
-            TypeStyle::TITLE_M,
-            theme.scheme.on_surface,
-        ));
+        .child(
+            text(
+                "System Monitor",
+                TypeStyle::TITLE_M,
+                theme.scheme.on_surface,
+            )
+            .truncate(),
+        );
 
-    let entries: Vec<SplitSidebarEntry<ShellMessage>> = pages(state)
-        .into_iter()
-        .map(|page| SplitSidebarEntry::Custom(pages::nav_item(&page, page == current, state, ctx)))
-        .collect();
+    let mut entries: Vec<SplitSidebarEntry<ShellMessage>> = Vec::new();
+    let mut in_resources = false;
+    for page in pages(state) {
+        let is_device = !matches!(page, Page::Processes | Page::System);
+        if is_device && !in_resources {
+            entries.push(SplitSidebarEntry::Section("RESOURCES".to_owned()));
+            in_resources = true;
+        } else if page == Page::System {
+            entries.push(SplitSidebarEntry::Section("SYSTEM".to_owned()));
+        }
+        entries.push(pages::nav_entry(&page, page == current, state, ctx));
+    }
 
     let narrow = ctx.size_class() == SizeClass::Compact;
     let pane_w = if narrow {

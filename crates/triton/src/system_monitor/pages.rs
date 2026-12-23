@@ -5,18 +5,23 @@
 //! bug report.
 
 use crate::metric::system_monitor as m;
-use triton_design::icon::Icon;
-use triton_design::shape::{RADII, SPACE};
+use triton_design::color::Color;
+use triton_design::icon::{Icon, IconStyle};
+use triton_design::motion::PRESS_SCALE;
+use triton_design::shape::{CORNER_SMOOTHING, Density, RADII, SIZE, SPACE};
 use triton_design::typography::TypeStyle;
-use triton_engine::ui::ClickHandler;
-use triton_engine::{Edges, Element, FontSpec, NodeKey, Rgba, ViewContext, box_, col, row, text};
+use triton_engine::ui::{ClickHandler, CursorShape};
+use triton_engine::{
+    Edges, Element, FontSpec, InputEvent, Key, NodeKey, Rgba, ViewContext, box_, col, icon, row,
+    text,
+};
 use triton_kit::SectionStyle;
 use triton_kit::loading_state;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, PreferencesGroup, ScrollAreaOptions, button, chart_card,
-    preferences_group, scroll_area,
+    Button, ButtonSize, ButtonTone, PreferencesGroup, ScrollAreaOptions, StateLayerExt, button,
+    chart_card, preferences_group, scroll_area,
 };
-use triton_kit::{PillStatus, SplitNavItem, TagSize, row_inks, split_nav_item};
+use triton_kit::{PillStatus, SplitNavItem, SplitSidebarEntry, TagSize};
 use triton_kit::{ScrollExtent, Theme};
 use triton_services::sysmon::{Disk, Network, SensorKind};
 use triton_services::{DriveHealth, Stats};
@@ -167,42 +172,127 @@ fn nav_key(page: &Page) -> String {
     }
 }
 
-/// A page in the sidebar: its name and figure, and for a device its last
-/// two minutes under them.
-pub(super) fn nav_item(
+/// A page in the sidebar: a compact nav row for Processes/System, or a single
+/// unified clickable card wrapping the header and sparkline graph for a device.
+pub(super) fn nav_entry(
     page: &Page,
     selected: bool,
     state: &ShellState,
     ctx: &ViewContext<'_>,
-) -> Element<ShellMessage> {
+) -> SplitSidebarEntry<ShellMessage> {
     let theme = &state.theme;
-    let (_, sub) = row_inks(selected, theme);
+    let s = &theme.scheme;
+    let focused = ctx.window_focused;
     let (values, figure) = glance(page, state).unwrap_or_default();
-    let device = !matches!(page, Page::Processes | Page::System);
-    let graph = device.then(|| {
-        chart_card(
-            &[&values],
-            &[hue(page, theme)],
-            HISTORY,
-            m::NAV_CHART,
-            RADII.sm,
+    let key = NodeKey::named(&format!("monitor-nav-{}", nav_key(page)));
+
+    if matches!(page, Page::Processes | Page::System) {
+        let sub = if selected {
+            if focused {
+                s.on_primary_container
+            } else {
+                s.on_surface
+            }
+        } else {
+            s.on_surface_variant
+        };
+        let mut item = SplitNavItem::new(
+            key,
+            name(page, state),
+            selected,
+            ClickHandler::new(send(MonitorMsg::Show(page.clone()))),
         )
-    });
-    let figure = text(figure, FontSpec::from(TypeStyle::BODY_S).tabular(), sub);
-    let item = SplitNavItem::new(
-        NodeKey::named(&format!("monitor-nav-{}", nav_key(page))),
-        name(page, state),
-        selected,
-        ClickHandler::new(send(MonitorMsg::Show(page.clone()))),
-    )
-    .icon(glyph(page))
-    .trailing(figure);
-    let nav = split_nav_item(theme, ctx, item);
-    if let Some(graph) = graph {
-        col().w_full().gap(SPACE[0]).child(nav).child(graph)
-    } else {
-        nav
+        .icon(glyph(page))
+        .density(Density::Compact);
+        if !figure.is_empty() {
+            item = item.trailing(text(
+                figure,
+                FontSpec::from(TypeStyle::BODY_S).tabular(),
+                sub,
+            ));
+        }
+        return SplitSidebarEntry::Nav(item);
     }
+
+    let (fill, ink, sub, icon_style) = if selected {
+        if focused {
+            (
+                s.primary_container,
+                s.on_primary_container,
+                s.on_primary_container,
+                IconStyle::Filled,
+            )
+        } else {
+            (
+                s.surface_container_high,
+                s.on_surface,
+                s.on_surface_variant,
+                IconStyle::Filled,
+            )
+        }
+    } else {
+        (
+            Color::TRANSPARENT,
+            s.on_surface_variant,
+            s.on_surface_variant,
+            IconStyle::Outlined,
+        )
+    };
+
+    let header = row()
+        .w_full()
+        .gap(SPACE[1])
+        .items_center()
+        .child(icon(glyph(page), icon_style, SIZE.icon_m, ink))
+        .child(
+            row()
+                .flex_1()
+                .min_w(0.0)
+                .child(text(name(page, state), TypeStyle::LABEL_L, ink).truncate()),
+        )
+        .child(text(
+            figure,
+            FontSpec::from(TypeStyle::BODY_S).tabular(),
+            sub,
+        ));
+
+    // Concentric with the card's `RADII.md` (16px) outer radius and `SPACE[1]` (8px) inset.
+    let graph = chart_card(
+        &[&values],
+        &[hue(page, theme)],
+        HISTORY,
+        m::NAV_CHART,
+        RADII.xs,
+    );
+
+    let on_click = ClickHandler::new(send(MonitorMsg::Show(page.clone())));
+    let on_key_click = on_click.clone();
+    let card = col()
+        .id(key)
+        .w_full()
+        .flex_shrink(0.0)
+        .p(Edges::xy(10.0, SPACE[1]))
+        .gap(SPACE[0])
+        .rounded(RADII.md)
+        .smoothing(CORNER_SMOOTHING)
+        .bg(fill)
+        .state_layers(fill, ink)
+        .press_scale(PRESS_SCALE)
+        .cursor(CursorShape::Pointer)
+        .focusable()
+        .focus_ring(2.0, s.primary)
+        .on_click_action(move |_| Some(on_click.call()))
+        .on_key_action(move |ev, _| match ev {
+            InputEvent::KeyDown {
+                key: Key::Enter | Key::Space,
+                ..
+            } => (true, Some(on_key_click.call())),
+            _ => (false, None),
+        })
+        .child(header)
+        .child(graph);
+
+    SplitSidebarEntry::Custom(card)
 }
 
 /// A titled run of rows, as Settings groups them.
@@ -266,8 +356,8 @@ fn properties(facts: Vec<(&str, String)>, width: f32, theme: &Theme) -> Element<
 
 fn heading(title: String, subtitle: String, theme: &Theme) -> Element<ShellMessage> {
     col()
-        .flex_1()
-        .min_w(0.0)
+        .w_full()
+        .flex_shrink(0.0)
         .child(text(title, TypeStyle::HEADLINE_M, theme.scheme.on_surface))
         .child_opt(
             (!subtitle.is_empty())
@@ -782,12 +872,14 @@ fn system(state: &ShellState, width: f32, ctx: &mut ViewContext<'_>) -> Vec<Elem
         .map_or_else(|| "This computer".to_owned(), |h| h.name.clone());
     let head = row()
         .w(width)
+        .flex_shrink(0.0)
+        .gap(m::GAP)
         .items_center()
-        .child(heading(
+        .child(col().flex_1().min_w(0.0).child(heading(
             title,
             "What this computer is, to paste into a bug report".to_owned(),
             theme,
-        ))
+        )))
         .child(button(
             theme,
             ctx.widgets(),

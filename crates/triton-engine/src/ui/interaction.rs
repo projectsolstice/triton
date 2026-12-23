@@ -497,6 +497,11 @@ impl InteractionState {
         let (dx, dy) = delta;
         let (max_x, max_y) = max;
         let (scrollable_x, scrollable_y) = axes;
+        let can_y = scrollable_y && max_y > 0.5 && dy.abs() > 0.001;
+        let can_x = scrollable_x && max_x > 0.5 && dx.abs() > 0.001;
+        if !can_y && !can_x {
+            return false;
+        }
 
         let cur_y = self.scroll_offsets.get(&key).copied().unwrap_or(0.0);
         let cur_x = self.scroll_offsets_x.get(&key).copied().unwrap_or(0.0);
@@ -513,12 +518,12 @@ impl InteractionState {
         let mut next_y = None;
         let mut next_x = None;
 
-        if scrollable_y && dy.abs() > 0.001 {
+        if can_y {
             let (ny, c) = phys.y.apply_touchpad(cur_y, dy, max_y, dt);
             next_y = Some(ny);
             changed |= c;
         }
-        if scrollable_x && dx.abs() > 0.001 {
+        if can_x {
             let (nx, c) = phys.x.apply_touchpad(cur_x, dx, max_x, dt);
             next_x = Some(nx);
             changed |= c;
@@ -701,6 +706,33 @@ mod tests {
 
         // Under reduce_motion, velocity and overscroll collapse immediately to 0.
         assert!(interaction.step_scroll_physics(t + Duration::from_millis(16), true));
+        assert_eq!(interaction.overscroll_y(key), 0.0);
+        assert!(!interaction.is_scroll_animating());
+    }
+
+    #[test]
+    fn non_overflowing_container_never_rubber_bands() {
+        let mut interaction = InteractionState::default();
+        let key = NodeKey::named("short-list");
+        let t0 = Instant::now();
+
+        // Content fits inside the viewport (max_scroll_y == 0): touchpad scroll
+        // must be a no-op and never produce rubber-band overscroll.
+        assert!(!interaction.apply_touchpad_scroll(
+            key,
+            (0.0, 40.0),
+            (0.0, 0.0),
+            (false, true),
+            t0
+        ));
+        assert!(!interaction.apply_touchpad_scroll(
+            key,
+            (0.0, -40.0),
+            (0.0, 0.0),
+            (false, true),
+            t0 + Duration::from_millis(16),
+        ));
+        assert_eq!(interaction.scroll_offset(key), 0.0);
         assert_eq!(interaction.overscroll_y(key), 0.0);
         assert!(!interaction.is_scroll_animating());
     }

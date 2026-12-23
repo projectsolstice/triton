@@ -841,7 +841,7 @@ pub fn combo_row<M: 'static>(
 
         let pop = panel(Material::Glass, metric::menu::RADIUS, theme)
             .id(key.child("popover"))
-            .min_w(metric::menu::WIDTH)
+            .w(metric::menu::WIDTH)
             .p(Edges::all(metric::menu::PAD))
             .gap(2.0)
             .input_opaque()

@@ -1318,6 +1318,11 @@ impl<M> BuiltFrame<M> {
             if (e.scrollable || e.scrollable_x)
                 && let Some(key) = e.key
             {
+                let can_x = e.scrollable_x && e.max_scroll_x() > 0.5;
+                let can_y = e.scrollable && e.max_scroll_y() > 0.5;
+                if !can_x && !can_y {
+                    continue;
+                }
                 return (Vec::new(), scroll_container(e, key, delta, interaction));
             }
             if e.input_opaque && barrier_scroller.is_none() {
@@ -1360,6 +1365,10 @@ impl<M> BuiltFrame<M> {
                 && let Some(key) = e.key
             {
                 let can_x = e.scrollable_x && e.max_scroll_x() > 0.5;
+                let can_y = e.scrollable && e.max_scroll_y() > 0.5;
+                if !can_x && !can_y {
+                    continue;
+                }
                 if can_x {
                     consumed_x = true;
                 }
@@ -1367,7 +1376,7 @@ impl<M> BuiltFrame<M> {
                     key,
                     (delta.dx, delta.dy),
                     (e.max_scroll_x(), e.max_scroll_y()),
-                    (can_x, e.scrollable),
+                    (can_x, can_y),
                     now,
                 );
                 break;
