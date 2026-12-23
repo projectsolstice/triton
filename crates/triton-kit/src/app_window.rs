@@ -628,6 +628,7 @@ fn map_cmd<T>(cmd: AppCommand<DesktopWindow, T>) -> AppCommand<DesktopWindow, Ho
         AppCommand::SetReduceMotion(rm) => AppCommand::SetReduceMotion(rm),
         AppCommand::RecordShortcut(id) => AppCommand::RecordShortcut(id),
         AppCommand::RequestActivation(req) => AppCommand::RequestActivation(req),
+        AppCommand::ActivateSurface { id, token } => AppCommand::ActivateSurface { id, token },
         AppCommand::CopyClipboard(text) => AppCommand::CopyClipboard(text),
         AppCommand::RequestClipboardPaste(id) => AppCommand::RequestClipboardPaste(id),
         AppCommand::SetInputGrab(grab) => AppCommand::SetInputGrab(grab),

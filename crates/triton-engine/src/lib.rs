@@ -43,6 +43,7 @@
 #[doc = include_str!("../GUIDE.md")]
 pub struct EngineGuide;
 
+pub mod a11y;
 pub mod anim;
 pub mod audit;
 mod damage;
@@ -60,6 +61,7 @@ mod timer;
 pub mod ui;
 pub mod vector;
 
+pub use a11y::{A11yBridge, A11yNode, A11yNodeId, A11yRole, A11yStates, A11yTree, A11yTreeDiff};
 pub use anim::{Animatable, Animator, Direction, Keyframes, Presence, Repeat, Transition};
 pub use error::EngineError;
 pub use headless::{
@@ -72,11 +74,14 @@ pub use image::{
 };
 pub use platform::memory::{trim_allocator, tune_allocator};
 pub use platform::{
-    AppCommand, DesktopApp, DesktopShell, DesktopWindow, EventReceiver, EventSender, FileDropEvent,
-    InputGrab, OutputInfo, Placement, SessionLockEvent, ShellApp, SizeClass, SurfaceAnchor,
-    SurfaceKeyboard, SurfaceKind, SurfaceLayer, SurfaceMargin, SurfaceMetrics, SurfaceSize,
-    SurfaceSpec, ViewContext, WidgetContext, WindowSpec, event_channel, parse_uri_list, run,
-    run_desktop, run_desktop_with_events, run_with_events,
+    ActivationPayload, AppCommand, DesktopApp, DesktopShell, DesktopWindow, EventReceiver,
+    EventSender, FileDropEvent, InputGrab, MultiWindowApp, MultiWindowShell, OutputInfo, Placement,
+    PopupParent, PopupSpec, SessionLockEvent, ShellApp, SingleInstance, SingleInstanceGuard,
+    SingleInstanceOutcome, SizeClass, SurfaceAnchor, SurfaceKeyboard, SurfaceKind, SurfaceLayer,
+    SurfaceMargin, SurfaceMetrics, SurfaceSize, SurfaceSpec, ViewContext, WidgetContext,
+    WindowGeometry, WindowId, WindowSpec, WindowStateStore, event_channel, parse_uri_list, run,
+    run_desktop, run_desktop_with_events, run_multi_window, run_multi_window_with_events,
+    run_with_events,
 };
 #[cfg(feature = "portal")]
 pub use portal::{
@@ -92,10 +97,11 @@ pub use ui::{
     Element, EngineAction, FocusNode, InputEvent, InteractionState, Key, LayoutTree, LocalEventCtx,
     Modifiers, NodeFlags, NodeInfo, NodeKey, NodeKind, OverlayAlign, OverlayAnchor, OverlayDismiss,
     OverlayLayer, OverlayPlacement, OverlaySpec, PathContent, PointerButton, PointerDownLocal,
-    RawInputEvent, ResizeEdge, ScrollAlign, ScrollDelta, ScrollMetrics, ScrollUpdate,
-    ScrollbarStyle, Shortcut, ShortcutBinding, TextAlign, TextOverflow, VirtualGrid, VirtualList,
-    VirtualScrollState, WidgetStateStore, box_, col, icon, image, measure_tree, measure_tree_keyed,
-    path, place_overlay, polyline, row, text, virtual_grid, virtual_list, virtual_list_variable,
+    PopupPromotion, RawInputEvent, ResizeEdge, ScrollAlign, ScrollDelta, ScrollMetrics,
+    ScrollPhysics, ScrollUpdate, ScrollbarStyle, Shortcut, ShortcutBinding, SwipeBackState,
+    TextAlign, TextOverflow, VirtualGrid, VirtualList, VirtualScrollState, WidgetStateStore, box_,
+    col, detect_popup_overflow, icon, image, measure_tree, measure_tree_keyed, path, place_overlay,
+    polyline, row, text, virtual_grid, virtual_list, virtual_list_variable,
     virtual_scroll_to_index,
 };
 pub use vector::{ColorStop, Gradient, LineJoin, Paint, Path, Stroke};

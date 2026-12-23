@@ -58,16 +58,15 @@ Choose components by **user intent**, not by habit. Every row maps to `triton-ki
 | **Control explanation & shortcut hint** | `Tooltip` *(Phase 2 · #108)* | Engine-anchored `Material::Glass` pill: delayed first hover, `0ms` instant handoff across adjacent controls, `Google Sans Flex` shortcut badge. |
 | **Non-blocking status or undo feedback** | `ToastOverlay` *(Phase 2 · #108)* | Managed `Material::Glass` pill queue with hover-pause, auto-dismiss, and optional inline action. Never steals focus. |
 | **Blocking confirmation or alert** | `AlertDialog` / `Dialog` *(Phase 2 · #108)* | Managed `Material::Thick` modal over `scrim` with focus trap, `Esc` dismiss, `Jost` title, and `ButtonTone::Destructive` for destructive actions. |
+| **Standard application About sheet** | `AboutDialog` / `with_about_dialog` *(Phase 5 · #117)* | Libadwaita `AdwAboutDialog`-class modal with app icon, `Jost` title, click-to-copy version pill, links, license, credits, and expandable/copyable debug info. |
 | **Empty, welcome, or error state** | `StatusPage` *(Phase 2 · #108)* | Centered icon container, `Jost` heading, concise description, optional `Filled`/`Tonal` actions. *(Supersedes `empty_state` for full pages.)* |
 | **Progress & loading** | `loading_state` / `wavy_ring` / `wavy_progress` | Static sculptural wave at rest (0fps); freezes cleanly under `reduce_motion`. |
 | **Shell hardware feedback & panels** | OSD `island` + `wavy_progress`, `panel` (`Material::Glass`, `ListFill::Veil`), `toast_card` | Expressive Shell surfaces only; keep desktop apps on `ToastOverlay` and `ApplicationWindow`. |
 
 ---
 
-## 5. Remaining Gaps (Post–Phase 1)
+## 5. Remaining Gaps (Post–Phase 5)
 
-Phase 1 engine fundamentals (keyed widget state, anchored overlay portal, focus traversal & `:focus-visible`, scroll-edge & `SizeClass`, clipboard/text editing/`TextArea`, per-element cursors & XDG portals, and `virtual_list`/`virtual_grid`) are complete. Remaining tracked gaps:
+Phases 1–5 (desktop engine fundamentals, Libadwaita-class `triton-kit` layer, shell migration, Crucible proving-ground ergonomics, multi-window `MultiWindowApp` + single-instance + window state persistence + `AboutDialog`, Wayland `xdg_popup` overflow promotion, kinetic touchpad scroll + overscroll + 2-finger swipe-back + resizable `SplitView` panes, and native AT-SPI accessibility bridge) are complete. Remaining tracked shell-specific gaps:
 
-- **Phase 2 (`triton-kit` — `#113`, `#105–#108`):** `ApplicationWindow`, `ToolbarView`, `HeaderBar`, `Clamp`, `ViewSwitcher`, `SplitView`, `NavigationView`, `PreferencesPage`/`PreferencesGroup` + typed rows (`ActionRow`, `SwitchRow`, `ComboRow`, `SpinRow`, `EntryRow`, `PasswordRow`, `ExpanderRow`), `Tooltip`, `Checkbox`/`CheckRow`, `StatusPage`, `ToastOverlay`, `AlertDialog`.
-- **Phase 5 (`triton-engine` / `triton-kit` — `#117–#120`):** Multi-window `DesktopApp` host & `AboutDialog`, Wayland `xdg_popup` for overflowing menus/tooltips, kinetic touchpad physics & resizable `SplitView` panes, native AT-SPI accessibility bridge (AccessKit).
 - **Shell-specific gaps:** `app_icon_button` (Dock), `reorder_list`/`reorder_grid` chrome, `Element::track_pointer()` (Dock magnification).

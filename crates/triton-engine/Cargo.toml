@@ -33,7 +33,7 @@ triton-design.workspace = true
 # `libwayland-client.so.0` at runtime so zero `-devel` packages are required.
 wayland-client = { workspace = true, features = ["system", "dlopen"] }
 xkbcommon = { workspace = true, features = ["wayland"] }
-zbus = { workspace = true, features = ["tokio", "proxy"], optional = true }
+zbus = { workspace = true, features = ["tokio", "proxy", "service"], optional = true }
 zeno = { workspace = true, features = ["eval", "std"] }
 
 [dev-dependencies]

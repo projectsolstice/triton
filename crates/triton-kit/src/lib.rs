@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+mod about;
 mod app_window;
 mod button;
 mod card_grid;
@@ -45,6 +46,7 @@ mod toast;
 mod toolbar;
 mod window;
 
+pub use about::{AboutCreditSection, AboutDialog, AboutLink, about_dialog, with_about_dialog};
 pub use app_window::{
     ApplicationHost, ApplicationWindow, HostTimer, LiveThemeWatcher, TritonApp, WindowShortcuts,
     application_window, run_triton_app,

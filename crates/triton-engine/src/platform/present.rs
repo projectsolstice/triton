@@ -37,6 +37,9 @@ impl<A: ShellApp> Runtime<A> {
                 return;
             };
             host.animator.begin_frame(now, self.reduce_motion);
+            let _ = host
+                .interaction
+                .step_scroll_physics(now, self.reduce_motion);
             host.widget_state.begin_frame();
             let mut ctx = ViewContext {
                 now,
@@ -53,10 +56,18 @@ impl<A: ShellApp> Runtime<A> {
                 anim: &mut host.animator,
                 images: &self.images,
             };
+            host.layout.record_nodes = self.a11y.is_active();
             let el = self.app.view(id, &mut ctx);
             let built = host
                 .layout
                 .layout_and_paint(el, avail, &mut ctx, &mut self.draw_list);
+            if self.a11y.is_active() {
+                let title = match &host.spec.kind {
+                    SurfaceKind::Window(w) if !w.title.is_empty() => w.title.as_str(),
+                    _ => host.spec.namespace.as_str(),
+                };
+                let _ = self.a11y.publish(title, &built, host.interaction.focused);
+            }
             host.animator.end_frame();
             host.widget_state
                 .end_frame_with_mounted(&built.mounted_keys);
@@ -177,7 +188,8 @@ impl<A: ShellApp> Runtime<A> {
         let Some(host) = self.hosts.get_mut(&id) else {
             return;
         };
-        let still_animating = host.animator.is_animating() || app_animating;
+        let still_animating =
+            host.animator.is_animating() || host.interaction.is_scroll_animating() || app_animating;
         if swapped {
             // `frame_pending` was armed atomically before `eglSwapBuffers`.
             if !still_animating && !host.needs_redraw {

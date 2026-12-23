@@ -1,6 +1,8 @@
 //! The surface lifecycle: the outputs there are, and creating, syncing,
 //! resizing and destroying each surface the app lists.
 
+use smithay_client_toolkit::shell::xdg::XdgSurface as _;
+
 use super::outputs::{MAX_LINGER, Placement, lingers, place};
 use super::*;
 
@@ -10,6 +12,7 @@ pub(super) enum Role {
     /// A lock surface and the output it covers.
     Lock(SessionLockSurface, wl_output::WlOutput),
     Window(Window),
+    Popup(Popup),
 }
 
 impl Role {
@@ -18,6 +21,7 @@ impl Role {
             Self::Layer(l) => l.wl_surface(),
             Self::Lock(l, _) => l.wl_surface(),
             Self::Window(w) => w.wl_surface(),
+            Self::Popup(p) => p.wl_surface(),
         }
     }
 
@@ -202,6 +206,15 @@ impl<A: ShellApp> Runtime<A> {
                                 window.set_min_size(w.min_size);
                             }
                         }
+                        Role::Popup(popup) => {
+                            if let SurfaceKind::Popup(p) = &spec.kind
+                                && let Some(xdg) = &self.xdg_shell
+                                && let Ok(positioner) = XdgPositioner::new(xdg)
+                            {
+                                configure_positioner(&positioner, p);
+                                popup.reposition(&positioner, 1);
+                            }
+                        }
                         Role::Lock(..) => {}
                     }
                     if host.spec.shaped_input != spec.shaped_input || revived {
@@ -291,10 +304,24 @@ impl<A: ShellApp> Runtime<A> {
         let lock_on = lock
             .filter(|_| spec.kind == SurfaceKind::Lock)
             .zip(target_output.clone());
-        if matches!(spec.kind, SurfaceKind::Window(_)) && self.xdg_shell.is_none() {
-            tracing::warn!(?id, "xdg_wm_base unavailable; window not created");
+        if matches!(spec.kind, SurfaceKind::Window(_) | SurfaceKind::Popup(_))
+            && self.xdg_shell.is_none()
+        {
+            tracing::warn!(?id, "xdg_wm_base unavailable; window/popup not created");
             return Ok(());
         }
+        // Resolve popup parent before creating wl_surface so we never leak an
+        // unassigned surface if the parent does not exist yet.
+        let popup_parent_id = if let SurfaceKind::Popup(p) = &spec.kind {
+            let parent = self.resolve_popup_parent(&p.parent);
+            if parent.is_none() {
+                tracing::warn!(?id, parent = ?p.parent, "popup parent surface not live; popup waits");
+                return Ok(());
+            }
+            parent
+        } else {
+            None
+        };
         let initial_scale = self.initial_scale_for(target_output.as_ref());
         let initial_logical = self.compute_initial_size(&spec, target_output.as_ref());
         let wl = self.compositor.create_surface(qh);
@@ -334,6 +361,56 @@ impl<A: ShellApp> Runtime<A> {
                 window.set_app_id(w.app_id.clone());
                 window.set_min_size(w.min_size);
                 Role::Window(window)
+            }
+            SurfaceKind::Popup(p) => {
+                let xdg = self
+                    .xdg_shell
+                    .as_ref()
+                    .expect("checked before the wl_surface was made");
+                let positioner = XdgPositioner::new(xdg).map_err(|e| {
+                    EngineError::Wayland(format!("xdg_positioner creation failed: {e}"))
+                })?;
+                configure_positioner(&positioner, p);
+                let parent_id = popup_parent_id.expect("checked before the wl_surface was made");
+                let parent_host = self
+                    .hosts
+                    .get(&parent_id)
+                    .expect("popup parent verified live");
+                let popup = match &parent_host.role {
+                    Role::Window(w) => {
+                        Popup::from_surface(Some(w.xdg_surface()), &positioner, qh, wl, xdg)
+                            .map_err(|e| {
+                                EngineError::Wayland(format!("xdg_popup from window: {e}"))
+                            })?
+                    }
+                    Role::Layer(l) => {
+                        let popup =
+                            Popup::from_surface(None, &positioner, qh, wl, xdg).map_err(|e| {
+                                EngineError::Wayland(format!("xdg_popup from layer: {e}"))
+                            })?;
+                        l.get_popup(popup.xdg_popup());
+                        popup
+                    }
+                    Role::Popup(parent_popup) => Popup::from_surface(
+                        Some(parent_popup.xdg_surface()),
+                        &positioner,
+                        qh,
+                        wl,
+                        xdg,
+                    )
+                    .map_err(|e| EngineError::Wayland(format!("nested xdg_popup: {e}")))?,
+                    Role::Lock(..) => {
+                        return Err(EngineError::Wayland(
+                            "cannot parent xdg_popup to a session lock surface".into(),
+                        ));
+                    }
+                };
+                if p.grab
+                    && let (Some(seat), Some((serial, _))) = (&self.seat, &self.last_input)
+                {
+                    popup.xdg_popup().grab(seat, *serial);
+                }
+                Role::Popup(popup)
             }
         };
 
@@ -476,6 +553,9 @@ impl<A: ShellApp> Runtime<A> {
                     _ => (960, 640),
                 };
             }
+            SurfaceKind::Popup(p) => {
+                return (p.size.0.max(1), p.size.1.max(1));
+            }
         }
         match spec.sizing {
             SurfaceSize::Fixed(w, h)
@@ -560,6 +640,82 @@ impl<A: ShellApp> Runtime<A> {
         for id in ids {
             self.destroy_surface(id);
         }
+    }
+
+    fn resolve_popup_parent(&self, parent: &PopupParent) -> Option<A::SurfaceId> {
+        let is_valid_parent = |h: &SurfaceHost<A>| !matches!(h.role, Role::Lock(..));
+        match parent {
+            PopupParent::Namespace(ns) => self
+                .hosts
+                .iter()
+                .find(|(_, h)| is_valid_parent(h) && h.spec.namespace == *ns)
+                .map(|(id, _)| *id),
+            PopupParent::Focused => self
+                .keyboard_surface
+                .filter(|id| self.hosts.get(id).is_some_and(is_valid_parent))
+                .or_else(|| {
+                    self.pointer_enter_serial
+                        .map(|(id, _)| id)
+                        .filter(|id| self.hosts.get(id).is_some_and(is_valid_parent))
+                })
+                .or_else(|| {
+                    self.hosts
+                        .iter()
+                        .find(|(_, h)| is_valid_parent(h))
+                        .map(|(id, _)| *id)
+                }),
+        }
+    }
+}
+
+/// Configure an `xdg_positioner` from a [`PopupSpec`] with automatic
+/// compositor flip, slide, and resize constraint adjustments.
+pub(super) fn configure_positioner(positioner: &XdgPositioner, spec: &PopupSpec) {
+    use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
+    let (ax, ay, aw, ah) = spec.anchor_rect;
+    positioner.set_anchor_rect(ax, ay, aw.max(1), ah.max(1));
+    positioner.set_size(
+        i32::try_from(spec.size.0.max(1)).unwrap_or(1),
+        i32::try_from(spec.size.1.max(1)).unwrap_or(1),
+    );
+    positioner.set_offset(spec.offset.0, spec.offset.1);
+    let (anchor, gravity) = placement_to_xdg_positioner(spec.placement);
+    positioner.set_anchor(anchor);
+    positioner.set_gravity(gravity);
+    positioner.set_constraint_adjustment(
+        ConstraintAdjustment::FlipX
+            | ConstraintAdjustment::FlipY
+            | ConstraintAdjustment::SlideX
+            | ConstraintAdjustment::SlideY
+            | ConstraintAdjustment::ResizeX
+            | ConstraintAdjustment::ResizeY,
+    );
+    if spec.reactive && positioner.version() >= 3 {
+        positioner.set_reactive();
+    }
+}
+
+pub(super) fn placement_to_xdg_positioner(
+    placement: crate::ui::OverlayPlacement,
+) -> (
+    smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::Anchor,
+    smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::Gravity,
+) {
+    use crate::ui::OverlayPlacement;
+    use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::{
+        Anchor as PosAnchor, Gravity,
+    };
+    match placement {
+        OverlayPlacement::BottomStart => (PosAnchor::BottomLeft, Gravity::BottomRight),
+        OverlayPlacement::BottomCenter => (PosAnchor::Bottom, Gravity::Bottom),
+        OverlayPlacement::BottomEnd => (PosAnchor::BottomRight, Gravity::BottomLeft),
+        OverlayPlacement::TopStart => (PosAnchor::TopLeft, Gravity::TopRight),
+        OverlayPlacement::TopCenter => (PosAnchor::Top, Gravity::Top),
+        OverlayPlacement::TopEnd => (PosAnchor::TopRight, Gravity::TopLeft),
+        OverlayPlacement::RightStart => (PosAnchor::TopRight, Gravity::BottomRight),
+        OverlayPlacement::RightCenter => (PosAnchor::Right, Gravity::Right),
+        OverlayPlacement::LeftStart => (PosAnchor::TopLeft, Gravity::BottomLeft),
+        OverlayPlacement::LeftCenter => (PosAnchor::Left, Gravity::Left),
     }
 }
 

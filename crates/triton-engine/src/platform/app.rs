@@ -14,8 +14,8 @@ use crate::error::EngineError;
 use crate::image::ImageStore;
 use crate::text::TextEngine;
 use crate::ui::{
-    BuiltFrame, Chord, Element, InteractionState, Modifiers, NodeKey, RawInputEvent, ScrollMetrics,
-    WidgetStateStore,
+    BuiltFrame, Chord, Element, InteractionState, Modifiers, NodeKey, OverlayPlacement,
+    RawInputEvent, ScrollMetrics, WidgetStateStore,
 };
 
 /// Surface sizing policy.
@@ -105,6 +105,59 @@ pub enum SurfaceKind {
     /// compositor may resize it; the layer-only fields are ignored. A close
     /// request arrives in [`ShellApp::on_close_requested`].
     Window(WindowSpec),
+    /// A Wayland `xdg_popup` anchored to a parent `xdg_toplevel` or
+    /// `zwlr_layer_shell_v1` surface (Phase 5 · #118). Lets overflowing menus,
+    /// popovers, and tooltips extend cleanly outside window/bar bounds while
+    /// keeping `Material::Glass` blur, spring animations, and compositor
+    /// flip/slide/resize constraint adjustments.
+    Popup(PopupSpec),
+}
+
+/// Which live parent surface an [`SurfaceKind::Popup`] attaches to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PopupParent {
+    /// Attach to the currently focused (or first live) `Window` or `Layer` surface.
+    #[default]
+    Focused,
+    /// Attach to the live `Window` or `Layer` surface matching `namespace`
+    /// (for windows, `WindowSpec::app_id`; for layer surfaces, `SurfaceSpec::namespace`).
+    Namespace(String),
+}
+
+/// Anchor and constraint specification for a Wayland `xdg_popup` surface
+/// (`SurfaceKind::Popup`, Phase 5 · #118).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupSpec {
+    /// Parent `xdg_toplevel` or `zwlr_layer_shell_v1` surface.
+    pub parent: PopupParent,
+    /// Logical anchor rectangle `(x, y, w, h)` relative to the parent surface.
+    pub anchor_rect: (i32, i32, i32, i32),
+    /// Preferred logical popup size `(width, height)`.
+    pub size: (u32, u32),
+    /// Preferred placement relative to `anchor_rect` (translated to
+    /// `xdg_positioner` anchor + gravity with automatic flip/slide/resize).
+    pub placement: OverlayPlacement,
+    /// Logical `(dx, dy)` offset from the anchor edge.
+    pub offset: (i32, i32),
+    /// Request an explicit `xdg_popup::grab` for interactive menus/popovers
+    /// (`false` for non-interactive hover tooltips).
+    pub grab: bool,
+    /// Request reactive repositioning on `xdg_positioner` v3+.
+    pub reactive: bool,
+}
+
+impl Default for PopupSpec {
+    fn default() -> Self {
+        Self {
+            parent: PopupParent::Focused,
+            anchor_rect: (0, 0, 1, 1),
+            size: (200, 120),
+            placement: OverlayPlacement::BottomStart,
+            offset: (0, 6),
+            grab: true,
+            reactive: true,
+        }
+    }
 }
 
 /// Title, app id and size limits of a [`SurfaceKind::Window`].
@@ -252,6 +305,24 @@ impl SurfaceSpec {
             sizing: SurfaceSize::Fixed(size.0, size.1),
             shaped_input: false,
             kind: SurfaceKind::Window(window),
+            ..Self::default()
+        }
+    }
+
+    /// A Wayland `xdg_popup` anchored to a parent window or layer surface.
+    /// See [`SurfaceKind::Popup`].
+    pub fn popup(popup: PopupSpec) -> Self {
+        let size = (popup.size.0.max(1), popup.size.1.max(1));
+        Self {
+            namespace: "triton-popup".into(),
+            keyboard: if popup.grab {
+                KeyboardInteractivity::OnDemand
+            } else {
+                KeyboardInteractivity::None
+            },
+            sizing: SurfaceSize::Fixed(size.0, size.1),
+            shaped_input: false,
+            kind: SurfaceKind::Popup(popup),
             ..Self::default()
         }
     }
@@ -502,6 +573,9 @@ pub enum AppCommand<Id, Timer> {
     /// answer goes to [`ShellApp::on_activation_token`] with the same number.
     /// Issue it before removing the surface that was clicked.
     RequestActivation(u64),
+    /// Focus/raise surface `id` using an `xdg-activation-v1` token (e.g. a
+    /// token forwarded from a secondary launch via [`super::SingleInstance`]).
+    ActivateSurface { id: Id, token: String },
     /// Copy plain UTF-8 text to the Wayland clipboard (`wl_data_device` selection).
     CopyClipboard(String),
     /// Read UTF-8 text from the Wayland clipboard (`wl_data_device` selection

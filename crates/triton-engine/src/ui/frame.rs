@@ -8,8 +8,8 @@ use super::{
     DragEvent, DragGestureHandler, DragPhase, EngineAction, FocusNode, HoverHandler, InputEvent,
     InteractionState, Key, KeyActionHandler, KeyHandler, LocalClickHandler, LocalDragHandler,
     LocalEventCtx, LocalHoverHandler, LocalKeyHandler, LocalPointerDownHandler, NodeKey,
-    OverlayLayer, PointerButton, PointerDownLocal, ScrollDelta, ScrollHandler, ScrollMetrics,
-    ScrollbarStyle, ShortcutBinding, WidgetStateStore,
+    OverlayLayer, PointerButton, PointerDownLocal, PopupPromotion, ScrollDelta, ScrollHandler,
+    ScrollMetrics, ScrollbarStyle, ShortcutBinding, WidgetStateStore,
 };
 use crate::style::Rect;
 
@@ -242,6 +242,9 @@ pub struct BuiltFrame<M> {
     pub caret: Option<Rect>,
     /// Portal overlays laid out in Pass 2 (bottom-to-top stacking order).
     pub overlays: Vec<ActiveOverlay<M>>,
+    /// Anchored overlays that overflowed this surface's viewport and can be
+    /// promoted to Wayland `xdg_popup` surfaces (Phase 5 · #118).
+    pub overflowing_popups: Vec<PopupPromotion>,
     /// Focusable keyed elements in visual/tree order (for Tab / Shift+Tab).
     pub focus_order: Vec<FocusNode>,
     /// Active focus traps in stacking order (topmost trap is `last()`).
@@ -268,6 +271,7 @@ impl<M> Default for BuiltFrame<M> {
             scroll_metrics: Vec::new(),
             caret: None,
             overlays: Vec::new(),
+            overflowing_popups: Vec::new(),
             focus_order: Vec::new(),
             focus_traps: Vec::new(),
             trap_triggers: Vec::new(),
@@ -1016,6 +1020,65 @@ impl<M> BuiltFrame<M> {
                     actions,
                 };
             }
+            InputEvent::TouchpadScroll {
+                x,
+                y,
+                delta_x,
+                delta_y,
+            } => {
+                let (m, d) = self.route_touchpad_scroll(
+                    x,
+                    y,
+                    ScrollDelta {
+                        dx: delta_x,
+                        dy: delta_y,
+                    },
+                    interaction,
+                    now,
+                );
+                return DispatchResult {
+                    messages: m,
+                    dirty: d,
+                    actions,
+                };
+            }
+            InputEvent::ScrollStop {
+                x,
+                y,
+                horizontal,
+                vertical,
+            } => {
+                let mut d = interaction.stop_touchpad_scroll(horizontal, vertical, now);
+                if horizontal && interaction.swipe_back.active {
+                    interaction.swipe_back.active = false;
+                    interaction.swipe_back.last_step_at = Some(now);
+                    let commit = interaction.swipe_back.offset_x
+                        >= super::SwipeBackState::COMMIT_DISTANCE
+                        || (interaction.swipe_back.offset_x > 24.0
+                            && interaction.swipe_back.vel_x
+                                >= super::SwipeBackState::COMMIT_VELOCITY);
+                    if commit
+                        && let Some(entry) = self
+                            .hits
+                            .iter()
+                            .rev()
+                            .find(|e| e.on_back_click.is_some() && e.contains(x, y))
+                        && let Some(on_back) = &entry.on_back_click
+                    {
+                        msgs.push(on_back.call());
+                        interaction.swipe_back.offset_x = 0.0;
+                        interaction.swipe_back.vel_x = 0.0;
+                        d = true;
+                    } else if interaction.swipe_back.offset_x > 0.0 {
+                        d = true;
+                    }
+                }
+                return DispatchResult {
+                    messages: msgs,
+                    dirty: d,
+                    actions,
+                };
+            }
             InputEvent::KeyDown { key, modifiers, .. } => {
                 if interaction.caps_lock != modifiers.caps_lock {
                     interaction.caps_lock = modifiers.caps_lock;
@@ -1273,6 +1336,95 @@ impl<M> BuiltFrame<M> {
             }
         }
         (Vec::new(), false)
+    }
+
+    fn route_touchpad_scroll(
+        &self,
+        x: f32,
+        y: f32,
+        delta: ScrollDelta,
+        interaction: &mut InteractionState,
+        now: Instant,
+    ) -> (Vec<M>, bool) {
+        let mut barrier_scroller: Option<NodeKey> = None;
+        let mut consumed_x = false;
+        let mut dirty = false;
+
+        for e in self.hits.iter().rev() {
+            if !e.contains(x, y) {
+                continue;
+            }
+            if let Some(anc) = barrier_scroller
+                && (e.key != Some(anc) || !(e.scrollable || e.scrollable_x))
+            {
+                continue;
+            }
+            if let Some(on_scroll) = &e.on_scroll
+                && let Some(m) = on_scroll(delta)
+            {
+                return (vec![m], true);
+            }
+            if (e.scrollable || e.scrollable_x)
+                && let Some(key) = e.key
+            {
+                let can_x = e.scrollable_x && e.max_scroll_x() > 0.5;
+                if can_x {
+                    consumed_x = true;
+                }
+                dirty |= interaction.apply_touchpad_scroll(
+                    key,
+                    (delta.dx, delta.dy),
+                    (e.max_scroll_x(), e.max_scroll_y()),
+                    (can_x, e.scrollable),
+                    now,
+                );
+                break;
+            }
+            if e.input_opaque && barrier_scroller.is_none() {
+                match e.scroll_ancestor {
+                    Some(anc) => barrier_scroller = Some(anc),
+                    None => break,
+                }
+            }
+        }
+
+        // If no horizontal scroll container consumed a dominant horizontal
+        // touchpad gesture, drive 1:1 swipe-back on any enclosing `on_back_click`
+        // target (e.g. `NavigationView`).
+        let has_back_target = self
+            .hits
+            .iter()
+            .rev()
+            .any(|e| e.on_back_click.is_some() && e.contains(x, y));
+        if !consumed_x
+            && has_back_target
+            && delta.dx.abs() > 0.01
+            && (interaction.swipe_back.active || delta.dx.abs() > delta.dy.abs() * 1.15)
+        {
+            // Natural touchpad swipe-right produces negative `delta.dx` (scroll left).
+            let rightward = -delta.dx;
+            if interaction.swipe_back.active || rightward > 0.0 {
+                let dt = interaction
+                    .swipe_back
+                    .last_input_at
+                    .map(|p| now.saturating_duration_since(p).as_secs_f32())
+                    .unwrap_or(0.016)
+                    .clamp(0.004, 0.08);
+                interaction.swipe_back.active = true;
+                interaction.swipe_back.last_input_at = Some(now);
+                interaction.swipe_back.last_step_at = Some(now);
+                let next = (interaction.swipe_back.offset_x + rightward).clamp(0.0, 240.0);
+                let inst_vel = (rightward / dt).clamp(-3000.0, 3000.0);
+                interaction.swipe_back.vel_x =
+                    interaction.swipe_back.vel_x * 0.45 + inst_vel * 0.55;
+                if (next - interaction.swipe_back.offset_x).abs() > 0.01 {
+                    interaction.swipe_back.offset_x = next;
+                    dirty = true;
+                }
+            }
+        }
+
+        (Vec::new(), dirty)
     }
 
     /// Hover enter/leave messages and local callbacks for keyed `on_hover` elements.

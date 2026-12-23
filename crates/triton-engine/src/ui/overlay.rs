@@ -134,6 +134,11 @@ pub struct OverlaySpec<M> {
     /// Trap keyboard Tab focus inside this overlay and restore focus to the
     /// trigger element on dismiss.
     pub focus_trap: bool,
+    /// When `true` and this anchored overlay would overflow or be clipped by
+    /// the parent surface viewport, [`super::BuiltFrame::overflowing_popups`]
+    /// emits a [`PopupPromotion`] descriptor so the host can transparently
+    /// promote it to a Wayland `xdg_popup` surface (Phase 5 · #118).
+    pub allow_popup_overflow: bool,
     pub dismiss: OverlayDismiss<M>,
 }
 
@@ -151,6 +156,7 @@ impl<M> OverlaySpec<M> {
             content: content.input_opaque(),
             backdrop: None,
             focus_trap: true,
+            allow_popup_overflow: true,
             dismiss: OverlayDismiss {
                 outside_click: true,
                 escape: true,
@@ -172,6 +178,7 @@ impl<M> OverlaySpec<M> {
             content: content.input_opaque(),
             backdrop: None,
             focus_trap: true,
+            allow_popup_overflow: true,
             dismiss: OverlayDismiss {
                 outside_click: true,
                 escape: true,
@@ -193,6 +200,7 @@ impl<M> OverlaySpec<M> {
             content: content.input_transparent(),
             backdrop: None,
             focus_trap: false,
+            allow_popup_overflow: true,
             dismiss: OverlayDismiss::default(),
         }
     }
@@ -207,6 +215,7 @@ impl<M> OverlaySpec<M> {
             content: content.input_opaque(),
             backdrop: Some(Rgba::BLACK.with_alpha(0.45)),
             focus_trap: true,
+            allow_popup_overflow: false,
             dismiss: OverlayDismiss {
                 outside_click: true,
                 escape: true,
@@ -228,6 +237,7 @@ impl<M> OverlaySpec<M> {
             content,
             backdrop: None,
             focus_trap: false,
+            allow_popup_overflow: false,
             dismiss: OverlayDismiss::default(),
         }
     }
@@ -252,6 +262,12 @@ impl<M> OverlaySpec<M> {
     #[must_use]
     pub fn focus_trap(mut self, trap: bool) -> Self {
         self.focus_trap = trap;
+        self
+    }
+
+    #[must_use]
+    pub fn allow_popup_overflow(mut self, allow: bool) -> Self {
+        self.allow_popup_overflow = allow;
         self
     }
 
@@ -321,6 +337,128 @@ pub struct ActiveOverlay<M> {
     pub layer: OverlayLayer,
     pub focus_trap: bool,
     pub dismiss: OverlayDismiss<M>,
+}
+
+/// Geometry emitted on [`super::BuiltFrame::overflowing_popups`] when an
+/// anchored overlay with [`OverlaySpec::allow_popup_overflow`] would be clipped
+/// by the parent surface bounds and can be promoted to a real Wayland
+/// `xdg_popup` surface (Phase 5 · #118).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PopupPromotion {
+    pub trigger_key: Option<NodeKey>,
+    pub anchor_rect: Rect,
+    pub preferred_size: (f32, f32),
+    pub placement: OverlayPlacement,
+    pub offset: f32,
+    pub layer: OverlayLayer,
+    pub grab: bool,
+}
+
+impl PopupPromotion {
+    /// Convert this overflow descriptor into a [`crate::PopupSpec`] for
+    /// [`crate::SurfaceSpec::popup`].
+    pub fn to_popup_spec(&self, parent: crate::PopupParent) -> crate::PopupSpec {
+        let offset = match self.placement {
+            OverlayPlacement::BottomStart
+            | OverlayPlacement::BottomCenter
+            | OverlayPlacement::BottomEnd => (0, self.offset.round() as i32),
+            OverlayPlacement::TopStart | OverlayPlacement::TopCenter | OverlayPlacement::TopEnd => {
+                (0, -(self.offset.round() as i32))
+            }
+            OverlayPlacement::RightStart | OverlayPlacement::RightCenter => {
+                (self.offset.round() as i32, 0)
+            }
+            OverlayPlacement::LeftStart | OverlayPlacement::LeftCenter => {
+                (-(self.offset.round() as i32), 0)
+            }
+        };
+        crate::PopupSpec {
+            parent,
+            anchor_rect: (
+                self.anchor_rect.x.round() as i32,
+                self.anchor_rect.y.round() as i32,
+                self.anchor_rect.w.round().max(1.0) as i32,
+                self.anchor_rect.h.round().max(1.0) as i32,
+            ),
+            size: (
+                self.preferred_size.0.ceil().max(1.0) as u32,
+                self.preferred_size.1.ceil().max(1.0) as u32,
+            ),
+            placement: self.placement,
+            offset,
+            grab: self.grab,
+            reactive: true,
+        }
+    }
+}
+
+/// Detect whether an overlay of natural size `natural_size` anchored with
+/// `anchor` overflows `viewport` (meaning it would be clipped or forced onto
+/// the trigger if kept inside the parent surface).
+pub fn detect_popup_overflow(
+    anchor: OverlayAnchor,
+    trigger: Rect,
+    natural_size: (f32, f32),
+    viewport: Rect,
+    layer: OverlayLayer,
+    trigger_key: Option<NodeKey>,
+) -> Option<PopupPromotion> {
+    let (w, h) = natural_size;
+    match anchor {
+        OverlayAnchor::Trigger {
+            placement,
+            offset,
+            viewport_margin,
+        } => {
+            let max_w = (viewport.w - viewport_margin * 2.0).max(1.0);
+            let max_h = (viewport.h - viewport_margin * 2.0).max(1.0);
+            let placed = place_overlay(anchor, trigger, (w.min(max_w), h.min(max_h)), viewport);
+            let clipped = w > max_w + 0.5 || h > max_h + 0.5;
+            let overlaps_trigger = placed.x < trigger.x + trigger.w - 0.5
+                && placed.x + placed.w > trigger.x + 0.5
+                && placed.y < trigger.y + trigger.h - 0.5
+                && placed.y + placed.h > trigger.y + 0.5;
+            if clipped || overlaps_trigger {
+                Some(PopupPromotion {
+                    trigger_key,
+                    anchor_rect: trigger,
+                    preferred_size: natural_size,
+                    placement,
+                    offset,
+                    layer,
+                    grab: layer != OverlayLayer::Tooltip,
+                })
+            } else {
+                None
+            }
+        }
+        OverlayAnchor::Point {
+            x,
+            y,
+            viewport_margin,
+        } => {
+            let max_w = (viewport.w - viewport_margin * 2.0).max(1.0);
+            let max_h = (viewport.h - viewport_margin * 2.0).max(1.0);
+            if w > max_w + 0.5
+                || h > max_h + 0.5
+                || (x + w > viewport.x + viewport.w && x - w < viewport.x)
+                || (y + h > viewport.y + viewport.h && y - h < viewport.y)
+            {
+                Some(PopupPromotion {
+                    trigger_key,
+                    anchor_rect: Rect::new(x, y, 1.0, 1.0),
+                    preferred_size: natural_size,
+                    placement: OverlayPlacement::BottomStart,
+                    offset: 0.0,
+                    layer,
+                    grab: layer != OverlayLayer::Tooltip,
+                })
+            } else {
+                None
+            }
+        }
+        OverlayAnchor::ViewportCenter { .. } | OverlayAnchor::Viewport { .. } => None,
+    }
 }
 
 /// Compute the final logical [`Rect`] for an overlay of measured size `(w, h)`
@@ -469,4 +607,48 @@ fn clamp_rect(r: Rect, viewport: Rect, margin: f32) -> Rect {
     let min_y = viewport.y + margin;
     let max_y = (viewport.y + viewport.h - h - margin).max(min_y);
     Rect::new(r.x.clamp(min_x, max_x), r.y.clamp(min_y, max_y), w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_popup_overflow_flags_clipped_menu_and_builds_popup_spec() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 44.0);
+        let trigger = Rect::new(100.0, 6.0, 80.0, 32.0);
+        let anchor = OverlayAnchor::Trigger {
+            placement: OverlayPlacement::BottomStart,
+            offset: 6.0,
+            viewport_margin: 8.0,
+        };
+        let promo = detect_popup_overflow(
+            anchor,
+            trigger,
+            (220.0, 180.0),
+            viewport,
+            OverlayLayer::Popover,
+            Some(NodeKey::named("bar-menu")),
+        )
+        .expect("menu overflowing bar must request xdg_popup promotion");
+
+        let spec = promo.to_popup_spec(crate::PopupParent::Namespace("triton-bar".into()));
+        assert_eq!(spec.size, (220, 180));
+        assert_eq!(spec.anchor_rect, (100, 6, 80, 32));
+        assert_eq!(spec.offset, (0, 6));
+        assert!(spec.grab);
+
+        let tall_viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        assert!(
+            detect_popup_overflow(
+                anchor,
+                trigger,
+                (220.0, 180.0),
+                tall_viewport,
+                OverlayLayer::Popover,
+                None,
+            )
+            .is_none()
+        );
+    }
 }

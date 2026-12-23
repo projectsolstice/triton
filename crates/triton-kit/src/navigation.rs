@@ -16,15 +16,18 @@ use crate::toolbar::{
     FullscreenChrome, HeaderBar, ToolbarStyle, ToolbarView, header_bar, toolbar_view,
 };
 use crate::{ButtonSize, ButtonTone, IconButton, Theme, icon_button};
+use std::time::{Duration, Instant};
 use triton_design::color::Color;
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::material::Material;
 use triton_design::motion::{PRESS_SCALE, Spring};
 use triton_design::shape::{CORNER_SMOOTHING, Density, RADII, SIZE, SPACE};
 use triton_design::typography::TypeStyle;
+
 use triton_engine::style::{Edges, SubtreeTransform};
 use triton_engine::ui::{
-    ClickHandler, CursorShape, Element, InputEvent, Key, NodeKey, Shortcut, col, icon, row, text,
+    ClickHandler, CursorShape, DragPhase, Element, InputEvent, Key, NodeKey, Shortcut, box_, col,
+    icon, row, text,
 };
 use triton_engine::{SizeClass, ViewContext};
 
@@ -233,19 +236,33 @@ struct SplitCompactState {
     showing_content: bool,
 }
 
+#[derive(Debug, Default)]
+struct SplitResizeState {
+    width: Option<f32>,
+    drag_start_width: f32,
+    last_click_at: Option<Instant>,
+}
+
 /// Adaptive master-detail [`SplitView`] with a docked `Material::Mica` sidebar
 /// (settling to opaque `surface_container_low` when unfocused) beside a solid
-/// `surface` content canvas, plus optional trailing inspector pane and automatic
+/// `surface` content canvas, plus optional trailing inspector pane, optional
+/// draggable resize dividers (Phase 5 · #119), and automatic
 /// `SizeClass::Compact` drill-in collapse.
 pub struct SplitView<M> {
     pub key: NodeKey,
     pub sidebar_width: f32,
+    /// Optional `(min, max)` logical width bounds enabling a draggable sidebar
+    /// divider with `EwResize` cursor and double-click reset to `sidebar_width`.
+    pub sidebar_resize_bounds: Option<(f32, f32)>,
     pub sidebar_header: Option<Element<M>>,
     pub sidebar_entries: Vec<SplitSidebarEntry<M>>,
     pub content: Element<M>,
     /// Optional trailing inspector pane (shown on `Expanded` when `show_inspector` is true).
     pub inspector: Option<Element<M>>,
     pub inspector_width: f32,
+    /// Optional `(min, max)` logical width bounds enabling a draggable
+    /// inspector divider with `EwResize` cursor and double-click reset.
+    pub inspector_resize_bounds: Option<(f32, f32)>,
     pub show_inspector: bool,
     /// Optional explicit override for compact drill-in state (`Some(true)` = content,
     /// `Some(false)` = sidebar, `None` = managed automatically in `WidgetStateStore`).
@@ -264,11 +281,13 @@ impl<M> SplitView<M> {
         Self {
             key: key.into(),
             sidebar_width: SPLIT_SIDEBAR_WIDTH,
+            sidebar_resize_bounds: None,
             sidebar_header: None,
             sidebar_entries,
             content,
             inspector: None,
             inspector_width: SPLIT_INSPECTOR_WIDTH,
+            inspector_resize_bounds: None,
             show_inspector: true,
             compact_show_content: None,
             on_compact_back: None,
@@ -278,6 +297,14 @@ impl<M> SplitView<M> {
     #[must_use]
     pub fn sidebar_width(mut self, width: f32) -> Self {
         self.sidebar_width = width;
+        self
+    }
+
+    /// Enable interactive resizing of the sidebar pane between `min_w` and
+    /// `max_w` logical px (`EwResize` cursor, double-click resets to default).
+    #[must_use]
+    pub fn resizable_sidebar(mut self, min_w: f32, max_w: f32) -> Self {
+        self.sidebar_resize_bounds = Some((min_w.max(120.0), max_w.max(min_w.max(120.0))));
         self
     }
 
@@ -296,6 +323,14 @@ impl<M> SplitView<M> {
     #[must_use]
     pub fn inspector_width(mut self, width: f32) -> Self {
         self.inspector_width = width;
+        self
+    }
+
+    /// Enable interactive resizing of the trailing inspector pane between
+    /// `min_w` and `max_w` logical px (`EwResize` cursor, double-click resets).
+    #[must_use]
+    pub fn resizable_inspector(mut self, min_w: f32, max_w: f32) -> Self {
+        self.inspector_resize_bounds = Some((min_w.max(160.0), max_w.max(min_w.max(160.0))));
         self
     }
 
@@ -363,6 +398,25 @@ pub fn split_view<M: 'static>(
             .collect::<Vec<_>>()
     };
 
+    let sidebar_resize_key = key.child("sidebar-resize");
+    let inspector_resize_key = key.child("inspector-resize");
+    let effective_sidebar_w = if let Some((min_w, max_w)) = spec.sidebar_resize_bounds {
+        ctx.state::<SplitResizeState>(sidebar_resize_key)
+            .width
+            .unwrap_or(spec.sidebar_width)
+            .clamp(min_w, max_w)
+    } else {
+        spec.sidebar_width
+    };
+    let effective_inspector_w = if let Some((min_w, max_w)) = spec.inspector_resize_bounds {
+        ctx.state::<SplitResizeState>(inspector_resize_key)
+            .width
+            .unwrap_or(spec.inspector_width)
+            .clamp(min_w, max_w)
+    } else {
+        spec.inspector_width
+    };
+
     let build_sidebar = |ctx: &mut ViewContext<'_>, full_width: bool, items: Vec<Element<M>>| {
         let scroll = scroll_area(
             ScrollArea {
@@ -390,7 +444,7 @@ pub fn split_view<M: 'static>(
         if full_width {
             pane = pane.w_full().flex_1();
         } else {
-            pane = pane.w(spec.sidebar_width).flex_shrink(0.0);
+            pane = pane.w(effective_sidebar_w).flex_shrink(0.0);
         }
 
         // Focused: wallpaper-tinted Material::Mica; unfocused: calm opaque surface_container_low.
@@ -458,20 +512,47 @@ pub fn split_view<M: 'static>(
     let show_inspector = spec.show_inspector && size_class == SizeClass::Expanded;
     let inspector_pair = (show_inspector).then_some(spec.inspector).flatten();
 
+    let sidebar_divider = if let Some((min_w, max_w)) = spec.sidebar_resize_bounds {
+        split_resize_handle(
+            sidebar_resize_key,
+            spec.sidebar_width,
+            min_w,
+            max_w,
+            1.0,
+            theme,
+            ctx.interaction,
+        )
+    } else {
+        divider(Orientation::Vertical, theme)
+    };
+
     let mut root = row()
         .id(key)
         .w_full()
         .h_full()
         .flex_1()
         .child(sidebar_el)
-        .child(divider(Orientation::Vertical, theme))
+        .child(sidebar_divider)
         .child(content_el);
 
     if let Some(inspector) = inspector_pair {
-        root = root.child(divider(Orientation::Vertical, theme)).child(
+        let inspector_divider = if let Some((min_w, max_w)) = spec.inspector_resize_bounds {
+            split_resize_handle(
+                inspector_resize_key,
+                spec.inspector_width,
+                min_w,
+                max_w,
+                -1.0,
+                theme,
+                ctx.interaction,
+            )
+        } else {
+            divider(Orientation::Vertical, theme)
+        };
+        root = root.child(inspector_divider).child(
             col()
                 .id(key.child("inspector"))
-                .w(spec.inspector_width)
+                .w(effective_inspector_w)
                 .h_full()
                 .flex_shrink(0.0)
                 .bg(s.surface_container_low)
@@ -480,6 +561,64 @@ pub fn split_view<M: 'static>(
     }
 
     root
+}
+
+fn split_resize_handle<M: 'static>(
+    handle_key: NodeKey,
+    default_width: f32,
+    min_w: f32,
+    max_w: f32,
+    sign: f32,
+    theme: &Theme,
+    interaction: &triton_engine::InteractionState,
+) -> Element<M> {
+    let active = interaction.is_dragging(handle_key) || interaction.is_hovered(handle_key);
+    let line_color = if active {
+        theme.scheme.primary
+    } else {
+        theme.scheme.outline_variant
+    };
+    let line_w = if active { 2.0 } else { 1.0 };
+
+    row()
+        .id(handle_key)
+        .w(7.0)
+        .h_full()
+        .flex_shrink(0.0)
+        .justify_center()
+        .cursor(CursorShape::EwResize)
+        .input_opaque()
+        .on_drag_local(move |ev, cx| {
+            let st = cx.state.get_or_default::<SplitResizeState>(handle_key);
+            match ev.phase {
+                DragPhase::Start => {
+                    st.drag_start_width = st.width.unwrap_or(default_width).clamp(min_w, max_w);
+                }
+                DragPhase::Move => {
+                    let dx = (ev.pos.0 - ev.origin.0) * sign;
+                    let next = (st.drag_start_width + dx).clamp(min_w, max_w);
+                    if st.width.is_none_or(|w| (w - next).abs() > 0.25) {
+                        st.width = Some(next);
+                        cx.mark_dirty();
+                    }
+                }
+                DragPhase::End | DragPhase::Cancel => {}
+            }
+        })
+        .on_click_local(move |cx| {
+            let st = cx.state.get_or_default::<SplitResizeState>(handle_key);
+            let is_double = st.last_click_at.is_some_and(|prev| {
+                cx.now.saturating_duration_since(prev) <= Duration::from_millis(350)
+            });
+            if is_double {
+                st.width = Some(default_width.clamp(min_w, max_w));
+                st.last_click_at = None;
+                cx.mark_dirty();
+            } else {
+                st.last_click_at = Some(cx.now);
+            }
+        })
+        .child(box_().w(line_w).h_full().bg(line_color))
 }
 
 /// Programmatically switch a [`SplitView`] back to the sidebar on `SizeClass::Compact`
@@ -717,10 +856,15 @@ pub fn navigation_view<M: 'static>(
     } else {
         ctx.anim.spring(slide_key, 1.0, Spring::SPATIAL)
     };
+    let swipe_x = if spec.can_pop && !ctx.anim.reduce_motion() {
+        ctx.interaction.swipe_back_offset()
+    } else {
+        0.0
+    };
     let offset_x = if ctx.anim.reduce_motion() {
         0.0
     } else {
-        (1.0 - progress) * 24.0 * dir
+        (1.0 - progress) * 24.0 * dir + swipe_x
     };
     let alpha = progress.clamp(0.0, 1.0);
 
