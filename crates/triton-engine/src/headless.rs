@@ -530,6 +530,7 @@ impl<M> HeadlessSession<M> {
                 }
                 EngineAction::SetFocus(key) => {
                     self.interaction.focused = key;
+                    self.frame.sync_focused_path(&mut self.interaction);
                     dirty = true;
                 }
                 EngineAction::ScrollIntoView(key) => {

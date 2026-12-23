@@ -47,7 +47,7 @@ pub fn chart_card<M>(
 
 /// `el` laid over the whole of its parent.
 fn filling<M>(el: Element<M>) -> Element<M> {
-    el.overlay()
+    el.overlay().w_full().h_full()
 }
 
 /// The lines are drawn on a canvas one unit per slot wide and `height` px

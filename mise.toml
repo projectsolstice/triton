@@ -81,6 +81,14 @@ cargo run -q -p triton -- msg --socket "$SOCKET"
 description = "Headless offscreen PNG snapshot of triton surfaces (e.g. `mise run snap -- target/snap --all`)"
 run = "cargo run -q -p triton -- --snap"
 
+[tasks.demo]
+description = "Launch the interactive triton-demo widget gallery"
+run = "cargo run -p triton-demo"
+
+[tasks.demo-snap]
+description = "Headless offscreen PNG snapshot & audit of triton-demo pages"
+run = "cargo run -q -p triton-demo -- --audit --snap target/demo-snap --variant dark --variant light"
+
 [tasks.design-report]
 description = "Non-blocking design smell report (layer leaks, low-usage kit exports, token exceptions)"
 run = "python3 dev/design-report.py"

@@ -23,8 +23,7 @@ use std::time::{Instant, SystemTime};
 use crate::Theme;
 use crate::feedback::{AlertDialog, ToastQueue, with_alert_dialog, with_toast_overlay};
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
-use triton_design::color::STATE_LAYER;
-use triton_design::material::ShadowToken;
+use triton_design::material::{self, ShadowToken};
 use triton_design::shape::{CORNER_SMOOTHING, RADII};
 use triton_engine::ui::{
     ClickHandler, CursorShape, Element, Key, NodeKey, ResizeEdge, Shortcut, box_, col, row,
@@ -185,13 +184,16 @@ pub fn application_window<M: 'static>(
         .child(spec.content);
 
     if !flat_edges {
-        let rim = s.on_surface.with_alpha(STATE_LAYER.disabled_container);
+        let rim = material::border(theme.variant);
         let shadow = if ctx.window_focused {
             ShadowToken::FLOATING_LARGE
         } else {
             ShadowToken::RAISED
         };
-        surface = surface.border(1.0, rim).shadow(shadow);
+        surface = surface
+            .top_highlight(material::surface_rim(theme.variant))
+            .border(1.0, rim)
+            .shadow(shadow);
     }
 
     let mut root = box_().id(key).w_full().h_full().child(surface);

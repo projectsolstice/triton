@@ -18,9 +18,9 @@ use crate::surface::{ScrollArea, ScrollAreaOptions, ScrollExtent, panel, scroll_
 use crate::theme::StateLayerExt;
 use crate::toolbar::{CLAMP_DEFAULT_WIDTH, Clamp};
 use crate::{ButtonSize, ButtonTone, IconButton, Switch, Theme, icon_button, switch};
-use triton_design::color::{Color, STATE_LAYER, Variant};
+use triton_design::color::{Color, STATE_LAYER};
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::material::{Material, ShadowToken};
+use triton_design::material::{self, Material};
 use triton_design::motion::{PRESS_SCALE, Spring};
 use triton_design::shape::{CORNER_SMOOTHING, Density, RADII, SIZE, SPACE, list_corners};
 use triton_design::typography::TypeStyle;
@@ -32,13 +32,6 @@ use triton_engine::ui::{
 };
 
 const GROUP_GAP_PX: f32 = 2.0;
-
-fn top_rim_color(theme: &Theme) -> Color {
-    match theme.variant {
-        Variant::Dark => Color::from_rgba8(255, 255, 255, 0.06),
-        Variant::Light => Color::from_rgba8(255, 255, 255, 0.65),
-    }
-}
 
 // ── PreferencesPage ──────────────────────────────────────────────────────────
 
@@ -188,7 +181,7 @@ pub fn preferences_group<M>(theme: &Theme, spec: PreferencesGroup<M>) -> Element
     let pad_x = spec.density.pad_x();
     let count = spec.rows.len();
     let fill = s.surface_container;
-    let rim = top_rim_color(theme);
+    let rim = material::surface_rim(theme.variant);
 
     let header =
         (spec.title.is_some() || spec.description.is_some() || spec.header_suffix.is_some()).then(
@@ -236,7 +229,7 @@ pub fn preferences_group<M>(theme: &Theme, spec: PreferencesGroup<M>) -> Element
             .w_full()
             .rounded(RADII.list_outer)
             .smoothing(CORNER_SMOOTHING)
-            .shadow(ShadowToken::RAISED)
+            .shadow(material::card_shadow(theme.variant))
             .gap(GROUP_GAP_PX)
             .children(styled_rows),
     )
@@ -373,7 +366,8 @@ pub fn action_row<M: 'static>(
     crate::require_key(spec.key, "action_row");
     let s = &theme.scheme;
     let show_hover_actions = !spec.hover_actions.is_empty()
-        && (ctx.interaction.is_hovered(spec.key) || ctx.interaction.is_focused(spec.key));
+        && (ctx.interaction.is_hovered_within(spec.key)
+            || ctx.interaction.is_focused_within(spec.key));
 
     let mut el = row()
         .id(spec.key)

@@ -88,6 +88,8 @@ pub struct InteractionState {
     pub scrollbar_dragging: Option<NodeKey>,
     pub scrollbar_grab_offset: f32,
     pub focused: Option<NodeKey>,
+    /// Ancestor key chain down to [`Self::focused`] (for `is_focused_within`).
+    pub focused_keys: Vec<NodeKey>,
     /// `true` when the most recent user input was a keyboard event (drives
     /// `:focus-visible` so keyboard navigation paints crisp focus rings while
     /// pointer clicks do not).
@@ -157,6 +159,11 @@ impl InteractionState {
 
     pub fn is_focused(&self, key: NodeKey) -> bool {
         self.focused == Some(key)
+    }
+
+    /// Whether `key` or any of its descendants currently holds keyboard focus.
+    pub fn is_focused_within(&self, key: NodeKey) -> bool {
+        self.focused == Some(key) || self.focused_keys.contains(&key)
     }
 
     /// Whether `key` is focused AND the user is navigating via keyboard

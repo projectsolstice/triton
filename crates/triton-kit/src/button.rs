@@ -262,6 +262,25 @@ pub fn button<M: 'static>(
     } else {
         spec.size.padding()
     };
+    // Optical asymmetric padding: an icon sits slightly closer to the pill edge
+    // than plain text so the icon + label composition balances visually.
+    let (pad_left, pad_right) = if spec.tone == ButtonTone::Text {
+        (pad, pad)
+    } else {
+        let icon_inset = (pad - 4.0).max(8.0);
+        (
+            if spec.lead_icon.is_some() {
+                icon_inset
+            } else {
+                pad
+            },
+            if spec.trail_icon.is_some() {
+                icon_inset
+            } else {
+                pad
+            },
+        )
+    };
 
     // A label longer than the room it is given ends in an ellipsis; the
     // icons keep their size.
@@ -273,7 +292,7 @@ pub fn button<M: 'static>(
             .semantic_label(label_str.clone())
             .h(h)
             .min_w(0.0)
-            .px(pad)
+            .p(Edges::new(0.0, pad_right, 0.0, pad_left))
             .gap(metric::button::GAP)
             .items_center()
             .justify_center()
