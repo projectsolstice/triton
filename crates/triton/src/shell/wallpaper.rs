@@ -174,7 +174,9 @@ impl TritonShell {
         if let Some(dir) = dir {
             self.state.wallpaper.cached_seed = backdrop::kept_seed(dir);
         }
-        if let Some(path) = wallpaper_library::load_choice(&file) {
+        if let Some(path) =
+            wallpaper_library::load_choice(&file).or_else(wallpaper_library::load_default_wallpaper)
+        {
             self.state.wallpaper.default_path = Some(path.clone());
             let loaded = dir
                 .and_then(|d| backdrop::kept_wallpaper(d, Some(&path)))
@@ -423,7 +425,7 @@ impl TritonShell {
 
     /// Write GTK3/4 `gtk.css`, `triton/theme.kdl`, and (if enabled) invoke
     /// `gsettings`. Strictly gated behind [`BackendMode::RealServices`].
-    pub(super) fn flush_external_theme(&mut self) {
+    pub fn flush_external_theme(&mut self) {
         // A wallpaper only being tried on does not reach other programs.
         if self.previewing_wallpaper() {
             return;
