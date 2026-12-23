@@ -47,6 +47,9 @@ pub enum InputEvent {
         key: Key,
         modifiers: Modifiers,
     },
+    /// UTF-8 text pasted from the Wayland clipboard (`wl_data_device` selection)
+    /// or [`crate::HeadlessSession::paste`]. Delivered to the focused element.
+    Paste(String),
 }
 
 /// Low-level Wayland input events delivered to [`crate::ShellApp::on_raw_input`]

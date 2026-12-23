@@ -278,10 +278,15 @@ fn button_click_dispatches_and_disabled_suppresses() {
         &mut text,
         &mut dl,
     );
-    // A disabled button is inert: it paints but owns no interactive hit entry.
+    // A disabled button is inert: it may report a NotAllowed cursor, but owns no click handler.
     assert!(
-        !frame.hits.iter().any(|h| h.key == Some("dis".into())),
-        "disabled button should not be hit-testable"
+        frame
+            .hits
+            .iter()
+            .filter(|h| h.key == Some("dis".into()))
+            .all(|h| h.on_click.is_none()
+                && h.cursor == Some(triton_engine::CursorShape::NotAllowed)),
+        "disabled button should not be clickable"
     );
     let q0 = quads(&dl)[0].2;
     assert!(
@@ -658,7 +663,14 @@ fn icon_button_disabled_suppresses_click() {
         &mut text,
         &mut dl,
     );
-    assert!(!frame.hits.iter().any(|h| h.key == Some("ibd".into())));
+    assert!(
+        frame
+            .hits
+            .iter()
+            .filter(|h| h.key == Some("ibd".into()))
+            .all(|h| h.on_click.is_none()
+                && h.cursor == Some(triton_engine::CursorShape::NotAllowed))
+    );
 
     // Default tone is Text → transparent container, on_surface@.38 glyph only.
     let glyph_alpha = dl

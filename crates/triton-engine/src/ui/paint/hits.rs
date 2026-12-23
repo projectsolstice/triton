@@ -130,23 +130,27 @@ pub(super) fn record_hit<M>(
     elem: &mut Element<M>,
     pointer: bool,
     scroll_ancestor: Option<NodeKey>,
+    (focus_scope, focus_trap): (Option<NodeKey>, Option<NodeKey>),
     (content_width, content_height): (f32, f32),
     frame: &mut BuiltFrame<M>,
 ) {
     let wants_pointer = elem.handlers.is_pointer_interactive()
         || elem.handlers.on_hover.is_some()
+        || elem.handlers.on_hover_local.is_some()
         || elem.handlers.on_scroll.is_some()
         || elem.scrollable
         || elem.scrollable_x
         || elem.focusable
         || elem.hoverable
         || elem.track_pointer
+        || elem.cursor.is_some()
         || elem.input_opaque;
     let wants_keys = elem.handlers.wants_keys();
     let keep_offscreen = wants_keys
         || elem.scrollable
         || elem.scrollable_x
-        || elem.handlers.on_drag_gesture.is_some();
+        || elem.handlers.on_drag_gesture.is_some()
+        || elem.handlers.on_drag_local.is_some();
     if ((pointer && wants_pointer) && (at.in_viewport() || keep_offscreen)) || wants_keys {
         let h = std::mem::take(&mut elem.handlers);
         frame.hits.push(HitEntry {
@@ -163,15 +167,25 @@ pub(super) fn record_hit<M>(
             content_height,
             content_width,
             focusable: elem.focusable,
+            focus_scope,
+            focus_trap,
             hoverable: elem.hoverable,
             track_pointer: elem.track_pointer,
+            cursor: elem.cursor,
             on_click: h.on_click,
+            on_click_local: h.on_click_local,
+            on_click_action: h.on_click_action,
+            on_pointer_down_local: h.on_pointer_down_local,
             on_secondary_click: h.on_secondary_click,
             on_middle_click: h.on_middle_click,
             on_drag_gesture: h.on_drag_gesture,
+            on_drag_local: h.on_drag_local,
             on_key: h.on_key,
+            on_key_local: h.on_key_local,
+            on_key_action: h.on_key_action,
             on_surface_key: h.on_surface_key,
             on_hover: h.on_hover,
+            on_hover_local: h.on_hover_local,
             on_scroll: h.on_scroll,
         });
     }

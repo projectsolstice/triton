@@ -8,7 +8,9 @@ mod scroll;
 
 use taffy::prelude::*;
 
+use super::focus::FocusNode;
 use super::layout::TextMeasureContext;
+use super::overlay::PendingOverlay;
 use super::{BuiltFrame, Element, InteractionState, NodeKey};
 use crate::anim::{Animator, Transition};
 use crate::gpu::{DrawList, EdgeFade, ScissorRect};
@@ -72,6 +74,10 @@ pub(super) struct Inherited {
     pub input_ancestor: Option<Rect>,
     /// `false` inside an `input_transparent` subtree.
     pub pointer: bool,
+    /// Active focus scope ancestor key, if any.
+    pub focus_scope: Option<NodeKey>,
+    /// Active focus trap ancestor key, if any.
+    pub focus_trap: Option<NodeKey>,
 }
 
 impl Inherited {
@@ -84,6 +90,8 @@ impl Inherited {
         blur_ancestor: None,
         input_ancestor: None,
         pointer: true,
+        focus_scope: None,
+        focus_trap: None,
     };
 }
 
@@ -133,6 +141,7 @@ pub(super) fn paint_node<M>(
     inh: Inherited,
     draw_list: &mut DrawList,
     frame: &mut BuiltFrame<M>,
+    pending_overlays: &mut Vec<PendingOverlay<M>>,
 ) {
     let Inherited {
         origin,
@@ -143,8 +152,27 @@ pub(super) fn paint_node<M>(
         blur_ancestor,
         input_ancestor,
         pointer,
+        focus_scope,
+        focus_trap,
     } = inh;
     let pointer = pointer && !elem.input_transparent;
+    if let Some(k) = elem.key {
+        frame.mounted_keys.insert(k);
+    }
+    let active_focus_scope = if elem.focus_scope {
+        elem.key.or(focus_scope)
+    } else {
+        focus_scope
+    };
+    let active_focus_trap = if elem.focus_trap {
+        let trap_key = elem.key.unwrap_or_else(|| NodeKey::from_hash(node_id));
+        if !frame.focus_traps.contains(&trap_key) {
+            frame.focus_traps.push(trap_key);
+        }
+        Some(trap_key)
+    } else {
+        focus_trap
+    };
     let tree = pc.tree;
     let scale = pc.scale;
     let interaction = pc.interaction;
@@ -177,6 +205,7 @@ pub(super) fn paint_node<M>(
         parent_tf.compose_about(own, cx, cy)
     };
     if tf.opacity <= 0.001 {
+        collect_subtree_mounted_keys(&elem, &mut frame.mounted_keys);
         // An entering surface starts out invisible: hold on to what it was
         // asked to scroll to.
         let hidden = interaction
@@ -222,8 +251,38 @@ pub(super) fn paint_node<M>(
             && at.screen.h > 0.0
             && at.screen.intersect(clip).is_empty()
         {
+            collect_subtree_mounted_keys(&elem, &mut frame.mounted_keys);
             return;
         }
+    }
+
+    if !elem.overlays.is_empty() {
+        for spec in elem.overlays.drain(..) {
+            pending_overlays.push(PendingOverlay {
+                trigger_rect: at.placed,
+                trigger_key: elem.key,
+                spec,
+            });
+        }
+    }
+
+    if !elem.shortcuts.is_empty() {
+        for mut binding in elem.shortcuts.drain(..) {
+            binding.scope = active_focus_scope;
+            binding.trap = active_focus_trap;
+            frame.shortcuts.push(binding);
+        }
+    }
+    if elem.focusable
+        && pointer
+        && let Some(key) = elem.key
+    {
+        frame.focus_order.push(FocusNode {
+            key,
+            rect: at.placed,
+            scope: active_focus_scope,
+            trap: active_focus_trap,
+        });
     }
 
     let pivot = at.pivot();
@@ -280,6 +339,7 @@ pub(super) fn paint_node<M>(
         &mut elem,
         pointer,
         scroll_ancestor,
+        (active_focus_scope, active_focus_trap),
         (scroll.content_w, scroll.content_h),
         frame,
     );
@@ -289,7 +349,9 @@ pub(super) fn paint_node<M>(
         && pc.interaction.scroll_into_view.is_empty()
         && !elem.subtree_has_keys;
 
-    if !cull_children {
+    if cull_children {
+        collect_subtree_mounted_keys(&elem, &mut frame.mounted_keys);
+    } else {
         let child_origin = (local_rect.x - scroll.x, local_rect.y - scroll.y);
         let child_scroll_ancestor = if elem.scrollable || elem.scrollable_x {
             elem.key
@@ -313,9 +375,12 @@ pub(super) fn paint_node<M>(
                     blur_ancestor: child_blur_ancestor,
                     input_ancestor: child_input_ancestor,
                     pointer,
+                    focus_scope: active_focus_scope,
+                    focus_trap: active_focus_trap,
                 },
                 draw_list,
                 frame,
+                pending_overlays,
             );
         }
     }
@@ -364,6 +429,21 @@ fn intersect_edge_fade(outer: EdgeFade, inner: EdgeFade) -> EdgeFade {
         } else {
             outer.round
         },
+    }
+}
+
+fn collect_subtree_mounted_keys<M>(
+    elem: &Element<M>,
+    mounted: &mut std::collections::HashSet<NodeKey>,
+) {
+    if let Some(k) = elem.key {
+        mounted.insert(k);
+    }
+    for child in &elem.children {
+        collect_subtree_mounted_keys(child, mounted);
+    }
+    for ov in &elem.overlays {
+        collect_subtree_mounted_keys(&ov.content, mounted);
     }
 }
 

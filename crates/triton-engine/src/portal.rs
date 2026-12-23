@@ -7,19 +7,22 @@
 //! is active.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::File;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use thiserror::Error;
-use zbus::{OwnedObjectPath, OwnedVariant, Variant};
+use zbus::{Fd, OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::platform::{EventSender, parse_uri_list};
 
 const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const FILE_CHOOSER_IFACE: &str = "org.freedesktop.portal.FileChooser";
+const OPEN_URI_IFACE: &str = "org.freedesktop.portal.OpenURI";
 const REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
 
 /// Glob-based file filter entry for [`FileDialogRequest`].
@@ -99,6 +102,59 @@ impl FileDialogRequest {
     }
 }
 
+/// Parameters for an `org.freedesktop.portal.FileChooser.SaveFile` dialog.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SaveFileRequest {
+    /// Dialog window title.
+    pub title: String,
+    /// Suggested default filename (e.g. `"report.txt"`).
+    pub current_name: Option<String>,
+    /// Suggested initial directory.
+    pub current_folder: Option<PathBuf>,
+    /// Optional accept button label override (e.g. `"Export"`).
+    pub accept_label: Option<String>,
+    /// Optional list of file filters.
+    pub filters: Vec<FileFilter>,
+}
+
+impl SaveFileRequest {
+    /// Create a save-file request with `title`.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Set the suggested filename.
+    #[must_use]
+    pub fn current_name(mut self, name: impl Into<String>) -> Self {
+        self.current_name = Some(name.into());
+        self
+    }
+
+    /// Set the suggested starting directory.
+    #[must_use]
+    pub fn current_folder(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.current_folder = Some(folder.into());
+        self
+    }
+
+    /// Set a custom accept button label.
+    #[must_use]
+    pub fn accept_label(mut self, label: impl Into<String>) -> Self {
+        self.accept_label = Some(label.into());
+        self
+    }
+
+    /// Append a file filter.
+    #[must_use]
+    pub fn filter(mut self, filter: FileFilter) -> Self {
+        self.filters.push(filter);
+        self
+    }
+}
+
 /// Outcome error from [`open_file_dialog`].
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PortalError {
@@ -157,6 +213,285 @@ where
             let _ = err_sender.send(f(Err(PortalError::Runtime(err.to_string()))));
         }
     }
+}
+
+/// Open a native XDG Desktop Portal save-file chooser synchronously.
+pub fn save_file_dialog(request: SaveFileRequest) -> Result<PathBuf, PortalError> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|e| PortalError::Runtime(e.to_string()))?;
+    rt.block_on(save_file_dialog_async(request))
+}
+
+/// Run [`save_file_dialog`] on a one-shot background thread and deliver the
+/// mapped result via [`EventSender`].
+pub fn spawn_save_file_dialog<E, F>(request: SaveFileRequest, sender: EventSender<E>, map: F)
+where
+    E: Send + 'static,
+    F: FnOnce(Result<PathBuf, PortalError>) -> E + Send + 'static,
+{
+    spawn_portal_task("triton-save-file", sender, map, move || {
+        save_file_dialog(request)
+    });
+}
+
+/// Open a URI (e.g. `https://...` or `mailto:...`) via `org.freedesktop.portal.OpenURI`.
+pub fn open_uri(uri: impl AsRef<str>) -> Result<(), PortalError> {
+    let uri = uri.as_ref().to_owned();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|e| PortalError::Runtime(e.to_string()))?;
+    rt.block_on(open_uri_async(uri))
+}
+
+/// Run [`open_uri`] on a one-shot background thread and deliver the mapped
+/// result via [`EventSender`].
+pub fn spawn_open_uri<E, F>(uri: impl Into<String>, sender: EventSender<E>, map: F)
+where
+    E: Send + 'static,
+    F: FnOnce(Result<(), PortalError>) -> E + Send + 'static,
+{
+    let uri = uri.into();
+    spawn_portal_task("triton-open-uri", sender, map, move || open_uri(&uri));
+}
+
+/// Reveal a file or open a directory in the user's file manager via
+/// `org.freedesktop.portal.OpenURI.OpenDirectory`.
+pub fn open_directory(path: impl AsRef<Path>) -> Result<(), PortalError> {
+    let path = path.as_ref().to_path_buf();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|e| PortalError::Runtime(e.to_string()))?;
+    rt.block_on(open_directory_async(path))
+}
+
+/// Run [`open_directory`] on a one-shot background thread and deliver the
+/// mapped result via [`EventSender`].
+pub fn spawn_open_directory<E, F>(path: impl Into<PathBuf>, sender: EventSender<E>, map: F)
+where
+    E: Send + 'static,
+    F: FnOnce(Result<(), PortalError>) -> E + Send + 'static,
+{
+    let path = path.into();
+    spawn_portal_task("triton-open-dir", sender, map, move || {
+        open_directory(&path)
+    });
+}
+
+fn spawn_portal_task<T, E, F, W>(name: &str, sender: EventSender<E>, map: F, work: W)
+where
+    E: Send + 'static,
+    F: FnOnce(Result<T, PortalError>) -> E + Send + 'static,
+    W: FnOnce() -> Result<T, PortalError> + Send + 'static,
+{
+    let err_sender = sender.clone();
+    let shared_map = Arc::new(Mutex::new(Some(map)));
+    let thread_map = Arc::clone(&shared_map);
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let res = work();
+            if let Ok(mut guard) = thread_map.lock()
+                && let Some(f) = guard.take()
+            {
+                let _ = sender.send(f(res));
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, thread = name, "failed to spawn portal thread");
+        if let Ok(mut guard) = shared_map.lock()
+            && let Some(f) = guard.take()
+        {
+            let _ = err_sender.send(f(Err(PortalError::Runtime(err.to_string()))));
+        }
+    }
+}
+
+fn build_save_portal_options<'a>(
+    request: &'a SaveFileRequest,
+    token: &'a str,
+) -> HashMap<&'a str, Variant<'a>> {
+    let mut opts: HashMap<&'a str, Variant<'a>> = HashMap::new();
+    opts.insert("handle_token", Variant::from(token));
+    if let Some(name) = &request.current_name {
+        opts.insert("current_name", Variant::from(name.as_str()));
+    }
+    if let Some(folder) = &request.current_folder {
+        // XDG portal spec requires a NUL-terminated byte array (`ay`) for `current_folder`.
+        let mut bytes = folder.as_os_str().as_bytes().to_vec();
+        if bytes.last() != Some(&0) {
+            bytes.push(0);
+        }
+        opts.insert("current_folder", Variant::from(bytes));
+    }
+    if let Some(label) = &request.accept_label {
+        opts.insert("accept_label", Variant::from(label.as_str()));
+    }
+    if !request.filters.is_empty() {
+        let filters: Vec<(String, Vec<(u32, String)>)> = request
+            .filters
+            .iter()
+            .map(|f| {
+                let rules = f.patterns.iter().map(|p| (0u32, p.clone())).collect();
+                (f.name.clone(), rules)
+            })
+            .collect();
+        opts.insert("filters", Variant::from(filters));
+    }
+    opts
+}
+
+async fn save_file_dialog_async(request: SaveFileRequest) -> Result<PathBuf, PortalError> {
+    let conn = zbus::Connection::session()
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+    let unique_name = conn
+        .unique_name()
+        .ok_or_else(|| PortalError::Dbus("session bus connection has no unique name".into()))?
+        .as_str()
+        .to_owned();
+
+    let token = next_handle_token();
+    let expected_path = request_object_path(&unique_name, &token);
+
+    let req_proxy = zbus::Proxy::new(&conn, PORTAL_BUS, expected_path.as_str(), REQUEST_IFACE)
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+    let responses = req_proxy
+        .receive_signal("Response")
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+
+    let chooser_proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, FILE_CHOOSER_IFACE)
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+    let options = build_save_portal_options(&request, &token);
+    let actual_handle: OwnedObjectPath = chooser_proxy
+        .call("SaveFile", &("", request.title.as_str(), options))
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+
+    let mut active_responses = if actual_handle.as_str() == expected_path {
+        responses
+    } else {
+        let actual_proxy =
+            zbus::Proxy::new(&conn, PORTAL_BUS, actual_handle.as_str(), REQUEST_IFACE)
+                .await
+                .map_err(|e| PortalError::Dbus(e.to_string()))?;
+        actual_proxy
+            .receive_signal("Response")
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))?
+    };
+
+    let signal = active_responses.next().await.ok_or(PortalError::Closed)?;
+    let (code, results): (u32, HashMap<String, OwnedVariant>) = signal
+        .body()
+        .deserialize()
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+
+    let mut paths = decode_portal_response(code, &results)?;
+    paths
+        .drain(..)
+        .next()
+        .ok_or_else(|| PortalError::Dbus("save dialog returned no destination path".into()))
+}
+
+fn decode_portal_status(code: u32) -> Result<(), PortalError> {
+    match code {
+        0 => Ok(()),
+        1 => Err(PortalError::Cancelled),
+        other => Err(PortalError::Dbus(format!(
+            "portal returned failure response code {other}"
+        ))),
+    }
+}
+
+async fn await_portal_status<F, Fut>(call: F) -> Result<(), PortalError>
+where
+    F: FnOnce(zbus::Connection, String) -> Fut,
+    Fut: std::future::Future<Output = Result<OwnedObjectPath, PortalError>>,
+{
+    let conn = zbus::Connection::session()
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+    let unique_name = conn
+        .unique_name()
+        .ok_or_else(|| PortalError::Dbus("session bus connection has no unique name".into()))?
+        .as_str()
+        .to_owned();
+
+    let token = next_handle_token();
+    let expected_path = request_object_path(&unique_name, &token);
+
+    let req_proxy = zbus::Proxy::new(&conn, PORTAL_BUS, expected_path.as_str(), REQUEST_IFACE)
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+    let responses = req_proxy
+        .receive_signal("Response")
+        .await
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+
+    let actual_handle = call(conn.clone(), token).await?;
+
+    let mut active_responses = if actual_handle.as_str() == expected_path {
+        responses
+    } else {
+        let actual_proxy =
+            zbus::Proxy::new(&conn, PORTAL_BUS, actual_handle.as_str(), REQUEST_IFACE)
+                .await
+                .map_err(|e| PortalError::Dbus(e.to_string()))?;
+        actual_proxy
+            .receive_signal("Response")
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))?
+    };
+
+    let signal = active_responses.next().await.ok_or(PortalError::Closed)?;
+    let (code, _results): (u32, HashMap<String, OwnedVariant>) = signal
+        .body()
+        .deserialize()
+        .map_err(|e| PortalError::Dbus(e.to_string()))?;
+
+    decode_portal_status(code)
+}
+
+async fn open_uri_async(uri: String) -> Result<(), PortalError> {
+    await_portal_status(move |conn, token| async move {
+        let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))?;
+        let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        opts.insert("handle_token", Variant::from(token.as_str()));
+        proxy
+            .call("OpenURI", &("", uri.as_str(), opts))
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))
+    })
+    .await
+}
+
+async fn open_directory_async(path: PathBuf) -> Result<(), PortalError> {
+    let file = File::open(&path).map_err(|e| PortalError::Runtime(e.to_string()))?;
+    await_portal_status(move |conn, token| async move {
+        let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))?;
+        let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        opts.insert("handle_token", Variant::from(token.as_str()));
+        let fd = Fd::from(&file);
+        proxy
+            .call("OpenDirectory", &("", fd, opts))
+            .await
+            .map_err(|e| PortalError::Dbus(e.to_string()))
+    })
+    .await
 }
 
 fn next_handle_token() -> String {
@@ -323,5 +658,27 @@ mod tests {
             decode_portal_response(0, &HashMap::new()),
             Err(PortalError::Dbus(_))
         ));
+    }
+
+    #[test]
+    fn builds_save_file_options_with_name_folder_and_filters() {
+        let req = SaveFileRequest::new("Export Config")
+            .current_name("triton.toml")
+            .current_folder("/tmp/exports")
+            .accept_label("Save")
+            .filter(FileFilter::new("TOML", ["*.toml"]));
+        let opts = build_save_portal_options(&req, "tok");
+        assert!(opts.contains_key("handle_token"));
+        assert!(opts.contains_key("current_name"));
+        assert!(opts.contains_key("current_folder"));
+        assert!(opts.contains_key("accept_label"));
+        assert!(opts.contains_key("filters"));
+    }
+
+    #[test]
+    fn decodes_open_uri_portal_status_codes() {
+        assert_eq!(decode_portal_status(0), Ok(()));
+        assert_eq!(decode_portal_status(1), Err(PortalError::Cancelled));
+        assert!(matches!(decode_portal_status(2), Err(PortalError::Dbus(_))));
     }
 }

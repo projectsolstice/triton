@@ -281,7 +281,7 @@ impl OobeApp {
             wifi: WifiState {
                 network,
                 selected_ssid: None,
-                wifi_password: TextInputState::new(""),
+                wifi_password: TextInputState::new_sensitive(),
                 wifi_connecting: false,
             },
             timezone: TimezoneState {
@@ -294,8 +294,8 @@ impl OobeApp {
                 real_name: TextInputState::new(""),
                 username: TextInputState::new(""),
                 username_edited: false,
-                password: TextInputState::new(""),
-                confirm: TextInputState::new(""),
+                password: TextInputState::new_sensitive(),
+                confirm: TextInputState::new_sensitive(),
                 hostname: TextInputState::new(initial_hostname),
                 revealed: false,
                 account_focus: AccountField::RealName,
@@ -318,7 +318,7 @@ impl OobeApp {
             security: SecurityState {
                 enroll_tpm2: false,
                 enroll_secure_boot: false,
-                luks_passphrase: TextInputState::new(""),
+                luks_passphrase: TextInputState::new_sensitive(),
             },
             finish: FinishState {
                 finishing: false,
@@ -798,7 +798,7 @@ impl OobeApp {
                     if connected {
                         self.wifi.wifi_connecting = false;
                         self.wifi.selected_ssid = None;
-                        self.wifi.wifi_password = TextInputState::new("");
+                        self.wifi.wifi_password = TextInputState::new_sensitive();
                     } else if failed {
                         self.wifi.wifi_connecting = false;
                         self.error =

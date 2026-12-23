@@ -291,11 +291,35 @@ pub fn button<M: 'static>(
     if let Some(outline) = border {
         el = el.border(1.0, outline);
     }
-    if interactive {
-        el = el.state_layers(bg, fg).press_scale(PRESS_SCALE);
+    if spec.disabled {
+        el = el.cursor(triton_engine::CursorShape::NotAllowed);
+    } else if interactive {
+        el = el
+            .state_layers(bg, fg)
+            .press_scale(PRESS_SCALE)
+            .focusable()
+            .focus_ring(2.0, theme.scheme.primary)
+            .cursor(triton_engine::CursorShape::Pointer);
     }
     if let Some(click) = spec.on_click.filter(|_| !spec.disabled) {
-        el = el.on_click(click);
+        let click = std::sync::Arc::new(click);
+        let key_click = std::sync::Arc::clone(&click);
+        el = el
+            .on_click(move || click.call())
+            .on_key_action(move |ev, _cx| {
+                if let triton_engine::InputEvent::KeyDown {
+                    key: triton_engine::Key::Enter | triton_engine::Key::Space,
+                    modifiers,
+                    ..
+                } = ev
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.logo
+                {
+                    return (true, Some(key_click.call()));
+                }
+                (false, None)
+            });
     }
     el
 }
@@ -439,11 +463,35 @@ pub fn icon_button<M: 'static>(
     if let Some(outline) = border {
         el = el.border(1.0, outline);
     }
-    if !spec.disabled && spec.on_click.is_some() {
-        el = el.state_layers(bg, fg).press_scale(PRESS_SCALE);
+    if spec.disabled {
+        el = el.cursor(triton_engine::CursorShape::NotAllowed);
+    } else if spec.on_click.is_some() {
+        el = el
+            .state_layers(bg, fg)
+            .press_scale(PRESS_SCALE)
+            .focusable()
+            .focus_ring(2.0, theme.scheme.primary)
+            .cursor(triton_engine::CursorShape::Pointer);
     }
     if let Some(click) = spec.on_click.filter(|_| !spec.disabled) {
-        el = el.on_click(click);
+        let click = std::sync::Arc::new(click);
+        let key_click = std::sync::Arc::clone(&click);
+        el = el
+            .on_click(move || click.call())
+            .on_key_action(move |ev, _cx| {
+                if let triton_engine::InputEvent::KeyDown {
+                    key: triton_engine::Key::Enter | triton_engine::Key::Space,
+                    modifiers,
+                    ..
+                } = ev
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.logo
+                {
+                    return (true, Some(key_click.call()));
+                }
+                (false, None)
+            });
     }
     el
 }
