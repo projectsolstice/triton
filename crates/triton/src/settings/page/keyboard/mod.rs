@@ -157,12 +157,11 @@ fn add(
 fn choose(
     title: &str,
     choice: Choice,
-    settings: &State,
+    _settings: &State,
     keyboard: &Keyboard,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
 ) -> Message {
-    let part = KeyboardPart::Choice(choice);
     let held = keyboard.chosen(choice);
     let options = choice
         .offered()
@@ -172,14 +171,7 @@ fn choose(
             (label.to_owned(), option == held, msg)
         })
         .collect();
-    picker(
-        title,
-        settings.list == Some(OpenList::Keyboard(part)),
-        msg(KeyboardMsg::Open(part)),
-        options,
-        state,
-        ctx,
-    )
+    picker(title, options, state, ctx)
 }
 
 /// A slider over `range` (first, last, step).

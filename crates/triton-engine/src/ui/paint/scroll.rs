@@ -60,6 +60,19 @@ pub(super) fn resolve<M>(
         if elem.scrollable {
             content_height = max_bottom + layout.padding.bottom;
             let max_y = (content_height - local_rect.h).max(0.0);
+            if let Some(target) = elem.scroll_y_override {
+                let clamped = target.clamp(0.0, max_y);
+                if (clamped - scroll_y).abs() > 0.01 {
+                    scroll_y = clamped;
+                    if let Some(container) = elem.key {
+                        frame.scroll_updates.push(ScrollUpdate {
+                            container,
+                            horizontal: false,
+                            offset: scroll_y,
+                        });
+                    }
+                }
+            }
             if scroll_y > max_y {
                 scroll_y = max_y;
                 if let Some(container) = elem.key {

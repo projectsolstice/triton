@@ -5,15 +5,15 @@
 //! -> Done.
 
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::shape::{CORNER_SMOOTHING, RADII, SIZE};
+use triton_design::shape::SIZE;
 use triton_design::typography::{TypeStyle, Weight};
 use triton_engine::ui::ClickHandler;
-use triton_engine::{Edges, Element, FontSpec, NodeKey, ViewContext, box_, col, icon, row, text};
+use triton_engine::{Element, FontSpec, NodeKey, ViewContext, box_, col, icon, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, CapsHint, IconButton, ListFill, PasswordField, PasswordStatus,
-    PasswordStyle, PillStatus, Progress, SectionStyle, TagSize, button, card, icon_button,
-    list_group, list_row, list_row_text, password_field, row_inks, section, section_header, switch,
-    tag, wavy_progress,
+    Button, ButtonSize, ButtonTone, CapsHint, ConsoleLine, ConsoleView, IconButton, ListFill,
+    PasswordField, PasswordStatus, PasswordStyle, PillStatus, Progress, ScrollExtent, SectionStyle,
+    TagSize, button, card, console_view, icon_button, list_group, list_row, list_row_text,
+    password_field, row_inks, section, section_header, switch, tag, wavy_progress,
 };
 
 use super::{InstallerApp, InstallerMsg, Step, confirm_key, passphrase_key};
@@ -661,39 +661,23 @@ fn progress_step(app: &InstallerApp, ctx: &mut ViewContext<'_>) -> Part {
     content = content.child(log_toggle);
 
     if app.show_logs {
-        let log_lines: Vec<Part> = if app.logs.is_empty() {
-            vec![text(
-                "Waiting for installer output…",
-                FontSpec::from_type_style(TypeStyle::MONO),
-                s.on_surface_variant,
-            )]
-        } else {
-            app.logs
-                .iter()
-                .rev()
-                .take(14)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .map(|line| {
-                    text(
-                        line.clone(),
-                        FontSpec::from_type_style(TypeStyle::MONO),
-                        s.on_surface_variant,
-                    )
-                })
-                .collect()
-        };
-        content = content.child(
-            col()
-                .w_full()
-                .p(Edges::all(14.0))
-                .gap(4.0)
-                .rounded(RADII.lg)
-                .smoothing(CORNER_SMOOTHING)
-                .bg(s.surface_container_low)
-                .children(log_lines),
-        );
+        let log_lines: Vec<ConsoleLine> = app
+            .logs
+            .iter()
+            .map(|line| ConsoleLine::muted(line.clone()))
+            .collect();
+        content = content.child(console_view(
+            ConsoleView {
+                key: NodeKey::named("installer-logs"),
+                lines: &log_lines,
+                extent: ScrollExtent::Fixed(220.0),
+                line_numbers: false,
+                empty_text: Some("Waiting for installer output…"),
+                max_lines: 200,
+            },
+            &app.theme,
+            ctx.widgets(),
+        ));
     }
 
     content

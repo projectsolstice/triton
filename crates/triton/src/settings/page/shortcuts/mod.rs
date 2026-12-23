@@ -892,11 +892,8 @@ fn editor_body(
 
 pub(super) fn modal(
     settings: &State,
-    state: &ShellState,
-    _width: f32,
-    _height: f32,
-    ctx: &mut ViewContext<'_>,
-) -> Option<Message> {
+    _state: &ShellState,
+) -> Option<triton_kit::AlertDialog<ShellMessage>> {
     if !settings.shortcuts.confirm_reset_all {
         return None;
     }
@@ -909,7 +906,5 @@ pub(super) fn modal(
             cancel: SettingsMsg::Shortcut(ShortcutMsg::CancelResetAll),
             accept: SettingsMsg::Shortcut(ShortcutMsg::ConfirmResetAll),
         },
-        state,
-        ctx,
     ))
 }

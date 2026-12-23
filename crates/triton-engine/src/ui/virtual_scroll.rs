@@ -190,6 +190,7 @@ pub fn virtual_list<M>(
 
     // Resolve any pending offscreen reveal request before computing the window.
     let mut scroll_y = ctx.scroll_offset(spec.key);
+    let mut revealed_scroll_y = None;
     if let Some(target_idx) = ctx
         .state
         .get_or_default::<VirtualScrollState>(spec.key)
@@ -197,11 +198,13 @@ pub fn virtual_list<M>(
         .take()
     {
         scroll_y = spec.scroll_offset_for_index(target_idx, scroll_y, viewport_h);
+        revealed_scroll_y = Some(scroll_y);
     }
 
     let (range, top_spacer, bottom_spacer) = spec.visible_window(scroll_y, viewport_h);
 
     let mut container = col().id(spec.key).scroll_y();
+    container.scroll_y_override = revealed_scroll_y;
     if spec.keyboard_navigation && spec.item_count > 0 {
         let nav_spec = spec;
         let nav_vp = viewport_h;
@@ -276,25 +279,12 @@ struct VariableHeightCache {
 
 impl VariableHeightCache {
     fn fingerprint(heights: &[f32]) -> u64 {
-        // Fast FNV-1a over length + sampled/full heights.
+        // Full FNV-1a over length + every item height so any single-row edit
+        // invalidates prefix sums accurately (even past 256 items).
         let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (heights.len() as u64);
-        if heights.len() <= 256 {
-            for &v in heights {
-                h ^= v.to_bits() as u64;
-                h = h.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        } else {
-            // Sample head, tail, and evenly spaced points so scrolling stays O(1)
-            // while edits to the slice still invalidate.
-            let step = heights.len() / 64;
-            for i in (0..heights.len()).step_by(step.max(1)) {
-                h ^= heights[i].to_bits() as u64;
-                h = h.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-            if let Some(&last) = heights.last() {
-                h ^= last.to_bits() as u64;
-                h = h.wrapping_mul(0x0000_0100_0000_01b3);
-            }
+        for &v in heights {
+            h ^= v.to_bits() as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
         h
     }
@@ -515,6 +505,7 @@ pub fn virtual_grid<M>(
 
     // Resolve pending item-level reveal by mapping item index -> row index.
     let mut scroll_y = ctx.scroll_offset(spec.key);
+    let mut revealed_scroll_y = None;
     if let Some(target_item) = ctx
         .state
         .get_or_default::<VirtualScrollState>(spec.key)
@@ -523,11 +514,13 @@ pub fn virtual_grid<M>(
     {
         let target_row = target_item.min(spec.item_count.saturating_sub(1)) / cols;
         scroll_y = row_list.scroll_offset_for_index(target_row, scroll_y, viewport_h);
+        revealed_scroll_y = Some(scroll_y);
     }
 
     let (row_range, top_spacer, bottom_spacer) = row_list.visible_window(scroll_y, viewport_h);
 
     let mut container = col().id(spec.key).scroll_y();
+    container.scroll_y_override = revealed_scroll_y;
     if spec.keyboard_navigation && spec.item_count > 0 {
         container = container.focusable().on_key_local(move |ev, cx| {
             handle_virtual_grid_key(ev, cx, spec, row_list, viewport_h)

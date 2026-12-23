@@ -229,7 +229,10 @@ pub fn preferences_group<M>(theme: &Theme, spec: PreferencesGroup<M>) -> Element
         r = r.smoothing(CORNER_SMOOTHING);
         if r.visual.fill.is_none() {
             r.visual.fill = Some(fill);
-            if r.handlers.on_click.is_some() && r.visual.hover_fill.is_none() {
+            let has_click = r.handlers.on_click.is_some()
+                || r.handlers.on_click_local.is_some()
+                || r.handlers.on_click_action.is_some();
+            if has_click && r.visual.hover_fill.is_none() {
                 r = r.state_layers(fill, s.on_surface);
             }
         }
@@ -814,6 +817,7 @@ pub fn combo_row<M: 'static>(
             .min_w(200.0)
             .p(Edges::all(SPACE[0]))
             .gap(2.0)
+            .input_opaque()
             .children(items);
 
         let overlay =
@@ -1244,11 +1248,21 @@ pub fn password_row<M: 'static>(
         cx.mark_dirty();
     });
 
-    // When masked, display dots via a masked copy of TextInputState so the
-    // real characters are never painted unless revealed.
+    // When masked, mirror the exact cursor, selection anchor, and caret blink
+    // state onto a dot string so arrow keys and selection remain visible.
     let masked_state = (!revealed).then(|| {
-        let dots = "•".repeat(spec.state.value.chars().count());
-        let mut s = TextInputState::new(dots);
+        let dot_len = '•'.len_utf8();
+        let val = &spec.state.value;
+        let char_count = val.chars().count();
+        let cursor_chars = val[..spec.state.cursor.min(val.len())].chars().count();
+        let anchor_chars = spec
+            .state
+            .anchor
+            .map(|a| val[..a.min(val.len())].chars().count());
+        let mut s = TextInputState::new("•".repeat(char_count));
+        s.cursor = cursor_chars * dot_len;
+        s.anchor = anchor_chars.map(|c| c * dot_len);
+        s.caret_visible = spec.state.caret_visible;
         s.set_sensitive(true);
         s
     });
@@ -1310,6 +1324,7 @@ pub struct ExpanderRow<M> {
     pub disabled: bool,
     pub density: Density,
     pub children: Vec<Element<M>>,
+    pub nested_fill: Option<ListFill>,
 }
 
 impl<M> ExpanderRow<M> {
@@ -1323,6 +1338,7 @@ impl<M> ExpanderRow<M> {
             disabled: false,
             density: Density::Default,
             children: Vec::new(),
+            nested_fill: None,
         }
     }
 
@@ -1365,6 +1381,12 @@ impl<M> ExpanderRow<M> {
     #[must_use]
     pub fn children(mut self, rows: Vec<Element<M>>) -> Self {
         self.children = rows;
+        self
+    }
+
+    #[must_use]
+    pub fn fill(mut self, fill: ListFill) -> Self {
+        self.nested_fill = Some(fill);
         self
     }
 }
@@ -1466,13 +1488,19 @@ pub fn expander_row<M: 'static>(
         Spring::SPATIAL_FAST,
     );
 
+    let nested_row_fill = match spec.nested_fill {
+        Some(ListFill::Veil) => theme.veil(),
+        Some(ListFill::Raised) => s.surface_container_high,
+        Some(ListFill::Container) | None => s.surface_container_low,
+    };
+
     let nested = (disclosure.mounted && !spec.children.is_empty()).then(|| {
         let count = spec.children.len();
         let nested_rows = spec.children.into_iter().enumerate().map(|(i, mut r)| {
             r.visual.radii = Corners(list_corners(i, count));
             r = r.smoothing(CORNER_SMOOTHING);
             if r.visual.fill.is_none() {
-                r.visual.fill = Some(s.surface_container_low);
+                r.visual.fill = Some(nested_row_fill);
             }
             r
         });

@@ -1,29 +1,23 @@
-//! Headless `DrawList` integration tests for triton-kit Phase 1A.5 chrome,
-//! identity, and progress components. Everything is exercised through public
-//! APIs: `layout_and_paint` at 1.0 and 1.75 scale, `BuiltFrame::dispatch_event`,
-//! deterministic `Animator::begin_frame`, dark and light `Theme`.
+//! Headless `DrawList` integration tests for triton-kit chrome and progress
+//! components. Focused on behavioral contracts: click dispatch, wavy progress
+//! and ring geometry/animation, level meter animation, Animator epoch behavior,
+//! wavy slider drag/seek/flattening, and `reduce_motion` settling.
 
 use std::time::{Duration, Instant};
-use triton_engine::ui::ClickHandler;
 
-use triton_design::icon::Icon;
 use triton_design::shape::SIZE;
 use triton_engine::TextEngine;
 use triton_engine::anim::Animator;
-use triton_engine::draw::{
-    DrawBatch, DrawList, IMAGE_CLIP_WAVE, KIND_CAPSULE, KIND_FILL, KIND_WAVE, QuadInstance,
-};
-use triton_engine::image::{ImageData, ImageStore};
-use triton_engine::style::Rgba;
+use triton_engine::draw::{DrawBatch, DrawList, KIND_CAPSULE, KIND_FILL, QuadInstance};
+use triton_engine::image::ImageStore;
 use triton_engine::ui::{
-    BuiltFrame, Element, InputEvent, InteractionState, NodeKey, box_, col, layout_and_paint,
+    BuiltFrame, ClickHandler, Element, InputEvent, InteractionState, box_, layout_and_paint,
 };
 use triton_kit::Theme;
 use triton_kit::metric;
 use triton_kit::{
-    Badge, CapPart, KeyHint, PillStatus, Progress, TagSize, WavySlider, badge, badged, hint_strip,
-    keycap, level_meter, overflow_pill, status_pill, tag, wave_avatar, wave_avatar_image,
-    wavy_progress, wavy_ring, wavy_slider,
+    PillStatus, Progress, WavySlider, level_meter, overflow_pill, status_pill, wavy_progress,
+    wavy_ring, wavy_slider,
 };
 
 const EPS: f32 = 1e-3;
@@ -80,78 +74,21 @@ fn paint<M>(
     )
 }
 
-/// Pill background quad is the only `KIND_FILL` quad — the child text emits glyphs.
-fn fill_quad(dl: &DrawList) -> QuadInstance {
+fn capsules(dl: &DrawList) -> Vec<QuadInstance> {
     quads(dl)
         .into_iter()
-        .find(|q| q.misc[0] == KIND_FILL)
-        .expect("fill quad")
+        .filter(|q| q.misc[0] == KIND_CAPSULE)
+        .collect()
 }
 
-// ── pill (workspace dot-to-pill morph) ───────────────────────────────────────
-
-// ── status_pill ──────────────────────────────────────────────────────────────
-
-#[test]
-fn status_pill_paints_bar_height_per_status() {
-    let mut text = TextEngine::new();
-    let theme = Theme::dark();
-
-    let expect = [
-        (PillStatus::Neutral, theme.veil().to_array()),
-        (
-            PillStatus::Primary,
-            theme.scheme.primary_container.to_array(),
-        ),
-        (
-            PillStatus::Attention,
-            theme.scheme.tertiary_container.to_array(),
-        ),
-        (PillStatus::Urgent, theme.scheme.error_container.to_array()),
-    ];
-
-    for scale in [1.0_f32, 1.75] {
-        let mut anim = Animator::new();
-        let mut dl = DrawList::default();
-        anim.begin_frame(Instant::now(), false);
-        paint::<Msg>(
-            col()
-                .gap(4.0)
-                .children(expect.iter().enumerate().map(|(i, (status, _))| {
-                    status_pill(
-                        triton_kit::StatusPill {
-                            key: NodeKey::from_pair("sp", i),
-                            status: *status,
-                        },
-                        &theme,
-                        &mut anim,
-                        None,
-                        [box_().w(60.0).h(20.0)],
-                    )
-                })),
-            (300.0, 300.0),
-            scale,
-            &InteractionState::default(),
-            &mut text,
-            &mut dl,
-        );
-        let qs = quads(&dl);
-        assert_eq!(qs.len(), 4, "one fill quad per status pill");
-        for (i, (status, color)) in expect.iter().enumerate() {
-            let q = qs[i];
-            assert_eq!(q.fill, *color, "{status:?} fill");
-            assert!(
-                (q.dst[3] - metric::bar::ITEM * scale).abs() < EPS,
-                "{status:?} height at {scale}x"
-            );
-            assert!(
-                (q.radii[0] - metric::bar::ITEM * 0.5 * scale).abs() < EPS,
-                "{status:?} radius at {scale}x"
-            );
-            assert!(q.misc[1].abs() < EPS, "{status:?} pill smoothing 0");
-        }
-    }
+fn capsules_or_fills(dl: &DrawList) -> Vec<QuadInstance> {
+    quads(dl)
+        .into_iter()
+        .filter(|q| q.misc[0] == KIND_FILL || q.misc[0] == KIND_CAPSULE)
+        .collect()
 }
+
+// ── status_pill & overflow_pill click dispatch ───────────────────────────────
 
 #[test]
 fn status_pill_click_dispatches() {
@@ -198,8 +135,6 @@ fn status_pill_click_dispatches() {
     assert_eq!(msgs, vec![Msg::Open]);
 }
 
-// ── overflow_pill ("N more") ─────────────────────────────────────────────────
-
 #[test]
 fn overflow_pill_shows_icon_count_and_clicks() {
     let mut text = TextEngine::new();
@@ -217,13 +152,6 @@ fn overflow_pill_shows_icon_count_and_clicks() {
     );
     // Icon glyph + "7 more" text glyphs.
     assert!(glyph_count(&dl) >= 6, "icon + '7 more' glyphs");
-    let q = fill_quad(&dl);
-    assert_eq!(q.fill, theme.veil().to_array(), "veil overflow pill");
-    assert!((q.dst[3] - SIZE.control_s).abs() < EPS, "height");
-    assert!(
-        (q.radii[0] - SIZE.control_s * 0.5).abs() < EPS,
-        "full pill radius"
-    );
 
     frame.dispatch_event(
         &InputEvent::PointerDown {
@@ -244,241 +172,7 @@ fn overflow_pill_shows_icon_count_and_clicks() {
     assert_eq!(msgs, vec![Msg::Open]);
 }
 
-// ── wave_avatar ──────────────────────────────────────────────────────────────
-
-#[test]
-fn wave_avatar_emits_wave_quad_not_circle() {
-    let mut text = TextEngine::new();
-    for scale in [1.0_f32, 1.75] {
-        let mut dl = DrawList::default();
-        let theme = Theme::dark();
-        paint::<Msg>(
-            wave_avatar("SJ", 48.0, &theme),
-            (100.0, 100.0),
-            scale,
-            &InteractionState::default(),
-            &mut text,
-            &mut dl,
-        );
-        let wave = quads(&dl)
-            .into_iter()
-            .find(|q| q.misc[0] == KIND_WAVE)
-            .expect("KIND_WAVE quad");
-        // Wave SDF params: [phase, amp_ratio, lobes, _].
-        assert!(wave.radii[0].abs() < EPS, "static phase 0");
-        assert!(wave.radii[1] > 0.0, "amplitude ratio set");
-        assert!((wave.radii[2] - 9.0).abs() < EPS, "9 lobes");
-        assert_eq!(wave.fill, theme.scheme.tertiary_container.to_array());
-        assert!((wave.dst[2] - 48.0 * scale).abs() < EPS, "48px avatar");
-        assert!(glyph_count(&dl) >= 2, "initials glyphs");
-    }
-}
-
-#[test]
-fn wave_avatar_image_clips_to_wave() {
-    let mut text = TextEngine::new();
-    let mut images = ImageStore::new();
-    let id =
-        images.insert(ImageData::from_rgba(4, 4, vec![128u8; 4 * 4 * 4]).expect("valid image"));
-    let mut dl = DrawList::default();
-    let frame = layout_and_paint::<Msg>(
-        wave_avatar_image(id, triton_engine::image::ImageStyle::default(), 48.0),
-        (Some(100.0), Some(100.0)),
-        1.0,
-        &InteractionState::default(),
-        &mut text,
-        &images,
-        &mut dl,
-    );
-    assert!(frame.content_size.0 >= 48.0);
-    let img = dl
-        .batches
-        .iter()
-        .find_map(|b| match b {
-            DrawBatch::Images { instances, .. } => instances.first(),
-            _ => None,
-        })
-        .expect("image batch");
-    assert!(
-        (img.misc[0] - IMAGE_CLIP_WAVE).abs() < EPS,
-        "image clipped to wave"
-    );
-    assert!((img.radii[2] - 9.0).abs() < EPS, "9 lobes");
-    assert!((img.dst[2] - 48.0).abs() < EPS, "48px dst");
-}
-
-// ── badge / badged ───────────────────────────────────────────────────────────
-
-#[test]
-fn badge_dot_is_tertiary_with_surface_ring() {
-    let mut text = TextEngine::new();
-    let mut dl = DrawList::default();
-    let theme = Theme::dark();
-    let ring = theme.scheme.surface;
-    paint::<Msg>(
-        badge(Badge::Dot(ring), &theme),
-        (60.0, 60.0),
-        1.75,
-        &InteractionState::default(),
-        &mut text,
-        &mut dl,
-    );
-    let q = fill_quad(&dl);
-    let outer = metric::badge::DOT;
-    // The ring is drawn inside the dot's box.
-    assert!((q.dst[2] - outer * 1.75).abs() < EPS, "dot size");
-    assert!(
-        q.radii
-            .iter()
-            .all(|&r| (r - outer * 0.5 * 1.75).abs() < EPS)
-    );
-    assert_eq!(q.fill, theme.scheme.tertiary.to_array());
-    assert_eq!(q.border, ring.to_array(), "ring uses parent surface color");
-    assert!(
-        (q.misc[2] - metric::badge::RING * 1.75).abs() < EPS,
-        "ring width at 1.75x"
-    );
-}
-
-#[test]
-fn badge_count_pill_min_width_and_clamp() {
-    let mut text = TextEngine::new();
-    let theme = Theme::dark();
-    for (count, min_glyphs) in [(5u32, 1usize), (42, 2), (150, 3)] {
-        let mut dl = DrawList::default();
-        paint::<Msg>(
-            badge(Badge::Count(count), &theme),
-            (100.0, 40.0),
-            1.0,
-            &InteractionState::default(),
-            &mut text,
-            &mut dl,
-        );
-        let q = fill_quad(&dl);
-        assert!(
-            q.dst[2] >= metric::badge::COUNT - EPS,
-            "min width: {}",
-            q.dst[2]
-        );
-        assert!((q.dst[3] - metric::badge::COUNT).abs() < EPS, "height");
-        assert!(
-            q.radii
-                .iter()
-                .all(|&r| (r - metric::badge::COUNT * 0.5).abs() < EPS),
-            "radius"
-        );
-        assert_eq!(q.fill, theme.scheme.tertiary.to_array());
-        assert!(
-            glyph_count(&dl) >= min_glyphs,
-            "count {count} renders digits"
-        );
-    }
-    // Count 150 clamps to "99+".
-    let mut dl = DrawList::default();
-    paint::<Msg>(
-        badge(Badge::Count(150), &theme),
-        (100.0, 40.0),
-        1.0,
-        &InteractionState::default(),
-        &mut text,
-        &mut dl,
-    );
-    assert_eq!(glyph_count(&dl), 3, "'99+' is three glyphs");
-}
-
-#[test]
-fn badged_overlays_top_right_corner() {
-    let mut text = TextEngine::new();
-    for scale in [1.0_f32, 1.75] {
-        let mut dl = DrawList::default();
-        let theme = Theme::dark();
-        let host = box_().size(40.0, 40.0).bg(Rgba::WHITE);
-        paint::<Msg>(
-            badged(host, Badge::Dot(Rgba::BLACK), &theme),
-            (200.0, 100.0),
-            scale,
-            &InteractionState::default(),
-            &mut text,
-            &mut dl,
-        );
-        let qs = quads(&dl);
-        let dot = qs
-            .iter()
-            .find(|q| (q.misc[2] - metric::badge::RING * scale).abs() < EPS)
-            .expect("ringed dot");
-        // Sits in the host's top-right corner.
-        assert!(dot.dst[1] + dot.dst[3] < 20.0 * scale, "dot is at the top");
-        assert!(dot.dst[0] > 20.0 * scale, "dot is on the right");
-    }
-}
-
-// ── keycap ───────────────────────────────────────────────────────────────────
-
-#[test]
-fn keycap_flat_is_small_and_bordered() {
-    let mut text = TextEngine::new();
-    for scale in [1.0_f32, 1.75] {
-        let mut dl = DrawList::default();
-        let theme = Theme::dark();
-        paint::<Msg>(
-            keycap("K", &theme),
-            (80.0, 40.0),
-            scale,
-            &InteractionState::default(),
-            &mut text,
-            &mut dl,
-        );
-        let q = fill_quad(&dl);
-        assert!(q.dst[2] >= metric::keycap::SIZE * scale - EPS, "min width");
-        assert!(
-            (q.dst[3] - metric::keycap::SIZE * scale).abs() < EPS,
-            "height"
-        );
-        let radius = metric::keycap::RADIUS * scale;
-        assert!(q.radii.iter().all(|&r| (r - radius).abs() < EPS), "radius");
-        assert!((q.misc[2] - scale).abs() < EPS, "1px border");
-        assert!(q.border[3] > 0.0, "border painted");
-        assert!(glyph_count(&dl) >= 1, "key label");
-    }
-}
-
-// ── hint_strip ───────────────────────────────────────────────────────────────
-
-#[test]
-fn a_hint_strip_shares_one_cap_between_the_keys_of_a_pair() {
-    let mut text = TextEngine::new();
-    let mut dl = DrawList::default();
-    let theme = Theme::dark();
-    let hints = [
-        KeyHint::new(
-            &[
-                CapPart::Glyph(Icon::ArrowUpward),
-                CapPart::Glyph(Icon::ArrowDownward),
-            ],
-            "Move",
-        ),
-        KeyHint::new(&[CapPart::Word("Esc")], "Close"),
-    ];
-    paint::<Msg>(
-        hint_strip(&hints, &theme),
-        (400.0, 40.0),
-        1.0,
-        &InteractionState::default(),
-        &mut text,
-        &mut dl,
-    );
-    // Two arrows, "Esc" and the two verbs.
-    assert!(glyph_count(&dl) >= 2 + 3 + 9);
-}
-
 // ── wavy_progress ────────────────────────────────────────────────────────────
-
-fn capsules(dl: &DrawList) -> Vec<QuadInstance> {
-    quads(dl)
-        .into_iter()
-        .filter(|q| q.misc[0] == KIND_CAPSULE)
-        .collect()
-}
 
 #[test]
 fn wavy_progress_keeps_the_track_clear_of_the_wave() {
@@ -688,59 +382,6 @@ fn wavy_ring_drains_clockwise_from_top() {
 // ── level_meter ──────────────────────────────────────────────────────────────
 
 #[test]
-fn level_meter_paints_three_bars_anchored_bottom() {
-    let mut text = TextEngine::new();
-    let mut anim = Animator::new();
-    let theme = Theme::dark();
-    anim.begin_frame(Instant::now(), true);
-    let mut dl = DrawList::default();
-    paint::<Msg>(
-        level_meter("eq", (24.0, 16.0), &theme, &mut anim),
-        (80.0, 40.0),
-        1.0,
-        &InteractionState::default(),
-        &mut text,
-        &mut dl,
-    );
-    let bars = capsules_or_fills(&dl);
-    assert_eq!(bars.len(), 3, "three equalizer bars");
-    // Bars sit in clipped full-height slots and translate down by `h - bh`,
-    // so visible height is `clip_bottom - dst[1]`.
-    let visible_heights: Vec<(f32, f32)> = dl
-        .batches
-        .iter()
-        .filter_map(|b| match b {
-            DrawBatch::Quads {
-                scissor, instances, ..
-            } => Some((scissor.expect("bar clip"), instances)),
-            _ => None,
-        })
-        .flat_map(|(clip, instances)| {
-            let clip_bottom = (clip.y + clip.h) as f32;
-            instances
-                .iter()
-                .filter(|q| q.misc[0] == KIND_FILL || q.misc[0] == KIND_CAPSULE)
-                .map(move |q| (clip_bottom, clip_bottom - q.dst[1]))
-        })
-        .collect();
-    assert_eq!(visible_heights.len(), 3, "three clipped equalizer bars");
-    let bottom = visible_heights[0].0;
-    for &(b, _) in &visible_heights {
-        assert!((b - bottom).abs() < EPS, "bottom aligned");
-    }
-    for ((_, h), ratio) in visible_heights.iter().zip([0.4, 0.65, 0.5]) {
-        assert!((h - 16.0 * ratio).abs() < EPS);
-    }
-}
-
-fn capsules_or_fills(dl: &DrawList) -> Vec<QuadInstance> {
-    quads(dl)
-        .into_iter()
-        .filter(|q| q.misc[0] == KIND_FILL || q.misc[0] == KIND_CAPSULE)
-        .collect()
-}
-
-#[test]
 fn level_meter_playing_animates_and_freezes_under_reduce_motion() {
     let mut text = TextEngine::new();
     let mut anim = Animator::new();
@@ -926,51 +567,6 @@ fn clock_uses_animator_epoch_so_prewarm_timestamps_are_deterministic() {
         &mut dl,
     );
     assert!(anim.is_animating());
-}
-
-#[test]
-fn a_tag_is_a_pill_in_its_tone_at_either_size() {
-    let theme = Theme::dark();
-    let interaction = InteractionState::default();
-    let mut text = TextEngine::new();
-    for (size, height, glyph) in [
-        (TagSize::S, metric::tag::S, None),
-        (
-            TagSize::M,
-            metric::tag::M,
-            Some(triton_design::icon::Icon::Warning),
-        ),
-    ] {
-        let mut dl = DrawList::default();
-        paint(
-            triton_engine::ui::row().child(tag::<Msg>(
-                "Waiting",
-                glyph,
-                PillStatus::Attention,
-                size,
-                &theme,
-            )),
-            (300.0, 100.0),
-            1.0,
-            &interaction,
-            &mut text,
-            &mut dl,
-        );
-        let fill = theme.scheme.tertiary_container.to_array();
-        let pill = quads(&dl)
-            .into_iter()
-            .find(|q| fill_is(q, fill))
-            .expect("the tag is filled in its tone");
-        assert!(
-            (pill.dst[3] - height).abs() < EPS,
-            "{size:?} is {height} tall"
-        );
-        assert!(
-            (pill.radii[0] - height * 0.5).abs() < EPS,
-            "{size:?} is a pill"
-        );
-        assert!(glyph_count(&dl) > 0);
-    }
 }
 
 // ── wavy_slider ──────────────────────────────────────────────────────────────

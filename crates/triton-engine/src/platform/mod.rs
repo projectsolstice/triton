@@ -438,6 +438,7 @@ struct Runtime<A: ShellApp> {
     /// In-flight drop offers keyed by transfer ID so overlapping drops never finish the wrong offer.
     dnd_pending_offers: HashMap<u64, DragOffer>,
     next_dnd_transfer_id: u64,
+    next_popup_reposition_token: u32,
     /// Channel delivering parsed dropped file paths from the pipe-reader thread.
     dnd_tx: calloop_channel::SyncSender<DndPayload<A::SurfaceId>>,
     /// Channel delivering UTF-8 clipboard paste payloads from a non-blocking reader thread.
@@ -701,6 +702,7 @@ impl<A: ShellApp> Runtime<A> {
             dnd_active: None,
             dnd_pending_offers: HashMap::new(),
             next_dnd_transfer_id: 1,
+            next_popup_reposition_token: 1,
             dnd_tx,
             paste_tx,
             paste_generation: 0,

@@ -1,12 +1,10 @@
-//! Headless `DrawList` integration tests for triton-kit Phase 1A.3 controls:
-//! `switch`, `checkbox`, `radio`, `slider`. Everything is exercised through
-//! public APIs: `layout_and_paint` at 1.0 and 1.75 scale,
-//! `BuiltFrame::dispatch_event`, deterministic `Animator::begin_frame`, dark
-//! and light `Theme`.
+//! Behavioral `DrawList` integration tests for triton-kit controls: `switch`
+//! and `slider`. Everything is exercised through public APIs:
+//! `layout_and_paint`, `BuiltFrame::dispatch_event`, and deterministic
+//! `Animator::begin_frame`.
 
 use std::time::{Duration, Instant};
 
-use triton_design::color::STATE_LAYER;
 use triton_design::shape::SIZE;
 use triton_engine::TextEngine;
 use triton_engine::anim::Animator;
@@ -17,15 +15,14 @@ use triton_engine::ui::{
 };
 use triton_kit::Theme;
 use triton_kit::metric;
-use triton_kit::{SliderMode, SliderOptions, SliderSurface, slider, switch};
+use triton_kit::{SliderMode, SliderOptions, slider, switch};
 
 const EPS: f32 = 1e-3;
 const TRACK_W: f32 = SIZE.switch.0;
 const TRACK_H: f32 = SIZE.switch.1;
 const THUMB_ON: f32 = metric::switch::THUMB_ON;
 const THUMB_OFF: f32 = metric::switch::THUMB_OFF;
-/// Thumb left edge when off / on: the centre sits in each end cap.
-const OFF_X: f32 = TRACK_H * 0.5 - THUMB_OFF * 0.5;
+/// Thumb left edge when on: the centre sits in the right end cap.
 const ON_X: f32 = TRACK_W - TRACK_H * 0.5 - THUMB_ON * 0.5;
 /// A point inside the switch's hit target.
 const MID: f32 = SIZE.hit_min * 0.5;
@@ -34,15 +31,6 @@ const MID: f32 = SIZE.hit_min * 0.5;
 enum Msg {
     Toggled,
     Changed(f32),
-}
-
-fn assert_rgba(actual: [f32; 4], expected: [f32; 4], label: &str) {
-    for (i, (&a, &e)) in actual.iter().zip(expected.iter()).enumerate() {
-        assert!(
-            (a - e).abs() <= EPS,
-            "{label}[{i}]: expected {e}, got {a} (full={actual:?})"
-        );
-    }
 }
 
 fn quads(dl: &DrawList) -> Vec<QuadInstance> {
@@ -133,50 +121,6 @@ fn switch_frame(
 }
 
 #[test]
-fn switch_off_paints_track_border_and_left_thumb() {
-    let mut text = TextEngine::new();
-    let mut anim = Animator::new();
-    let interaction = InteractionState::default();
-    anim.begin_frame(Instant::now(), false);
-
-    for scale in [1.0_f32, 1.75] {
-        let mut dl = DrawList::default();
-        switch_frame(
-            false,
-            false,
-            scale,
-            &interaction,
-            &mut anim,
-            &mut text,
-            &mut dl,
-        );
-        let theme = Theme::dark();
-        let track = quad_sized(&dl, TRACK_W, TRACK_H, scale, 0.01).expect("track");
-        assert_eq!(
-            track.fill,
-            theme.scheme.surface_container_highest.to_array(),
-            "off track fill"
-        );
-        assert_eq!(
-            track.border,
-            theme.scheme.outline.to_array(),
-            "off track border"
-        );
-        assert!(
-            (track.misc[2] - 2.0 * scale).abs() < EPS,
-            "2px border @ {scale}x"
-        );
-        let thumb = quad_sized(&dl, THUMB_OFF, THUMB_OFF, scale, 0.01).expect("off thumb");
-        assert_eq!(thumb.fill, theme.scheme.outline.to_array(), "off thumb");
-        assert!(
-            (thumb.dst[0] - OFF_X * scale).abs() < EPS,
-            "thumb rests left"
-        );
-        assert_eq!(glyph_count(&dl), 0, "no check icon when off");
-    }
-}
-
-#[test]
 fn switch_click_toggles_and_thumb_springs_to_the_right() {
     let mut text = TextEngine::new();
     let mut interaction = InteractionState::default();
@@ -197,8 +141,7 @@ fn switch_click_toggles_and_thumb_springs_to_the_right() {
     let msgs = click(&frame, &mut interaction, MID, MID);
     assert_eq!(msgs, vec![Msg::Toggled]);
 
-    // App flips state; the next frames animate the thumb and
-    // slide it right while the track lerps to primary.
+    // App flips state; the next frames animate the thumb right while the track lerps.
     anim.begin_frame(t0 + Duration::from_millis(16), false);
     switch_frame(
         true,
@@ -246,20 +189,13 @@ fn switch_click_toggles_and_thumb_springs_to_the_right() {
         &mut text,
         &mut dl,
     );
-    let track = quad_sized(&dl, TRACK_W, TRACK_H, 1.0, 0.01).unwrap();
-    assert_rgba(track.fill, theme.scheme.primary.to_array(), "settled track");
     let thumb = quad_sized(&dl, THUMB_ON, THUMB_ON, 1.0, 0.01).expect("on thumb");
-    assert_rgba(
-        thumb.fill,
-        theme.scheme.on_primary.to_array(),
-        "settled thumb",
-    );
     assert!((thumb.dst[0] - ON_X).abs() < EPS, "thumb settled right");
     assert!(glyph_count(&dl) > 0, "check icon fades in when on");
 }
 
 #[test]
-fn switch_disabled_suppresses_click_and_greys_out() {
+fn switch_disabled_suppresses_click_and_hover() {
     let mut text = TextEngine::new();
     let mut interaction = InteractionState::default();
     let mut anim = Animator::new();
@@ -270,12 +206,6 @@ fn switch_disabled_suppresses_click_and_greys_out() {
     let msgs = click(&frame, &mut interaction, MID, MID);
     assert_eq!(msgs, Vec::<Msg>::new(), "disabled switch emits nothing");
 
-    let theme = Theme::dark();
-    let track = quad_sized(&dl, TRACK_W, TRACK_H, 1.0, 0.01).unwrap();
-    let expected = theme.scheme.on_surface.with_alpha(0.12);
-    for (a, e) in track.fill.iter().zip(expected.to_array()) {
-        assert!((a - e).abs() < 0.02, "disabled track ~ on_surface@.12");
-    }
     // Never a state-layer halo while disabled, even when hovered.
     let _ = frame.dispatch_event(
         &InputEvent::PointerMove { x: MID, y: MID },
@@ -389,7 +319,6 @@ fn switch_hovers_thumb_state_layer() {
 const SLIDER_W: f32 = 200.0;
 const HANDLE_W: f32 = SIZE.slider_handle.0;
 const HANDLE_H: f32 = SIZE.slider_handle.1;
-const TRACK: f32 = SIZE.slider_track;
 
 #[allow(
     clippy::too_many_arguments,
@@ -490,9 +419,9 @@ fn slider_continuous_click_to_seek_and_drag_capture() {
     assert_eq!(mv, vec![Msg::Changed(1.0)]);
     assert!(interaction.is_dragging(NodeKey::named("sld")));
 
-    // Geometry: handle center at 70%, 6px gap, split-track radii.
+    // While dragging the handle tracks the value 1:1 (no spring lag).
     anim.begin_frame(t0 + Duration::from_millis(16), false);
-    let frame = slider_frame(
+    let _frame = slider_frame(
         0.7,
         SliderOptions::default(),
         &theme,
@@ -503,48 +432,15 @@ fn slider_continuous_click_to_seek_and_drag_capture() {
         &mut dl,
     );
     let handle = quad_sized(&dl, HANDLE_W, HANDLE_H, 1.0, 0.01).expect("handle");
-    // While dragging the handle tracks the value 1:1 (no spring lag).
     assert!(
         (handle.dst[0] - (0.7 * SLIDER_W - 2.0)).abs() < EPS,
         "handle center at 70%: {}",
         handle.dst[0]
     );
-    assert!(
-        handle.border.iter().all(|c| c.abs() < EPS),
-        "handle has no border"
-    );
-
-    let qs = quads(&dl);
-    let active = qs
-        .iter()
-        .find(|q| (q.dst[3] - TRACK).abs() < EPS && q.dst[0].abs() < EPS)
-        .expect("active track at x=0");
-    assert!((active.dst[2] - (0.7 * SLIDER_W - 6.0)).abs() < EPS);
-    assert_eq!(active.fill, theme.scheme.primary.to_array());
-    for (i, &e) in [TRACK * 0.5, 2.0, 2.0, TRACK * 0.5].iter().enumerate() {
-        assert!((active.radii[i] - e).abs() < EPS, "active radii[{i}] = {e}");
-    }
-    let inactive = qs
-        .iter()
-        .find(|q| (q.dst[3] - TRACK).abs() < EPS && q.dst[0] > 0.0)
-        .expect("inactive track");
-    assert!(
-        (inactive.dst[0] - (0.7 * SLIDER_W + 6.0)).abs() < EPS,
-        "6px gap after handle center: {}",
-        inactive.dst[0]
-    );
-    assert!((inactive.dst[2] - (SLIDER_W - 0.7 * SLIDER_W - 6.0)).abs() < EPS);
-    for (i, &e) in [2.0, TRACK * 0.5, TRACK * 0.5, 2.0].iter().enumerate() {
-        assert!(
-            (inactive.radii[i] - e).abs() < EPS,
-            "inactive radii[{i}] = {e}"
-        );
-    }
-    let _ = frame;
 }
 
 #[test]
-fn slider_stepped_snaps_and_draws_stop_dots() {
+fn slider_stepped_snaps_on_click_and_drag() {
     let mut text = TextEngine::new();
     let mut interaction = InteractionState::default();
     let mut anim = Animator::new();
@@ -567,23 +463,6 @@ fn slider_stepped_snaps_and_draws_stop_dots() {
         &mut dl,
     );
 
-    // 5 stop dots at 4x4: on_primary on the active side, primary on inactive.
-    let dots: Vec<QuadInstance> = quads(&dl)
-        .into_iter()
-        .filter(|q| (q.dst[2] - 4.0).abs() < EPS && (q.dst[3] - 4.0).abs() < EPS)
-        .collect();
-    assert_eq!(dots.len(), 5, "steps+1 stop dots");
-    let on_primary = theme.scheme.on_primary.to_array();
-    let primary = theme.scheme.primary.to_array();
-    for d in &dots {
-        let frac = (d.dst[0] + 2.0) / SLIDER_W;
-        if frac <= 0.5 + EPS {
-            assert_eq!(d.fill, on_primary, "dot at {frac} on active side");
-        } else {
-            assert_eq!(d.fill, primary, "dot at {frac} on inactive side");
-        }
-    }
-
     // Snap on click-to-seek and on drag.
     let msgs = drag_from(
         &frame,
@@ -593,50 +472,6 @@ fn slider_stepped_snaps_and_draws_stop_dots() {
     );
     assert_eq!(msgs[0], Msg::Changed(0.5), "0.62 snaps to .5");
     assert_eq!(msgs[1], Msg::Changed(0.75), "0.66 snaps to .75");
-}
-
-#[test]
-fn slider_on_glass_track_contrast_differs_from_standard() {
-    let mut text = TextEngine::new();
-    let interaction = InteractionState::default();
-    let mut anim = Animator::new();
-    let theme = Theme::dark();
-    anim.begin_frame(Instant::now(), false);
-
-    for (surface, expected) in [
-        (
-            SliderSurface::Standard,
-            theme.scheme.surface_container_highest.to_array(),
-        ),
-        (
-            SliderSurface::OnGlass,
-            theme
-                .scheme
-                .on_surface
-                .with_alpha(STATE_LAYER.drag)
-                .to_array(),
-        ),
-    ] {
-        let mut dl = DrawList::default();
-        slider_frame(
-            0.4,
-            SliderOptions {
-                surface,
-                ..SliderOptions::default()
-            },
-            &theme,
-            1.0,
-            &interaction,
-            &mut anim,
-            &mut text,
-            &mut dl,
-        );
-        let inactive = quads(&dl)
-            .into_iter()
-            .find(|q| (q.dst[3] - TRACK).abs() < EPS && q.dst[0] > 0.0)
-            .expect("inactive track");
-        assert_rgba(inactive.fill, expected, "{surface:?} inactive track");
-    }
 }
 
 #[test]

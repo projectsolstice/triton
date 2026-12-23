@@ -1769,6 +1769,7 @@ pub fn text_area<M: 'static>(
             .gap(2.0)
             .rounded(RADII.md)
             .material(Material::Glass, theme)
+            .input_opaque()
             .child(make_item(
                 "Cut",
                 Box::new(move |cx| {

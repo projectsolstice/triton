@@ -10,7 +10,7 @@ use crate::settings::blocks::{
     Elements, Setting, choice, group, level, picker, picker_or, placeholder, send, time_of_day,
     toggle,
 };
-use crate::settings::{DisplayMsg, Draft, Fit, OpenList, Picker, Picking, SettingsMsg, State};
+use crate::settings::{DisplayMsg, Draft, Fit, OpenList, Picker, SettingsMsg, State};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use crate::surfaces::panel::quick_settings::QsMessage;
@@ -83,7 +83,7 @@ pub(super) fn body(
 /// GNOME's Color page, for the screen chosen: which profile it uses. Only a
 /// profile's calibration reaches the screen; niri does no more.
 fn color_profile(
-    settings: &State,
+    _settings: &State,
     display: &Display,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
@@ -99,16 +99,7 @@ fn color_profile(
         let pick = SettingsMsg::ColorProfile(screen.clone(), Some(path.clone()));
         options.push((name.clone(), held == Some(path), pick));
     }
-    let which = Picking::ColorProfile;
-    let control = picker_or(
-        "Not installed",
-        "Color profile",
-        settings.list == Some(OpenList::Pick(which)),
-        SettingsMsg::Toggle(OpenList::Pick(which)),
-        options,
-        state,
-        ctx,
-    );
+    let control = picker_or("Not installed", "Color profile", options, state, ctx);
     let calibrated = held.map(|path| {
         state
             .catalog
@@ -389,8 +380,8 @@ fn arrangement(
 
 fn display_picker(
     title: &str,
-    which: Picker,
-    open: Option<Picker>,
+    _which: Picker,
+    _open: Option<Picker>,
     options: Vec<(String, bool, DisplayMsg)>,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
@@ -399,8 +390,7 @@ fn display_picker(
         .into_iter()
         .map(|(label, held, msg)| (label, held, SettingsMsg::Display(msg)))
         .collect();
-    let toggle = SettingsMsg::Display(DisplayMsg::Open(which));
-    picker(title, open == Some(which), toggle, options, state, ctx)
+    picker(title, options, state, ctx)
 }
 
 /// What can be chosen for the selected screen.

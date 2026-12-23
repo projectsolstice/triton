@@ -2,8 +2,10 @@
 
 use super::*;
 use triton_design::shape::{CORNER_SMOOTHING, SPACE};
-use triton_engine::{Edges, Path, Rgba, box_, path};
-use triton_kit::{SegmentedItem, SegmentedStyle, segmented_animated};
+use triton_engine::{Edges, OverlayPlacement, Path, Rgba, box_, path};
+use triton_kit::{
+    Menu, MenuEntry, MenuItem, SegmentedItem, SegmentedStyle, segmented_animated, with_popover_menu,
+};
 use triton_services::{Tailscale, TailscalePeer, TailscaleState};
 
 const OPERATOR_CMD: &str = "sudo tailscale set --operator=$USER";
@@ -547,29 +549,29 @@ fn peer_row(
             .on_click(message(QsMessage::TailscalePeerMenu(Some(peer.id.clone())))),
     );
 
-    let below = menu_open.then(|| {
-        let mut actions = row().w_full().gap(SPACE[1]).items_center();
+    let mut entries = Vec::new();
+    if menu_open {
         if !peer.ip.is_empty() {
-            actions = actions.child(button(
-                theme,
-                ctx.widgets(),
-                Button::new(format!("qs-ts-copy-ip-{}", peer.id), "Copy IP")
-                    .lead_icon(Icon::ContentCopy)
-                    .tone(ButtonTone::Veil)
-                    .size(ButtonSize::S)
-                    .on_click(message(QsMessage::TailscaleCopy(peer.ip.clone()))),
-            ));
+            entries.push(MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("qs-ts-copy-ip-{}", peer.id)),
+                icon: Some(Icon::ContentCopy),
+                label: "Copy IP".to_owned(),
+                on_click: Some(ClickHandler::new(message(QsMessage::TailscaleCopy(
+                    peer.ip.clone(),
+                )))),
+                ..MenuItem::default()
+            }));
         }
         if !peer.dns_name.is_empty() {
-            actions = actions.child(button(
-                theme,
-                ctx.widgets(),
-                Button::new(format!("qs-ts-copy-dns-{}", peer.id), "MagicDNS")
-                    .lead_icon(Icon::Link)
-                    .tone(ButtonTone::Veil)
-                    .size(ButtonSize::S)
-                    .on_click(message(QsMessage::TailscaleCopy(peer.dns_name.clone()))),
-            ));
+            entries.push(MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("qs-ts-copy-dns-{}", peer.id)),
+                icon: Some(Icon::Link),
+                label: "MagicDNS".to_owned(),
+                on_click: Some(ClickHandler::new(message(QsMessage::TailscaleCopy(
+                    peer.dns_name.clone(),
+                )))),
+                ..MenuItem::default()
+            }));
         }
         if peer.online {
             let target = if !peer.dns_name.is_empty() {
@@ -578,19 +580,28 @@ fn peer_row(
                 peer.ip.clone()
             };
             if !target.is_empty() {
-                actions = actions.child(button(
-                    theme,
-                    ctx.widgets(),
-                    Button::new(format!("qs-ts-ssh-{}", peer.id), "SSH")
-                        .lead_icon(Icon::Terminal)
-                        .tone(ButtonTone::Tonal)
-                        .size(ButtonSize::S)
-                        .on_click(message(QsMessage::TailscaleSsh(target))),
-                ));
+                entries.push(MenuEntry::Item(MenuItem {
+                    key: NodeKey::named(&format!("qs-ts-ssh-{}", peer.id)),
+                    icon: Some(Icon::Terminal),
+                    label: "SSH".to_owned(),
+                    on_click: Some(ClickHandler::new(message(QsMessage::TailscaleSsh(target)))),
+                    ..MenuItem::default()
+                }));
             }
         }
-        actions
-    });
+    }
+    let more = with_popover_menu(
+        more,
+        menu_open && !entries.is_empty(),
+        OverlayPlacement::BottomEnd,
+        Menu {
+            key: NodeKey::named(&format!("qs-ts-peer-menu-{}", peer.id)),
+            entries,
+            ..Menu::default()
+        },
+        message(QsMessage::TailscalePeerMenu(None)),
+        theme,
+    );
 
     list_row(
         triton_kit::ListRow {
@@ -598,7 +609,7 @@ fn peer_row(
             selected: false,
             on_click: (!peer.ip.is_empty())
                 .then(|| ClickHandler::new(message(QsMessage::TailscaleCopy(peer.ip.clone())))),
-            below,
+            below: None,
         },
         theme,
         [

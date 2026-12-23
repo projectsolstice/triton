@@ -6,7 +6,7 @@
 
 use crate::metric::system_monitor as m;
 use triton_design::icon::Icon;
-use triton_design::shape::RADII;
+use triton_design::shape::{RADII, SPACE};
 use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Edges, Element, FontSpec, NodeKey, Rgba, ViewContext, box_, col, row, text};
@@ -16,7 +16,7 @@ use triton_kit::{
     Button, ButtonSize, ButtonTone, PreferencesGroup, ScrollAreaOptions, button, chart_card,
     preferences_group, scroll_area,
 };
-use triton_kit::{NavItem, PillStatus, TagSize, page_heading, row_inks};
+use triton_kit::{PillStatus, SplitNavItem, TagSize, row_inks, split_nav_item};
 use triton_kit::{ScrollExtent, Theme};
 use triton_services::sysmon::{Disk, Network, SensorKind};
 use triton_services::{DriveHealth, Stats};
@@ -169,7 +169,12 @@ fn nav_key(page: &Page) -> String {
 
 /// A page in the sidebar: its name and figure, and for a device its last
 /// two minutes under them.
-pub(super) fn nav_item(page: &Page, selected: bool, state: &ShellState) -> Element<ShellMessage> {
+pub(super) fn nav_item(
+    page: &Page,
+    selected: bool,
+    state: &ShellState,
+    ctx: &ViewContext<'_>,
+) -> Element<ShellMessage> {
     let theme = &state.theme;
     let (_, sub) = row_inks(selected, theme);
     let (values, figure) = glance(page, state).unwrap_or_default();
@@ -184,19 +189,20 @@ pub(super) fn nav_item(page: &Page, selected: bool, state: &ShellState) -> Eleme
         )
     });
     let figure = text(figure, FontSpec::from(TypeStyle::BODY_S).tabular(), sub);
-    triton_kit::nav_item(
-        theme,
-        NavItem {
-            key: NodeKey::named(&format!("monitor-nav-{}", nav_key(page))),
-            icon: glyph(page),
-            label: name(page, state),
-            trailing: Some(figure),
-            below: graph,
-            height: m::NAV,
-            selected,
-            on_click: Some(ClickHandler::new(send(MonitorMsg::Show(page.clone())))),
-        },
+    let item = SplitNavItem::new(
+        NodeKey::named(&format!("monitor-nav-{}", nav_key(page))),
+        name(page, state),
+        selected,
+        ClickHandler::new(send(MonitorMsg::Show(page.clone()))),
     )
+    .icon(glyph(page))
+    .trailing(figure);
+    let nav = split_nav_item(theme, ctx, item);
+    if let Some(graph) = graph {
+        col().w_full().gap(SPACE[0]).child(nav).child(graph)
+    } else {
+        nav
+    }
 }
 
 /// A titled run of rows, as Settings groups them.
@@ -259,7 +265,14 @@ fn properties(facts: Vec<(&str, String)>, width: f32, theme: &Theme) -> Element<
 }
 
 fn heading(title: String, subtitle: String, theme: &Theme) -> Element<ShellMessage> {
-    page_heading(&title, Some(&subtitle), theme).flex_1()
+    col()
+        .flex_1()
+        .min_w(0.0)
+        .child(text(title, TypeStyle::HEADLINE_M, theme.scheme.on_surface))
+        .child_opt(
+            (!subtitle.is_empty())
+                .then(|| text(subtitle, TypeStyle::BODY_M, theme.scheme.on_surface_variant)),
+        )
 }
 
 /// Each logical processor's last two minutes, small, in a grid.

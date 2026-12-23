@@ -184,6 +184,11 @@ impl<A: ShellApp> Runtime<A> {
                     || host.spec.layer != spec.layer
                     || host.spec.namespace != spec.namespace
                     || std::mem::discriminant(&host.spec.kind) != std::mem::discriminant(&spec.kind)
+                    || matches!(
+                        (&host.spec.kind, &spec.kind),
+                        (SurfaceKind::Popup(old_p), SurfaceKind::Popup(new_p))
+                            if old_p.parent != new_p.parent
+                    )
             });
             if needs_recreate {
                 self.destroy_surface(id);
@@ -214,7 +219,9 @@ impl<A: ShellApp> Runtime<A> {
                                 && let Ok(positioner) = XdgPositioner::new(xdg)
                             {
                                 configure_positioner(&positioner, p);
-                                popup.reposition(&positioner, 1);
+                                let token = self.next_popup_reposition_token;
+                                self.next_popup_reposition_token = token.wrapping_add(1).max(1);
+                                popup.reposition(&positioner, token);
                             }
                         }
                         Role::Lock(..) => {}
@@ -362,6 +369,18 @@ impl<A: ShellApp> Runtime<A> {
                 window.set_title(w.title.clone());
                 window.set_app_id(w.app_id.clone());
                 window.set_min_size(w.min_size);
+                if !self
+                    .hosts
+                    .values()
+                    .any(|h| matches!(h.role, Role::Window(_)))
+                {
+                    let a11y_name = if !w.app_id.is_empty() {
+                        &w.app_id
+                    } else {
+                        &w.title
+                    };
+                    self.a11y.set_app_name(a11y_name);
+                }
                 Role::Window(window)
             }
             SurfaceKind::Popup(p) => {

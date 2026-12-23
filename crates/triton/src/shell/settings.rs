@@ -13,8 +13,8 @@ use triton_services::Command;
 use super::{SurfaceId, TritonShell};
 use crate::TimerTag;
 use crate::keys::KeyPress;
+use crate::settings::OpenList;
 use crate::settings::{self, Page, SettingsMsg, Subpage, closes, nav_key};
-use crate::settings::{OpenList, Picking};
 use crate::state::{OutputKey, ShellEvent, SurfaceRole};
 use crate::surfaces::panel::PanelKind;
 use crate::surfaces::panel::quick_settings::{self, QsMessage};
@@ -501,22 +501,7 @@ impl TritonShell {
             SettingsMsg::NoticeApp(choice) => self.set_notice_app(choice, now),
             SettingsMsg::Privacy(choice) => self.set_privacy(choice),
             SettingsMsg::Layout(layout) => self.keep_layout(*layout),
-            SettingsMsg::WindowRules(rules) => {
-                let before = self.state.window_rules.rules.len();
-                // A rule stays open while it is changed; a new one starts open.
-                if let Some(open) = &mut self.state.settings {
-                    let after = rules.len();
-                    open.list = match open.list {
-                        _ if after > before => Some(Picking::EditRule(after - 1)),
-                        Some(OpenList::Pick(Picking::EditRule(at))) if after == before => {
-                            Some(Picking::EditRule(at))
-                        }
-                        _ => None,
-                    }
-                    .map(OpenList::Pick);
-                }
-                self.keep_window_rules(rules)
-            }
+            SettingsMsg::WindowRules(rules) => self.keep_window_rules(rules),
             SettingsMsg::WindowRule(msg) => {
                 let next = self.state.settings.as_mut().and_then(|open| {
                     open.window_rules

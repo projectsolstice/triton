@@ -10,7 +10,7 @@ use triton_engine::{Element, NodeKey, SubtreeTransform, ViewContext, col, icon, 
 use triton_kit::Theme;
 use triton_kit::{
     Button, ButtonSize, ButtonTone, IconButton, ListFill, PasswordField, ScrollAreaOptions,
-    ScrollExtent, SegmentedItem, SegmentedStyle, SliderSurface, TextInput, button, empty_state,
+    ScrollExtent, SegmentedItem, SegmentedStyle, SliderSurface, StatusPage, TextInput, button,
     icon_button, list_group, list_row, list_row_text, password_field, scroll_area, segmented,
     slider, switch, text_input,
 };
@@ -133,10 +133,11 @@ fn icon_action(
 }
 
 fn placeholder(glyph: Icon, title: &str, subtitle: &str, theme: &Theme) -> Element<ShellMessage> {
-    let sub = (!subtitle.is_empty()).then_some(subtitle);
-    col()
-        .py(m::GAP)
-        .child(empty_state(Some(glyph), title, sub, theme))
+    let mut spec = StatusPage::new(title).icon(glyph).compact(true);
+    if !subtitle.is_empty() {
+        spec = spec.description(subtitle);
+    }
+    col().py(m::GAP).child(triton_kit::status_page(theme, spec))
 }
 
 /// The name over a list, as whatever holds it names its groups.

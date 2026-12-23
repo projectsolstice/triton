@@ -17,7 +17,7 @@ use triton_engine::{
 };
 use triton_kit::Theme;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, ListFill, ScrollAreaOptions, ScrollExtent, button, empty_state,
+    Button, ButtonSize, ButtonTone, ListFill, ScrollAreaOptions, ScrollExtent, StatusPage, button,
     list_group, scroll_area,
 };
 use triton_services::{Calendar, CalendarEvent, CalendarState, EventTime};
@@ -184,12 +184,14 @@ fn event_row(entry: &Entry, theme: &Theme) -> Element<ShellMessage> {
 /// A day's heading over its events, or over the news that there are none.
 fn day(title: String, entries: &[Entry], theme: &Theme) -> Element<ShellMessage> {
     let rows: Vec<Element<ShellMessage>> = if entries.is_empty() {
-        vec![row().w_full().child(empty_state(
-            Some(Icon::EventAvailable),
-            "Nothing scheduled",
-            None,
-            theme,
-        ))]
+        vec![
+            row().w_full().child(triton_kit::status_page(
+                theme,
+                StatusPage::new("Nothing scheduled")
+                    .icon(Icon::EventAvailable)
+                    .compact(true),
+            )),
+        ]
     } else {
         entries.iter().map(|e| event_row(e, theme)).collect()
     };
@@ -246,7 +248,12 @@ pub(super) fn view(
         return col()
             .h_full()
             .items_center()
-            .child(empty_state(Some(Icon::Event), "No calendars", None, theme))
+            .child(triton_kit::status_page(
+                theme,
+                StatusPage::new("No calendars")
+                    .icon(Icon::Event)
+                    .compact(true),
+            ))
             .child(box_().p(Edges::new(0.0, 0.0, centre::PAD, 0.0)).child(add));
     }
 

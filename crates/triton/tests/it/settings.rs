@@ -7,7 +7,7 @@ use triton::{BackendMode, IpcCommand, ShellEvent, ShellMessage, SurfaceId, Trito
 use triton::{keyboard::Change, keyboard::Choice, keyboard::Keyboard, keyboard::Layout};
 use triton::{
     settings::KeyboardMsg, settings::KeyboardPart, settings::OpenList, settings::Page,
-    settings::SettingsMsg, settings::ThemeList,
+    settings::Picking, settings::SettingsMsg,
 };
 use triton_engine::{HeadlessSession, Key, ShellApp, SurfaceSize};
 use triton_services::Command;
@@ -328,9 +328,9 @@ fn one_inline_list_is_open_at_a_time_and_none_follows_to_another_page() {
     let mut rig = Rig::new();
     rig.open(Some("appearance"));
     let list = |rig: &Rig| rig.shell.state().settings.as_ref().expect("open").list;
-    let cursors = OpenList::Theme(ThemeList::Cursors);
-    rig.msg(SettingsMsg::Toggle(cursors));
-    assert_eq!(list(&rig), Some(cursors));
+    let autostart = OpenList::Pick(Picking::Autostart);
+    rig.msg(SettingsMsg::Toggle(autostart));
+    assert_eq!(list(&rig), Some(autostart));
     let compose = KeyboardPart::Choice(Choice::Compose);
     rig.msg(SettingsMsg::Keyboard(KeyboardMsg::Open(compose)));
     assert_eq!(list(&rig), Some(OpenList::Keyboard(compose)));

@@ -41,27 +41,9 @@ pub(crate) fn kind(entry: &ClipEntry) -> Kind {
     }
 }
 
-/// `#RGB`, `#RRGGBB` or `#RRGGBBAA`.
+/// `#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA`.
 pub(crate) fn color(text: &str) -> Option<Rgba> {
-    let hex = text.trim().strip_prefix('#')?;
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let wide: String = match hex.len() {
-        3 => hex.chars().flat_map(|c| [c, c]).collect(),
-        6 | 8 => hex.to_owned(),
-        _ => return None,
-    };
-    let channel = |at: usize| {
-        let byte = u8::from_str_radix(wide.get(at..at + 2)?, 16).ok()?;
-        Some(f32::from(byte) / 255.0)
-    };
-    Some(Rgba::from_rgba(
-        channel(0)?,
-        channel(2)?,
-        channel(4)?,
-        channel(6).unwrap_or(1.0),
-    ))
+    triton_design::Color::from_hex(text)
 }
 
 /// The host of a single web address.

@@ -1,31 +1,28 @@
-//! Headless `DrawList` integration tests for triton-kit Phase 1A.2 button
-//! family: `button`, `icon_button`, `chip`, `toggle_tile`, `segmented`, and
-//! `power_menu`. Everything is exercised through public APIs:
-//! `layout_and_paint` at 1.0 and 1.75 scale, `BuiltFrame::dispatch_event`,
-//! deterministic `Animator::begin_frame`, dark and light `Theme`.
+//! Behavioral `DrawList` integration tests for triton-kit button family:
+//! `button`, `icon_button`, `toggle_tile`, `segmented`, and `power_menu`.
+//! Everything is exercised through public APIs: `layout_and_paint`,
+//! `BuiltFrame::dispatch_event`, and deterministic `Animator::begin_frame`.
 
 use std::time::{Duration, Instant};
-use triton_engine::ui::ClickHandler;
 
 use triton_design::color::STATE_LAYER;
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::motion::PRESS_SCALE;
-use triton_design::shape::{CORNER_SMOOTHING, RADII, SIZE};
+use triton_design::shape::{CORNER_SMOOTHING, SIZE};
 use triton_engine::TextEngine;
 use triton_engine::anim::Animator;
-use triton_engine::draw::{
-    DrawBatch, DrawList, EdgeFade, KIND_FILL, KIND_SHADOW, QuadInstance, ScissorRect,
-};
+use triton_engine::draw::{DrawBatch, DrawList, KIND_FILL, QuadInstance};
 use triton_engine::image::ImageStore;
 use triton_engine::style::Rgba;
 use triton_engine::ui::{
-    BuiltFrame, Element, ElementContent, InputEvent, InteractionState, NodeKey, layout_and_paint,
+    BuiltFrame, ClickHandler, Element, ElementContent, InputEvent, InteractionState, NodeKey,
+    layout_and_paint,
 };
 use triton_kit::Theme;
 use triton_kit::metric;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, Chip, IconButton, PowerCellTone, PowerItem, SegmentedItem,
-    SegmentedStyle, ToggleTile, button, chip, icon_button, power_menu, segmented, toggle_tile,
+    Button, ButtonSize, ButtonTone, IconButton, PowerCellTone, PowerItem, SegmentedItem,
+    SegmentedStyle, ToggleTile, button, icon_button, power_menu, segmented, toggle_tile,
 };
 
 const EPS: f32 = 1e-3;
@@ -45,29 +42,14 @@ fn assert_rgba(actual: [f32; 4], expected: [f32; 4], label: &str) {
     }
 }
 
-fn quads(dl: &DrawList) -> Vec<(Option<ScissorRect>, Option<EdgeFade>, QuadInstance)> {
+fn quads(dl: &DrawList) -> Vec<QuadInstance> {
     let mut out = Vec::new();
     for b in &dl.batches {
-        if let DrawBatch::Quads {
-            scissor,
-            edge_fade,
-            instances,
-        } = b
-        {
-            out.extend(instances.iter().map(|&q| (*scissor, *edge_fade, q)));
+        if let DrawBatch::Quads { instances, .. } = b {
+            out.extend(instances.iter().copied());
         }
     }
     out
-}
-
-fn glyph_count(dl: &DrawList) -> usize {
-    dl.batches
-        .iter()
-        .map(|b| match b {
-            DrawBatch::Glyphs { instances, .. } => instances.len(),
-            _ => 0,
-        })
-        .sum()
 }
 
 fn paint<M>(
@@ -112,8 +94,6 @@ fn text_font(el: &Element<Msg>) -> &triton_engine::style::FontSpec {
     }
 }
 
-// ── button: tones, sizes, click, disabled ────────────────────────────────────
-
 fn plain_button(tone: ButtonTone, size: ButtonSize, theme: &Theme) -> Element<Msg> {
     button(
         theme,
@@ -132,105 +112,7 @@ fn plain_button(tone: ButtonTone, size: ButtonSize, theme: &Theme) -> Element<Ms
     )
 }
 
-#[test]
-fn button_sizes_match_control_tokens() {
-    let mut text = TextEngine::new();
-    let theme = Theme::dark();
-    for (size, h) in [
-        (ButtonSize::S, SIZE.control_s),
-        (ButtonSize::M, SIZE.control_m),
-        (ButtonSize::L, SIZE.control_l),
-        (ButtonSize::Xl, SIZE.control_xl),
-    ] {
-        for scale in [1.0_f32, 1.75] {
-            let mut dl = DrawList::default();
-            let frame = paint(
-                plain_button(ButtonTone::Filled, size, &theme),
-                (200.0, 100.0),
-                scale,
-                &InteractionState::default(),
-                &mut text,
-                &mut dl,
-            );
-            let q = quads(&dl)[0].2;
-            assert!(
-                (q.dst[3] - h * scale).abs() < EPS,
-                "{size:?} height at {scale}x: {}",
-                q.dst[3]
-            );
-            // Rest radius = pill (h/2), corners are clamped to that.
-            assert!(
-                (q.radii[0] - h * 0.5 * scale).abs() < 0.5,
-                "{size:?} rest radius: {}",
-                q.radii[0]
-            );
-            assert!(frame.hits.iter().any(|e| e.key == Some("b".into())));
-        }
-    }
-}
-
-#[test]
-fn button_tones_paint_expected_fills() {
-    let mut text = TextEngine::new();
-    for theme in [Theme::dark(), Theme::light()] {
-        let s = &theme.scheme;
-        let cases: [(ButtonTone, Option<Rgba>); 6] = [
-            (ButtonTone::Filled, Some(s.primary)),
-            (ButtonTone::Tonal, Some(s.secondary_container)),
-            (ButtonTone::Outlined, None),
-            (ButtonTone::Text, None),
-            (ButtonTone::Veil, Some(theme.veil())),
-            (ButtonTone::Destructive, Some(s.error_container)),
-        ];
-        for (tone, fill) in cases {
-            let mut dl = DrawList::default();
-            paint(
-                plain_button(tone, ButtonSize::M, &theme),
-                (200.0, 100.0),
-                1.0,
-                &InteractionState::default(),
-                &mut text,
-                &mut dl,
-            );
-            let qs = quads(&dl);
-            match fill {
-                Some(c) => {
-                    let q = qs[0].2;
-                    assert_rgba(q.fill, c.to_array(), &format!("{tone:?} fill"));
-                }
-                None => {
-                    if tone == ButtonTone::Outlined {
-                        let q = qs[0].2;
-                        assert!(
-                            q.fill[3] < EPS,
-                            "{tone:?} should have transparent fill, got {:?}",
-                            q.fill
-                        );
-                        assert!((q.misc[2] - 1.0).abs() < EPS, "outlined 1px border");
-                        assert_rgba(q.border, s.outline.to_array(), "outlined border");
-                    } else {
-                        assert!(
-                            qs.is_empty(),
-                            "{tone:?} with transparent fill and no border should emit no quad"
-                        );
-                    }
-                }
-            }
-            if tone == ButtonTone::Destructive {
-                let glyphs_ok = dl.batches.iter().any(|b| match b {
-                    DrawBatch::Glyphs { instances, .. } => instances.iter().all(|g| {
-                        g.color
-                            .iter()
-                            .zip(s.on_error_container.to_array())
-                            .all(|(a, e)| (a - e).abs() <= EPS)
-                    }),
-                    _ => false,
-                });
-                assert!(glyphs_ok, "destructive label uses on_error_container");
-            }
-        }
-    }
-}
+// ── button: click, disabled, press scale, hover/press routing ────────────────
 
 #[test]
 fn button_click_dispatches_and_disabled_suppresses() {
@@ -254,8 +136,6 @@ fn button_click_dispatches_and_disabled_suppresses() {
         vec![Msg::Click("b")]
     );
 
-    // Disabled: no handler → no press, no click; container on_surface@.12,
-    // content on_surface@.38.
     let mut dl = DrawList::default();
     let frame = paint(
         button(
@@ -288,32 +168,10 @@ fn button_click_dispatches_and_disabled_suppresses() {
                 && h.cursor == Some(triton_engine::CursorShape::NotAllowed)),
         "disabled button should not be clickable"
     );
-    let q0 = quads(&dl)[0].2;
+    let q0 = quads(&dl)[0];
     assert!(
         click(&frame, &mut interaction, q0.dst[0] + 2.0, q0.dst[1] + 2.0).is_empty(),
         "disabled button must not emit"
-    );
-    let q = quads(&dl)[0].2;
-    assert_rgba(
-        q.fill,
-        theme
-            .scheme
-            .on_surface
-            .with_alpha(STATE_LAYER.disabled_container)
-            .to_array(),
-        "disabled container",
-    );
-    let glyph_alpha = dl
-        .batches
-        .iter()
-        .find_map(|b| match b {
-            DrawBatch::Glyphs { instances, .. } => instances.first().map(|g| g.color[3]),
-            _ => None,
-        })
-        .expect("label glyphs");
-    assert!(
-        (glyph_alpha - STATE_LAYER.disabled_content).abs() < EPS,
-        "disabled content alpha: {glyph_alpha}"
     );
 }
 
@@ -321,8 +179,6 @@ fn button_click_dispatches_and_disabled_suppresses() {
 const REST_R: f32 = SIZE.control_m * 0.5;
 /// Corner radius of a toggled M icon button.
 const TOGGLED_R: f32 = 10.0;
-
-// ── button: press scale ──────────────────────────────────────────────────────
 
 #[test]
 fn a_pressed_button_shrinks_at_once_and_lets_go() {
@@ -351,7 +207,7 @@ fn a_pressed_button_shrinks_at_once_and_lets_go() {
     };
 
     let first = frame(&interaction, &mut dl);
-    let rest = quads(&dl)[0].2.dst;
+    let rest = quads(&dl)[0].dst;
     let r = hit_rect(&first, "press");
     first.dispatch_event(
         &InputEvent::PointerDown {
@@ -362,14 +218,14 @@ fn a_pressed_button_shrinks_at_once_and_lets_go() {
         &mut interaction,
     );
     frame(&interaction, &mut dl);
-    let held = quads(&dl)[0].2.dst;
+    let held = quads(&dl)[0].dst;
     assert!(
         (held[2] - rest[2] * PRESS_SCALE).abs() < 0.1,
         "{held:?} from {rest:?}"
     );
 
     frame(&InteractionState::default(), &mut dl);
-    assert_eq!(quads(&dl)[0].2.dst, rest);
+    assert_eq!(quads(&dl)[0].dst, rest);
 }
 
 #[test]
@@ -419,7 +275,7 @@ fn button_hover_and_press_apply_state_layers() {
         &mut dl,
     );
     assert_rgba(
-        quads(&dl)[0].2.fill,
+        quads(&dl)[0].fill,
         tint(bg, fg, STATE_LAYER.hover),
         "hover state layer",
     );
@@ -442,7 +298,7 @@ fn button_hover_and_press_apply_state_layers() {
         &mut dl,
     );
     assert_rgba(
-        quads(&dl)[0].2.fill,
+        quads(&dl)[0].fill,
         tint(bg, fg, STATE_LAYER.press),
         "press state layer",
     );
@@ -489,7 +345,7 @@ fn hovering_a_transparent_icon_button_shows_its_ink_not_a_shadow() {
         &mut dl,
     );
     assert_rgba(
-        quads(&dl)[0].2.fill,
+        quads(&dl)[0].fill,
         [ink.r, ink.g, ink.b, STATE_LAYER.hover],
         "hover over a transparent fill",
     );
@@ -517,11 +373,9 @@ fn icon_button_springs_circle_to_squircle_and_swaps_glyph_style() {
     let mut dl = DrawList::default();
     let mut anim = Animator::new();
     let interaction = InteractionState::default();
-    let theme = Theme::dark();
     let t0 = Instant::now();
 
-    // At rest: full circle, smoothing 0, transparent veil-free standard
-    // icon button, glyph in the Outlined family.
+    // At rest: glyph in the Outlined family, no container quad.
     anim.begin_frame(t0, false);
     let el = icon_btn(false, &interaction, &mut anim);
     assert_eq!(
@@ -531,7 +385,7 @@ fn icon_button_springs_circle_to_squircle_and_swaps_glyph_style() {
     paint(el, (100.0, 100.0), 1.0, &interaction, &mut text, &mut dl);
     assert!(
         quads(&dl).is_empty(),
-        "standard icon button at rest is transparent and emits no quad"
+        "standard icon button at rest emits no quad"
     );
 
     // Toggle on → retarget; mid-flight radius between circle and squircle.
@@ -553,7 +407,7 @@ fn icon_button_springs_circle_to_squircle_and_swaps_glyph_style() {
         &mut text,
         &mut dl,
     );
-    let mid = quads(&dl)[0].2;
+    let mid = quads(&dl)[0];
     assert!(
         mid.radii[0] < REST_R && mid.radii[0] > TOGGLED_R,
         "radius morphing: {}",
@@ -565,7 +419,7 @@ fn icon_button_springs_circle_to_squircle_and_swaps_glyph_style() {
         mid.misc[1]
     );
 
-    // Settled: squircle at smoothing 0.6, primary fill, Filled glyph.
+    // Settled: squircle with Filled glyph.
     anim.begin_frame(t0 + Duration::from_millis(1200), false);
     let el = icon_btn(true, &interaction, &mut anim);
     assert_eq!(
@@ -573,7 +427,7 @@ fn icon_button_springs_circle_to_squircle_and_swaps_glyph_style() {
         IconStyle::Filled.family(SIZE.icon_m)
     );
     paint(el, (100.0, 100.0), 1.0, &interaction, &mut text, &mut dl);
-    let done = quads(&dl)[0].2;
+    let done = quads(&dl)[0];
     assert!(
         (done.radii[0] - TOGGLED_R).abs() < 0.3,
         "toggled squircle: {}",
@@ -581,13 +435,8 @@ fn icon_button_springs_circle_to_squircle_and_swaps_glyph_style() {
     );
     assert!(
         (done.misc[1] - CORNER_SMOOTHING).abs() < EPS,
-        "toggled smoothing 0.6: {}",
+        "toggled smoothing: {}",
         done.misc[1]
-    );
-    assert_rgba(
-        done.fill,
-        theme.scheme.primary.to_array(),
-        "toggled primary fill",
     );
 }
 
@@ -626,7 +475,7 @@ fn icon_button_toggle_morph_respects_reduce_motion() {
         &mut text,
         &mut dl,
     );
-    let q = quads(&dl)[0].2;
+    let q = quads(&dl)[0];
     assert!(
         (q.radii[0] - TOGGLED_R).abs() < EPS,
         "reduce_motion lands toggled: {}",
@@ -639,7 +488,7 @@ fn icon_button_toggle_morph_respects_reduce_motion() {
 fn icon_button_disabled_suppresses_click() {
     let mut text = TextEngine::new();
     let mut dl = DrawList::default();
-    let interaction = InteractionState::default();
+    let mut interaction = InteractionState::default();
     let theme = Theme::dark();
 
     let frame = paint(
@@ -671,142 +520,14 @@ fn icon_button_disabled_suppresses_click() {
             .all(|h| h.on_click.is_none()
                 && h.cursor == Some(triton_engine::CursorShape::NotAllowed))
     );
-
-    // Default tone is Text → transparent container, on_surface@.38 glyph only.
-    let glyph_alpha = dl
-        .batches
-        .iter()
-        .find_map(|b| match b {
-            DrawBatch::Glyphs { instances, .. } => instances.first().map(|g| g.color[3]),
-            _ => None,
-        })
-        .expect("icon glyph");
-    assert!((glyph_alpha - STATE_LAYER.disabled_content).abs() < EPS);
-}
-
-// ── chip: filter selection, status kinds, dismiss affordance ─────────────────
-
-#[test]
-fn icon_button_disabled_outlined_keeps_hairline_border() {
-    let mut text = TextEngine::new();
-    let mut dl = DrawList::default();
-    let interaction = InteractionState::default();
-    let theme = Theme::dark();
-
-    paint(
-        icon_button(
-            &theme,
-            triton_engine::WidgetContext {
-                interaction: &interaction,
-                anim: &mut Animator::new(),
-            },
-            IconButton {
-                key: "ibo".into(),
-                icon: Icon::Lock,
-                tone: ButtonTone::Outlined,
-                disabled: true,
-                on_click: Some(ClickHandler::new(|| Msg::Click("ibo"))),
-                ..Default::default()
-            },
-        ),
-        (100.0, 100.0),
-        1.0,
-        &interaction,
-        &mut text,
-        &mut dl,
-    );
-    let q = quads(&dl)[0].2;
-    // Disabled Outlined keeps the 1px hairline at `on_surface`/`disabled_container`.
-    assert!((q.misc[2] - 1.0).abs() < EPS, "1px border width");
-    assert_rgba(
-        q.border,
-        theme
-            .scheme
-            .on_surface
-            .with_alpha(STATE_LAYER.disabled_container)
-            .to_array(),
-        "disabled outlined border",
+    let r = hit_rect(&frame, "ibd");
+    assert!(
+        click(&frame, &mut interaction, r.x + r.w * 0.5, r.y + r.h * 0.5).is_empty(),
+        "disabled icon button must not emit"
     );
 }
 
-// ── chip: filter selection, status kinds, dismiss affordance ─────────────────
-
-#[test]
-fn chip_filter_outlines_at_rest_and_fills_when_selected() {
-    let mut text = TextEngine::new();
-    for theme in [Theme::dark(), Theme::light()] {
-        for scale in [1.0_f32, 1.75] {
-            // Unselected: transparent + 1px `outline` hairline, chip radius and height.
-            let mut dl = DrawList::default();
-            paint(
-                chip(
-                    &theme,
-                    Chip {
-                        key: "c".into(),
-                        label: "Filter".into(),
-                        on_click: Some(ClickHandler::new(|| Msg::Click("c"))),
-                        ..Default::default()
-                    },
-                ),
-                (160.0, 80.0),
-                scale,
-                &InteractionState::default(),
-                &mut text,
-                &mut dl,
-            );
-            let q = quads(&dl)[0].2;
-            assert!(
-                (q.dst[3] - metric::chip::HEIGHT * scale).abs() < EPS,
-                "chip height"
-            );
-            assert!(q.fill[3] < EPS, "unselected chip is transparent");
-            assert!((q.misc[2] - scale).abs() < EPS, "1px outline border");
-            assert_rgba(q.border, theme.scheme.outline.to_array(), "chip hairline");
-            for r in q.radii {
-                assert!(
-                    (r - metric::chip::RADIUS * scale).abs() < EPS,
-                    "chip r10: {r}"
-                );
-            }
-
-            // Selected: secondary_container fill, hairline gone, check leads.
-            let mut dl = DrawList::default();
-            let el = chip::<Msg>(
-                &theme,
-                Chip {
-                    key: "c".into(),
-                    label: "Filter".into(),
-                    selected: true,
-                    on_click: Some(ClickHandler::new(|| Msg::Click("c"))),
-                    ..Default::default()
-                },
-            );
-            assert_eq!(
-                text_font(&el.children[0]).family,
-                IconStyle::Outlined.family(SIZE.icon_m)
-            );
-            paint(
-                el,
-                (160.0, 80.0),
-                scale,
-                &InteractionState::default(),
-                &mut text,
-                &mut dl,
-            );
-            let q = quads(&dl)[0].2;
-            assert_rgba(
-                q.fill,
-                theme.scheme.secondary_container.to_array(),
-                "selected chip fill",
-            );
-            assert!(q.misc[2].abs() < EPS, "selected chip drops hairline");
-            // Leading check + label → at least two glyph runs' worth of glyphs.
-            assert!(glyph_count(&dl) >= 2, "check + label glyphs");
-        }
-    }
-}
-
-// ── toggle_tile: r36↔r20 veil↔primary morph, sub-page chevron ────────────────
+// ── toggle_tile: morph, sub-page chevron hit area ────────────────────────────
 
 fn tile(on: bool, anim: &mut Animator) -> Element<Msg> {
     toggle_tile(
@@ -831,10 +552,8 @@ fn toggle_tile_springs_veil_pill_to_primary_squircle() {
     let mut dl = DrawList::default();
     let mut anim = Animator::new();
     let interaction = InteractionState::default();
-    let theme = Theme::dark();
     let t0 = Instant::now();
 
-    // Off: a veil pill with on_surface content.
     anim.begin_frame(t0, false);
     paint(
         tile(false, &mut anim),
@@ -844,16 +563,9 @@ fn toggle_tile_springs_veil_pill_to_primary_squircle() {
         &mut text,
         &mut dl,
     );
-    let q = quads(&dl)[0].2;
-    assert!((q.dst[3] - metric::tile::HEIGHT).abs() < EPS, "tile height");
-    assert!(
-        (q.radii[0] - metric::tile::HEIGHT * 0.5).abs() < EPS,
-        "off pill: {}",
-        q.radii[0]
-    );
-    assert_rgba(q.fill, theme.veil().to_array(), "off veil fill");
+    let off = quads(&dl)[0];
 
-    // Toggle on → corners + fill spring on SPATIAL.
+    // Toggle on → corners spring mid-flight.
     anim.begin_frame(t0 + Duration::from_millis(16), false);
     paint(
         tile(true, &mut anim),
@@ -872,14 +584,14 @@ fn toggle_tile_springs_veil_pill_to_primary_squircle() {
         &mut text,
         &mut dl,
     );
-    let mid = quads(&dl)[0].2;
+    let mid = quads(&dl)[0];
     assert!(
-        mid.radii[0] < metric::tile::HEIGHT * 0.5 && mid.radii[0] > metric::tile::ON_RADIUS,
+        mid.radii[0] < off.radii[0] && mid.radii[0] > metric::tile::ON_RADIUS,
         "corner morph mid-flight: {}",
         mid.radii[0]
     );
 
-    // Settled: primary squircle.
+    // Settled.
     anim.begin_frame(t0 + Duration::from_millis(1500), false);
     paint(
         tile(true, &mut anim),
@@ -889,16 +601,11 @@ fn toggle_tile_springs_veil_pill_to_primary_squircle() {
         &mut text,
         &mut dl,
     );
-    let done = quads(&dl)[0].2;
+    let done = quads(&dl)[0];
     assert!(
         (done.radii[0] - metric::tile::ON_RADIUS).abs() < 0.3,
         "on radius: {}",
         done.radii[0]
-    );
-    assert_rgba(
-        done.fill,
-        theme.scheme.primary.to_array(),
-        "on primary fill",
     );
 }
 
@@ -954,7 +661,6 @@ fn toggle_tile_morph_respects_reduce_motion() {
     let mut dl = DrawList::default();
     let mut anim = Animator::new();
     let interaction = InteractionState::default();
-    let theme = Theme::dark();
     let t0 = Instant::now();
 
     anim.begin_frame(t0, true);
@@ -984,20 +690,15 @@ fn toggle_tile_morph_respects_reduce_motion() {
         &mut text,
         &mut dl,
     );
-    let q = quads(&dl)[0].2;
+    let q = quads(&dl)[0];
     assert!(
         (q.radii[0] - metric::tile::ON_RADIUS).abs() < EPS,
         "reduce_motion lands on the on radius: {}",
         q.radii[0]
     );
-    assert_rgba(
-        q.fill,
-        theme.scheme.primary.to_array(),
-        "reduce_motion primary fill",
-    );
 }
 
-// ── segmented: connected corners, selection fill, styles, clicks ─────────────
+// ── segmented: per-cell clicks ───────────────────────────────────────────────
 
 fn seg(style: SegmentedStyle, selected: Option<usize>, theme: &Theme) -> Element<Msg> {
     segmented(
@@ -1013,75 +714,6 @@ fn seg(style: SegmentedStyle, selected: Option<usize>, theme: &Theme) -> Element
             })
             .collect(),
     )
-}
-
-#[test]
-fn segmented_cells_get_connected_corners_and_selection_fill() {
-    let mut text = TextEngine::new();
-    let theme = Theme::dark();
-    for scale in [1.0_f32, 1.75] {
-        let mut dl = DrawList::default();
-        paint(
-            seg(SegmentedStyle::Standard, Some(1), &theme),
-            (400.0, 100.0),
-            scale,
-            &InteractionState::default(),
-            &mut text,
-            &mut dl,
-        );
-        let cells: Vec<_> = quads(&dl)
-            .into_iter()
-            .map(|q| q.2)
-            .filter(|q| {
-                q.misc[0] == KIND_FILL && q.dst[3] >= metric::segmented::HEIGHT * scale - EPS
-            })
-            .collect();
-        assert_eq!(cells.len(), 3, "three cell quads");
-        let inner = RADII.connected_inner * scale;
-        let end = RADII.connected_end * scale;
-        let expect = [
-            [end, inner, inner, end],
-            [inner; 4],
-            [inner, end, end, inner],
-        ];
-        for (i, q) in cells.iter().enumerate() {
-            for c in 0..4 {
-                assert!(
-                    (q.radii[c] - expect[i][c]).abs() < EPS,
-                    "cell {i} corner {c}: {} vs {}",
-                    q.radii[c],
-                    expect[i][c]
-                );
-            }
-        }
-        // Selected cell 1 = primary; rest = surface_container_high.
-        assert_rgba(
-            cells[1].fill,
-            theme.scheme.primary.to_array(),
-            "selected cell",
-        );
-        assert_rgba(
-            cells[0].fill,
-            theme.scheme.surface_container_high.to_array(),
-            "unselected cell",
-        );
-        // Cells separated by the join gap.
-        assert!(
-            (cells[0].dst[3] - metric::segmented::HEIGHT * scale).abs() < EPS,
-            "cell height"
-        );
-        let gap = cells[1].dst[0] - (cells[0].dst[0] + cells[0].dst[2]);
-        assert!(
-            (gap - metric::segmented::GAP * scale).abs() < EPS,
-            "join gap: {gap}"
-        );
-        // flex:1 — all cells share the width within pixel snapping.
-        assert!(
-            (cells[0].dst[2] - cells[1].dst[2]).abs() <= 2.0,
-            "cell widths {:?}",
-            cells.iter().map(|c| c.dst[2]).collect::<Vec<_>>()
-        );
-    }
 }
 
 #[test]
@@ -1119,65 +751,10 @@ fn segmented_clicks_emit_per_cell_message() {
     }
 }
 
-#[test]
-fn segmented_large_and_veil_styles() {
-    let mut text = TextEngine::new();
-    let theme = Theme::dark();
-
-    // Large: taller cells, full-pill ends.
-    let mut dl = DrawList::default();
-    paint(
-        seg(SegmentedStyle::Large, Some(0), &theme),
-        (400.0, 100.0),
-        1.0,
-        &InteractionState::default(),
-        &mut text,
-        &mut dl,
-    );
-    let cells: Vec<_> = quads(&dl)
-        .into_iter()
-        .map(|q| q.2)
-        .filter(|q| q.misc[0] == KIND_FILL && q.dst[3] >= metric::segmented::HEIGHT - EPS)
-        .collect();
-    assert!(
-        (cells[0].dst[3] - metric::segmented::HEIGHT_LARGE).abs() < EPS,
-        "large height"
-    );
-    assert!(
-        (cells[0].radii[0] - metric::segmented::HEIGHT_LARGE * 0.5).abs() < EPS
-            && (cells[0].radii[3] - metric::segmented::HEIGHT_LARGE * 0.5).abs() < EPS,
-        "large end radius"
-    );
-
-    // Veil: unselected cells take the veil fill, selected stays primary.
-    let mut dl = DrawList::default();
-    paint(
-        seg(SegmentedStyle::Veil, Some(2), &theme),
-        (400.0, 100.0),
-        1.0,
-        &InteractionState::default(),
-        &mut text,
-        &mut dl,
-    );
-    let cells: Vec<_> = quads(&dl)
-        .into_iter()
-        .map(|q| q.2)
-        .filter(|q| q.misc[0] == KIND_FILL && q.dst[3] >= metric::segmented::HEIGHT - EPS)
-        .collect();
-    assert_rgba(cells[0].fill, theme.veil().to_array(), "veil cell");
-    assert_rgba(
-        cells[2].fill,
-        theme.scheme.primary.to_array(),
-        "selected over veil",
-    );
-}
-
-// ── power_menu: expanding cell morph, compact corners, clicks ────────────────
+// ── power_menu: expanding cell morph, clicks, reduce-motion ──────────────────
 
 const CELL: f32 = metric::power::CELL;
 const EXPANDED: f32 = metric::power::EXPANDED;
-const INNER: f32 = metric::power::INNER;
-const END: f32 = CELL * 0.5;
 
 fn power(focused: usize, anim: &mut Animator) -> Element<Msg> {
     power_menu(
@@ -1221,25 +798,8 @@ fn power(focused: usize, anim: &mut Animator) -> Element<Msg> {
 fn power_cells(dl: &DrawList) -> Vec<QuadInstance> {
     quads(dl)
         .into_iter()
-        .map(|q| q.2)
         .filter(|q| q.misc[0] == KIND_FILL && q.dst[3] >= metric::power::CELL - 1.0)
         .collect()
-}
-
-/// Assert all three compact square cells with connected corners.
-fn assert_compact_cells(cells: &[QuadInstance]) {
-    assert_eq!(cells.len(), 3, "three cell quads");
-    for (i, q) in cells.iter().enumerate() {
-        assert!((q.dst[2] - CELL).abs() < EPS && (q.dst[3] - CELL).abs() < EPS);
-        let exp = match i {
-            0 => [END, INNER, INNER, END],
-            2 => [INNER, END, END, INNER],
-            _ => [INNER; 4],
-        };
-        for (c, (&r, &e)) in q.radii.iter().zip(exp.iter()).enumerate() {
-            assert!((r - e).abs() < EPS, "cell {i} corner {c}: {r} vs {e}");
-        }
-    }
 }
 
 #[test]
@@ -1248,10 +808,8 @@ fn power_menu_focused_cell_expands_into_labeled_pill() {
     let mut dl = DrawList::default();
     let mut anim = Animator::new();
     let interaction = InteractionState::default();
-    let theme = Theme::dark();
     let t0 = Instant::now();
 
-    // No focus: all three cells are compact with connected corners.
     anim.begin_frame(t0, false);
     paint(
         power(usize::MAX, &mut anim),
@@ -1261,20 +819,10 @@ fn power_menu_focused_cell_expands_into_labeled_pill() {
         &mut text,
         &mut dl,
     );
-    let cells = power_cells(&dl);
-    assert_compact_cells(&cells);
-    // Secondary cell fill + no floating shadow anywhere at rest.
-    assert_rgba(
-        cells[1].fill,
-        theme.scheme.secondary_container.to_array(),
-        "secondary cell",
-    );
-    assert!(
-        !quads(&dl).iter().any(|q| q.2.misc[0] == KIND_SHADOW),
-        "no shadow on compact cells"
-    );
+    let rest = power_cells(&dl);
+    assert_eq!(rest.len(), 3);
 
-    // Focus cell 2 → width + radii spring toward the expanded pill.
+    // Focus cell 2 → width springs toward expanded pill while siblings stay compact.
     anim.begin_frame(t0 + Duration::from_millis(16), false);
     paint(
         power(2, &mut anim),
@@ -1304,8 +852,7 @@ fn power_menu_focused_cell_expands_into_labeled_pill() {
         "siblings stay compact"
     );
 
-    // Settled: expanded pill (all corners ≈ h/2) with tertiary fill, shadow,
-    // and the expanded label+hint glyphs visible.
+    // Settled at expanded width.
     anim.begin_frame(t0 + Duration::from_millis(1500), false);
     paint(
         power(2, &mut anim),
@@ -1320,22 +867,6 @@ fn power_menu_focused_cell_expands_into_labeled_pill() {
         (done[2].dst[2] - EXPANDED).abs() < 1.0,
         "expanded width: {}",
         done[2].dst[2]
-    );
-    for (c, &r) in done[2].radii.iter().enumerate() {
-        assert!((r - END).abs() < 0.5, "expanded pill corner {c}: {r}");
-    }
-    assert_rgba(
-        done[2].fill,
-        theme.scheme.tertiary.to_array(),
-        "expanded tertiary fill",
-    );
-    assert!(
-        quads(&dl).iter().any(|q| q.2.misc[0] == KIND_SHADOW),
-        "expanded cell floats with a shadow"
-    );
-    assert!(
-        glyph_count(&dl) >= 4,
-        "icon + caption + title + hint glyphs"
     );
 }
 

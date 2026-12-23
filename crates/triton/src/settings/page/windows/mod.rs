@@ -1036,11 +1036,8 @@ fn rule_editor_body(
 
 pub(super) fn modal(
     settings: &State,
-    state: &ShellState,
-    _width: f32,
-    _height: f32,
-    ctx: &mut ViewContext<'_>,
-) -> Option<Message> {
+    _state: &ShellState,
+) -> Option<triton_kit::AlertDialog<ShellMessage>> {
     if !matches!(
         settings.window_rules.modal,
         Some(WindowRulesModal::ConfirmReset)
@@ -1056,7 +1053,5 @@ pub(super) fn modal(
             cancel: SettingsMsg::WindowRule(WindowRuleMsg::Dismiss),
             accept: SettingsMsg::WindowRule(WindowRuleMsg::ConfirmReset),
         },
-        state,
-        ctx,
     ))
 }

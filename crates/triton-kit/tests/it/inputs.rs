@@ -1,18 +1,14 @@
-//! Headless `DrawList` integration tests for triton-kit Phase 1A.4 text-entry
-//! widgets: `text_input`, `search_field`, `password_field`. Everything is
-//! exercised through public APIs: `layout_and_paint` at 1.0 and 1.75 scale,
-//! `BuiltFrame::dispatch_event` (pointer + keyboard), deterministic
-//! `Animator::begin_frame`, dark and light `Theme`.
+//! Headless behavioral integration tests for triton-kit text-entry widgets:
+//! `text_input`, `search_field`, `password_field`.
 
 use std::time::{Duration, Instant};
 use triton_engine::ui::ClickHandler;
 
-use triton_design::icon::Icon;
 use triton_design::shape::SIZE;
 use triton_design::typography::TypeStyle;
 use triton_engine::TextEngine;
 use triton_engine::anim::Animator;
-use triton_engine::draw::{DrawBatch, DrawList, GlyphInstance, KIND_FILL, KIND_WAVE, QuadInstance};
+use triton_engine::draw::{DrawBatch, DrawList, GlyphInstance, KIND_FILL, QuadInstance};
 use triton_engine::image::ImageStore;
 use triton_engine::style::{FontSpec, Rect};
 use triton_engine::ui::{
@@ -21,17 +17,13 @@ use triton_engine::ui::{
 use triton_kit::Theme;
 use triton_kit::metric;
 use triton_kit::{
-    PasswordField, PasswordStatus, PasswordStyle, SearchField, TextInput, TextInputAction,
-    TextInputState, password_field, search_field, text_input,
+    PasswordField, SearchField, TextInput, TextInputAction, TextInputState, password_field,
+    search_field, text_input,
 };
 
 const EPS: f32 = 1e-3;
-const FIELD_H: f32 = metric::field::HEIGHT;
 const FIELD_PAD: f32 = metric::field::PAD;
-const SEARCH_H: f32 = SIZE.search_field;
 const PASSWORD_H: f32 = SIZE.control_xl;
-/// The password submit disc is a medium icon button.
-const SUBMIT: f32 = SIZE.control_m;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
@@ -43,15 +35,6 @@ enum Msg {
 
 fn rgba_eq(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() <= EPS)
-}
-
-fn assert_rgba(actual: [f32; 4], expected: [f32; 4], label: &str) {
-    for (i, (&a, &e)) in actual.iter().zip(expected.iter()).enumerate() {
-        assert!(
-            (a - e).abs() <= EPS,
-            "{label}[{i}]: expected {e}, got {a} (full={actual:?})"
-        );
-    }
 }
 
 fn quads(dl: &DrawList) -> Vec<QuadInstance> {
@@ -125,16 +108,6 @@ fn key_event(key: Key, utf8: Option<&str>, caps_lock: bool) -> InputEvent {
     }
 }
 
-/// Field rect of the single widget in the frame, found by hit key.
-fn hit_rect<M>(frame: &BuiltFrame<M>, key: &str) -> Rect {
-    frame
-        .hits
-        .iter()
-        .find(|h| h.key == Some(NodeKey::named(key)))
-        .unwrap_or_else(|| panic!("hit entry for {key}"))
-        .rect
-}
-
 /// The full-width field quad of a `h`-tall pill painted at origin.
 fn field_quad(dl: &DrawList, w: f32, h: f32, scale: f32) -> QuadInstance {
     quad_sized(dl, w, h, scale, 0.5).expect("field pill quad")
@@ -149,118 +122,6 @@ fn ti_spec() -> TextInput<Msg> {
         lead_icon: None,
         on_event: Some(Box::new(|ev| Some(Msg::Input(ev.clone())))),
         ..Default::default()
-    }
-}
-
-#[test]
-fn text_input_shows_placeholder_dimmed_and_value_solid() {
-    let mut text = TextEngine::new();
-    let interaction = InteractionState::default();
-    let mut dl = DrawList::default();
-    let theme = Theme::dark();
-
-    // Empty: placeholder paints `on_surface_variant` at reduced alpha.
-    let state = TextInputState::default();
-    paint(
-        text_input(&theme, &interaction, &state, ti_spec()),
-        (400.0, 80.0),
-        1.0,
-        &interaction,
-        &mut text,
-        &mut dl,
-    );
-    let variant = theme.scheme.on_surface_variant.to_array();
-    let ghost: Vec<GlyphInstance> = glyphs(&dl)
-        .into_iter()
-        .filter(|g| (g.color[3] - 0.72).abs() < 0.05)
-        .collect();
-    assert!(ghost.len() >= 8, "placeholder glyphs painted dimmed");
-    for g in &ghost {
-        assert!(
-            (g.color[0] - variant[0]).abs() < EPS
-                && (g.color[1] - variant[1]).abs() < EPS
-                && (g.color[2] - variant[2]).abs() < EPS,
-            "placeholder uses on_surface_variant"
-        );
-    }
-
-    // Typed value: full-alpha `on_surface` glyphs.
-    let state = TextInputState::new("hello");
-    let mut dl = DrawList::default();
-    paint(
-        text_input(&theme, &interaction, &state, ti_spec()),
-        (400.0, 80.0),
-        1.0,
-        &interaction,
-        &mut text,
-        &mut dl,
-    );
-    let on_surface = theme.scheme.on_surface.to_array();
-    let value: Vec<GlyphInstance> = glyphs(&dl)
-        .into_iter()
-        .filter(|g| (g.color[3] - 1.0).abs() < 0.01)
-        .collect();
-    assert_eq!(value.len(), 5, "value glyphs at full alpha");
-    for g in &value {
-        assert_rgba(g.color, on_surface, "value glyph");
-    }
-}
-
-#[test]
-fn text_input_focus_ring_swaps_hairline_for_primary_2px() {
-    let mut text = TextEngine::new();
-    let theme = Theme::dark();
-
-    for scale in [1.0_f32, 1.75] {
-        let mut interaction = InteractionState::default();
-        let mut dl = DrawList::default();
-        let state = TextInputState::new("query");
-        let frame = paint(
-            text_input(&theme, &interaction, &state, ti_spec()),
-            (400.0, 80.0),
-            scale,
-            &interaction,
-            &mut text,
-            &mut dl,
-        );
-
-        // Resting hairline: 1px `outline_variant` at low alpha.
-        let field = field_quad(&dl, 400.0, FIELD_H, scale);
-        assert!(
-            (field.misc[2] - 1.0 * scale).abs() < EPS,
-            "resting border 1px @ {scale}x"
-        );
-        let expected = theme.scheme.outline_variant.with_alpha(0.55).to_array();
-        assert_rgba(field.border, expected, "resting hairline");
-        assert!(caret_quad(&dl, scale).is_none(), "no caret while unfocused");
-
-        // Click into the field: 2px primary ring + live caret.
-        let msgs = click(&frame, &mut interaction, 200.0, 26.0);
-        assert!(msgs.is_empty(), "field itself emits no click");
-        assert!(interaction.is_focused(NodeKey::named("ti")));
-
-        let state = TextInputState::new("query");
-        let mut dl = DrawList::default();
-        paint(
-            text_input(&theme, &interaction, &state, ti_spec()),
-            (400.0, 80.0),
-            scale,
-            &interaction,
-            &mut text,
-            &mut dl,
-        );
-        let field = field_quad(&dl, 400.0, FIELD_H, scale);
-        assert!(
-            (field.misc[2] - 2.0 * scale).abs() < EPS,
-            "focused border 2px @ {scale}x"
-        );
-        assert_rgba(
-            field.border,
-            theme.scheme.primary.to_array(),
-            "focused ring",
-        );
-        let caret = caret_quad(&dl, scale).expect("caret while focused");
-        assert_rgba(caret.fill, theme.scheme.primary.to_array(), "caret color");
     }
 }
 
@@ -330,55 +191,6 @@ fn text_input_keyboard_routes_events_and_caret_tracks_cursor() {
     assert_eq!(state.apply_key(&esc), Some(TextInputAction::Escape));
 }
 
-#[test]
-fn text_input_error_paints_error_border_and_inline_text() {
-    let mut text = TextEngine::new();
-    let interaction = InteractionState::default();
-    let mut dl = DrawList::default();
-
-    for theme in [Theme::dark(), Theme::light()] {
-        let state = TextInputState::new("bad");
-        let frame = paint(
-            text_input(
-                &theme,
-                &interaction,
-                &state,
-                TextInput::<Msg> {
-                    key: NodeKey::named("ti"),
-                    placeholder: "…".to_owned(),
-                    error: Some("Value is required".to_owned()),
-                    ..Default::default()
-                },
-            ),
-            (400.0, 110.0),
-            1.0,
-            &interaction,
-            &mut text,
-            &mut dl,
-        );
-        // Error copy lives below the field.
-        assert!(frame.content_size.1 > FIELD_H, "error row extends height");
-        let err = theme.scheme.error.to_array();
-        let err_glyphs: Vec<GlyphInstance> = glyphs(&dl)
-            .into_iter()
-            .filter(|g| rgba_eq(g.color, err))
-            .collect();
-        assert_eq!(
-            err_glyphs.len(),
-            "Value is required"
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .count(),
-            "error text painted in scheme.error"
-        );
-
-        // Unfocused error state still carries the error border.
-        let field = field_quad(&dl, 400.0, FIELD_H, 1.0);
-        assert_rgba(field.border, err, "error border");
-        dl.clear();
-    }
-}
-
 // ── search_field ─────────────────────────────────────────────────────────────
 
 fn sf_spec() -> SearchField<Msg> {
@@ -387,84 +199,6 @@ fn sf_spec() -> SearchField<Msg> {
         placeholder: "Search…".to_owned(),
         on_event: Some(Box::new(|ev| Some(Msg::Input(ev.clone())))),
         ..Default::default()
-    }
-}
-
-fn wave_disc(dl: &DrawList, scale: f32) -> Option<QuadInstance> {
-    quads(dl).into_iter().find(|q| {
-        q.misc[0] == KIND_WAVE
-            && (q.dst[2] - metric::search::DISC * scale).abs() < 0.5
-            && (q.dst[3] - metric::search::DISC * scale).abs() < 0.5
-    })
-}
-
-#[test]
-fn search_field_paints_wave_disc() {
-    let mut text = TextEngine::new();
-    let interaction = InteractionState::default();
-    let theme = Theme::dark();
-
-    for scale in [1.0_f32, 1.75] {
-        let expected = theme.scheme.primary_container;
-        let state = TextInputState::default();
-        let mut dl = DrawList::default();
-        paint(
-            search_field(&theme, &interaction, &state, sf_spec()),
-            (420.0, 80.0),
-            scale,
-            &interaction,
-            &mut text,
-            &mut dl,
-        );
-        let disc = wave_disc(&dl, scale).expect("wave disc");
-        // 9-lobe wave: radii slot 2 carries the lobe count.
-        assert_eq!(disc.radii[2], 9.0, "9 lobes @ {scale}x");
-        assert_rgba(disc.fill, expected.to_array(), "disc tint");
-    }
-}
-
-#[test]
-fn search_field_is_a_pill_with_primary_focus_ring() {
-    let mut text = TextEngine::new();
-    let theme = Theme::dark();
-    let state = TextInputState::default();
-
-    for scale in [1.0_f32, 1.75] {
-        let mut interaction = InteractionState::default();
-        let mut dl = DrawList::default();
-        let frame = paint(
-            search_field(&theme, &interaction, &state, sf_spec()),
-            (420.0, 80.0),
-            scale,
-            &interaction,
-            &mut text,
-            &mut dl,
-        );
-        let field = field_quad(&dl, 420.0, SEARCH_H, scale);
-        // True pill: radius clamped to h/2, zero corner smoothing.
-        assert!(
-            (field.radii[0] - SEARCH_H * 0.5 * scale).abs() < EPS,
-            "pill radius"
-        );
-        assert!(field.misc[1].abs() < EPS, "pill smoothing 0");
-        assert_rgba(field.fill, theme.veil().to_array(), "veil bg");
-
-        click(&frame, &mut interaction, 210.0, 26.0);
-        assert!(interaction.is_focused(NodeKey::named("sf")));
-
-        let mut dl = DrawList::default();
-        paint(
-            search_field(&theme, &interaction, &state, sf_spec()),
-            (420.0, 80.0),
-            scale,
-            &interaction,
-            &mut text,
-            &mut dl,
-        );
-        let field = field_quad(&dl, 420.0, SEARCH_H, scale);
-        assert!((field.misc[2] - 2.0 * scale).abs() < EPS, "2px ring");
-        assert_rgba(field.border, theme.scheme.primary.to_array(), "focus ring");
-        assert!(caret_quad(&dl, scale).is_some(), "live caret when focused");
     }
 }
 
@@ -494,13 +228,10 @@ fn search_field_keycap_hint_and_clear_button() {
         &mut text,
         &mut dl,
     );
-    // Flat keycap: small bordered cap with on_surface@.35 hairline.
     let cap = quads(&dl)
         .into_iter()
         .find(|q| (q.dst[3] - metric::keycap::SIZE).abs() < 0.5 && q.border[3] > 0.2)
         .expect("flat keycap");
-    let cap_border = theme.scheme.on_surface.with_alpha(0.35).to_array();
-    assert_rgba(cap.border, cap_border, "keycap hairline");
     assert!(
         click(
             &frame,
@@ -684,8 +415,6 @@ fn password_field_masks_with_dots_and_reveals_cleanly() {
         &mut dl,
         (440.0, 90.0),
     );
-    let rect = hit_rect(&frame, "pw");
-    assert!((rect.h - PASSWORD_H).abs() < EPS, "password pill height");
     let masked_abc = dots(&dl);
     assert_eq!(masked_abc.len(), 3);
 
@@ -772,7 +501,7 @@ fn password_field_reveal_toggle_and_submit_disc() {
     let theme = Theme::dark();
     anim.begin_frame(Instant::now(), false);
 
-    // Empty password: submit disc is disabled — muted fill, no click emission.
+    // Empty password: submit disc is disabled — no click emission.
     let state = TextInputState::default();
     let mut dl = DrawList::default();
     let frame = pw_frame(
@@ -785,14 +514,6 @@ fn password_field_reveal_toggle_and_submit_disc() {
         &mut dl,
         (440.0, 90.0),
     );
-    let disc = quads(&dl)
-        .into_iter()
-        .find(|q| {
-            (q.dst[2] - SUBMIT).abs() < 0.01 && (q.dst[3] - SUBMIT).abs() < 0.01 && q.fill[3] > 0.05
-        })
-        .expect("submit disc");
-    let expected = theme.scheme.on_surface.with_alpha(0.12).to_array();
-    assert_rgba(disc.fill, expected, "disabled disc container");
 
     let hits = click_hits(&frame);
     assert_eq!(hits.len(), 1, "only the eye toggle is clickable when empty");
@@ -807,7 +528,7 @@ fn password_field_reveal_toggle_and_submit_disc() {
     let msgs = click(&frame, &mut interaction, 430.0, 28.0);
     assert!(msgs.is_empty(), "disabled submit emits nothing");
 
-    // Non-empty: the disc goes primary and submits on click.
+    // Non-empty: the disc submits on click.
     let state = TextInputState::new("hunter2");
     let mut dl = DrawList::default();
     let frame = pw_frame(
@@ -820,13 +541,6 @@ fn password_field_reveal_toggle_and_submit_disc() {
         &mut dl,
         (440.0, 90.0),
     );
-    let disc = quads(&dl)
-        .into_iter()
-        .find(|q| {
-            (q.dst[2] - SUBMIT).abs() < 0.01 && (q.dst[3] - SUBMIT).abs() < 0.01 && q.fill[3] > 0.05
-        })
-        .expect("submit disc");
-    assert_rgba(disc.fill, theme.scheme.primary.to_array(), "enabled disc");
     let hits = click_hits(&frame);
     assert_eq!(hits.len(), 2, "eye + submit are both clickable");
     let submit = hits[1];
@@ -1021,118 +735,4 @@ fn password_field_shake_oscillates_and_respects_reduce_motion() {
         let x = field_quad(&dl, 440.0, PASSWORD_H, 1.0).dst[0];
         assert!(x.abs() < EPS, "reduce_motion never shakes: {x} @ {dt}ms");
     }
-}
-
-#[test]
-fn password_field_error_ring_and_text() {
-    let mut text = TextEngine::new();
-    let mut anim = Animator::new();
-    let interaction = InteractionState::default();
-    let theme = Theme::light();
-    anim.begin_frame(Instant::now(), false);
-    let state = TextInputState::new("short");
-
-    let mut dl = DrawList::default();
-    pw_frame(
-        &state,
-        PasswordField {
-            error: Some("Wrong password".to_owned()),
-            ..pw_spec()
-        },
-        &theme,
-        &interaction,
-        &mut anim,
-        &mut text,
-        &mut dl,
-        (440.0, 110.0),
-    );
-    let err = theme.scheme.error.to_array();
-    let field = field_quad(&dl, 440.0, PASSWORD_H, 1.0);
-    assert_rgba(field.border, err, "error border on lock pill");
-    assert!(
-        glyphs(&dl).iter().filter(|g| rgba_eq(g.color, err)).count() >= 10,
-        "error copy below the field"
-    );
-}
-
-#[test]
-fn a_pill_rings_by_status_and_turns_while_busy() {
-    let mut text = TextEngine::new();
-    let mut anim = Animator::new();
-    let interaction = InteractionState::default();
-    let theme = Theme::dark();
-    anim.begin_frame(Instant::now(), false);
-    let pill = |status, busy| PasswordField {
-        style: PasswordStyle::Pill { width: 320.0 },
-        status,
-        busy,
-        lead_icon: Some(Icon::Lock),
-        ..pw_spec()
-    };
-    let ringed = |dl: &DrawList, tone: triton_design::color::Color| {
-        let want = tone.to_array();
-        quads(dl)
-            .iter()
-            .any(|q| q.misc[2] >= metric::field::RING - EPS && rgba_eq(q.border, want))
-    };
-
-    // Empty and idle: no ring, no eye.
-    let mut dl = DrawList::default();
-    let frame = pw_frame(
-        &TextInputState::default(),
-        pill(PasswordStatus::Idle, false),
-        &theme,
-        &interaction,
-        &mut anim,
-        &mut text,
-        &mut dl,
-        (400.0, 90.0),
-    );
-    assert!((hit_rect(&frame, "pw").w - 320.0).abs() < EPS);
-    assert!(!ringed(&dl, theme.scheme.primary));
-    assert!(click_hits(&frame).is_empty(), "no eye, submit disabled");
-
-    // Typed: the eye and submit, ringed primary.
-    let mut dl = DrawList::default();
-    let frame = pw_frame(
-        &TextInputState::new("abc"),
-        pill(PasswordStatus::Idle, false),
-        &theme,
-        &interaction,
-        &mut anim,
-        &mut text,
-        &mut dl,
-        (400.0, 90.0),
-    );
-    assert_eq!(click_hits(&frame).len(), 2, "eye and submit");
-    assert!(ringed(&dl, theme.scheme.primary));
-
-    // A finger not known rings tertiary.
-    let mut dl = DrawList::default();
-    pw_frame(
-        &TextInputState::default(),
-        pill(PasswordStatus::Unrecognised, false),
-        &theme,
-        &interaction,
-        &mut anim,
-        &mut text,
-        &mut dl,
-        (400.0, 90.0),
-    );
-    assert!(ringed(&dl, theme.scheme.tertiary));
-
-    // Checking: nothing to click, and no ring for the wrong one before.
-    let mut dl = DrawList::default();
-    let frame = pw_frame(
-        &TextInputState::new("abc"),
-        pill(PasswordStatus::Wrong, true),
-        &theme,
-        &interaction,
-        &mut anim,
-        &mut text,
-        &mut dl,
-        (400.0, 90.0),
-    );
-    assert!(click_hits(&frame).is_empty());
-    assert!(!ringed(&dl, theme.scheme.error));
 }

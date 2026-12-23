@@ -7,7 +7,6 @@
 mod pages;
 mod processes;
 
-use crate::metric;
 use crate::metric::system_monitor as m;
 use triton_design::shape::{SIZE, SPACE};
 use triton_design::typography::TypeStyle;
@@ -326,7 +325,7 @@ pub(crate) fn view(
     // As tall as Settings' search field, so both windows' lists start level.
     let sidebar_header = row()
         .h(SIZE.search_field + SPACE[2] * 2.0)
-        .px(metric::window_sidebar::ROW_PAD + SPACE[2])
+        .px(SPACE[2] + SPACE[2])
         .items_center()
         .child(text(
             "System Monitor",
@@ -336,7 +335,7 @@ pub(crate) fn view(
 
     let entries: Vec<SplitSidebarEntry<ShellMessage>> = pages(state)
         .into_iter()
-        .map(|page| SplitSidebarEntry::Custom(pages::nav_item(&page, page == current, state)))
+        .map(|page| SplitSidebarEntry::Custom(pages::nav_item(&page, page == current, state, ctx)))
         .collect();
 
     let narrow = ctx.size_class() == SizeClass::Compact;

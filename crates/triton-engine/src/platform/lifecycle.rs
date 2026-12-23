@@ -110,7 +110,6 @@ pub enum SingleInstanceOutcome {
 #[derive(Debug)]
 pub struct SingleInstanceGuard {
     socket_path: PathBuf,
-    lock_path: PathBuf,
     _lock_file: fs::File,
     listener: Option<UnixListener>,
     stop: Arc<AtomicBool>,
@@ -161,7 +160,8 @@ impl Drop for SingleInstanceGuard {
         // Poke the blocking accept() loop if a listener thread was spawned.
         let _ = UnixStream::connect(&self.socket_path);
         let _ = fs::remove_file(&self.socket_path);
-        let _ = fs::remove_file(&self.lock_path);
+        // Do NOT remove the lock file: unlinking an flock'd file creates a
+        // race where two processes lock different inodes.
     }
 }
 
@@ -226,7 +226,6 @@ impl SingleInstance {
                 let listener = UnixListener::bind(&socket_path)?;
                 Ok(SingleInstanceOutcome::Primary(SingleInstanceGuard {
                     socket_path,
-                    lock_path,
                     _lock_file: lock_file,
                     listener: Some(listener),
                     stop: Arc::new(AtomicBool::new(false)),

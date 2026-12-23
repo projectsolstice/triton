@@ -440,6 +440,11 @@ impl A11yTree {
     /// only genuine focus, state, or structure changes.
     pub fn diff(&self, prev: &Self) -> A11yTreeDiff {
         let focus_changed = (self.focused != prev.focused).then_some(self.focused);
+        let prev_focused = if focus_changed.is_some() {
+            prev.focused
+        } else {
+            None
+        };
         let mut checked_changed = Vec::new();
         let mut expanded_changed = Vec::new();
         let mut name_changed = Vec::new();
@@ -475,6 +480,7 @@ impl A11yTree {
         let structure_changed = !added.is_empty() || !removed.is_empty();
         A11yTreeDiff {
             focus_changed,
+            prev_focused,
             checked_changed,
             expanded_changed,
             name_changed,
@@ -490,6 +496,8 @@ impl A11yTree {
 pub struct A11yTreeDiff {
     /// `Some(new_focused)` when keyboard focus moved.
     pub focus_changed: Option<Option<A11yNodeId>>,
+    /// The previously focused node when `focus_changed` is `Some`.
+    pub prev_focused: Option<A11yNodeId>,
     /// Nodes whose `checked` boolean toggled.
     pub checked_changed: Vec<(A11yNodeId, bool)>,
     /// Nodes whose `expanded` boolean toggled.
@@ -591,6 +599,22 @@ impl A11yBridge {
         self.active.load(Ordering::Relaxed)
     }
 
+    /// Update the application name exposed on the AT-SPI root node when `name`
+    /// is non-empty.
+    pub fn set_app_name(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        if name.is_empty() {
+            return;
+        }
+        self.app_name = name.clone();
+        if let Ok(mut guard) = self.tree.write() {
+            guard.app_name = name.clone();
+            if let Some(root) = guard.nodes.get_mut(&A11yNodeId::ROOT) {
+                root.name = name;
+            }
+        }
+    }
+
     /// Force-enable or disable the bridge (primarily for tests).
     pub fn set_active(&self, active: bool) {
         self.active.store(active, Ordering::Release);
@@ -647,6 +671,7 @@ impl A11yBridge {
             Some(prev) => next.diff(prev),
             None => A11yTreeDiff {
                 focus_changed: Some(next.focused),
+                prev_focused: None,
                 added: next.nodes.keys().copied().collect(),
                 structure_changed: true,
                 ..A11yTreeDiff::default()
@@ -907,9 +932,14 @@ async fn sync_and_emit_atspi(
             .await;
     }
 
-    // Emit AT-SPI Event.Object signals for focus, checked, and expanded changes.
-    if let Some(Some(focused_id)) = diff.focus_changed {
-        emit_state_changed(conn, &bus_name, focused_id, "focused", true).await;
+    // Emit AT-SPI Event.Object signals for focus, checked, expanded, and structure changes.
+    if let Some(new_focused) = diff.focus_changed {
+        if let Some(prev_id) = diff.prev_focused {
+            emit_state_changed(conn, &bus_name, prev_id, "focused", false).await;
+        }
+        if let Some(focused_id) = new_focused {
+            emit_state_changed(conn, &bus_name, focused_id, "focused", true).await;
+        }
     }
     for &(id, val) in &diff.checked_changed {
         emit_state_changed(conn, &bus_name, id, "checked", val).await;
@@ -917,6 +947,33 @@ async fn sync_and_emit_atspi(
     for &(id, val) in &diff.expanded_changed {
         emit_state_changed(conn, &bus_name, id, "expanded", val).await;
     }
+    if diff.structure_changed {
+        emit_children_changed(conn, &bus_name, diff).await;
+    }
+}
+
+#[cfg(feature = "portal")]
+async fn emit_children_changed(conn: &zbus::Connection, bus_name: &str, diff: &A11yTreeDiff) {
+    let Ok(root_path) = zbus::ObjectPath::try_from("/org/a11y/atspi/accessible/root") else {
+        return;
+    };
+    let props: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
+    for (kind, ids) in [("add", &diff.added), ("remove", &diff.removed)] {
+        if ids.is_empty() {
+            continue;
+        }
+        let any = zbus::Variant::I32(0);
+        let _ = conn
+            .emit_signal(
+                None::<&str>,
+                &root_path,
+                "org.a11y.atspi.Event.Object",
+                "ChildrenChanged",
+                &(kind, -1i32, 0i32, any, &props),
+            )
+            .await;
+    }
+    let _ = bus_name;
 }
 
 #[cfg(feature = "portal")]
@@ -1237,6 +1294,7 @@ mod tests {
             .publish_surface(1, "Main", &frame2, interaction.focused)
             .expect("changed frame emits diff");
         assert!(diff2.focus_changed.is_some());
+        assert!(diff2.prev_focused.is_some());
         assert_eq!(diff2.checked_changed.len(), 1);
         assert!(diff2.checked_changed[0].1);
         assert_eq!(diff2.expanded_changed.len(), 1);

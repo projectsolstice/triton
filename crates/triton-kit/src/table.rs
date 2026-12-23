@@ -10,28 +10,15 @@ use crate::metric;
 use crate::surface::row_inks;
 use crate::theme::StateLayerExt;
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::shape::RADII;
+use triton_design::shape::{Density, RADII};
 use triton_design::typography::TypeStyle;
 use triton_engine::style::{Edges, FontSpec, Rgba};
 use triton_engine::ui::{ClickHandler, Element, NodeKey, col, icon, row, text};
 
-/// How tall a table's rows are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TableDensity {
-    /// A window's table: rows `table.row` tall, and two-line heads with the
-    /// column's total under its name.
-    #[default]
-    Regular,
-    /// A popout's table: rows `table.row_compact` tall, one-line heads.
-    Compact,
-}
-
-impl TableDensity {
-    fn row(self) -> f32 {
-        match self {
-            Self::Regular => metric::table::ROW,
-            Self::Compact => metric::table::ROW_COMPACT,
-        }
+fn row_height(density: Density) -> f32 {
+    match density {
+        Density::Default => metric::table::ROW,
+        Density::Compact => metric::table::ROW_COMPACT,
     }
 }
 
@@ -52,7 +39,7 @@ pub struct TableColumn<M> {
     /// the direction.
     pub sorted: Option<SortDir>,
     /// A second line under the name (the machine's share of the column); only
-    /// [`TableDensity::Regular`] shows it.
+    /// [`Density::Default`] shows it.
     pub total: Option<String>,
     pub on_click: Option<ClickHandler<M>>,
 }
@@ -88,18 +75,18 @@ fn place<M>(cell: Element<M>, width: Option<f32>) -> Element<M> {
 /// pointer like a button.
 pub fn table_header<M: 'static>(
     theme: &Theme,
-    density: TableDensity,
+    density: Density,
     columns: Vec<TableColumn<M>>,
 ) -> Element<M> {
     let s = &theme.scheme;
     let muted = s.on_surface_variant;
     let lit = s.primary;
     let strong = s.on_surface;
-    let two_lines = density == TableDensity::Regular;
+    let two_lines = density == Density::Default;
     let height = if two_lines {
         metric::table::HEADER
     } else {
-        density.row()
+        row_height(density)
     };
     let heads = columns.into_iter().map(|column| {
         let color = if column.sorted.is_some() { lit } else { muted };
@@ -144,7 +131,7 @@ pub fn table_header<M: 'static>(
 #[derive(Debug, Clone, Copy)]
 pub struct TableRow {
     pub key: NodeKey,
-    pub density: TableDensity,
+    pub density: Density,
     pub selected: bool,
 }
 
@@ -170,7 +157,7 @@ pub fn table_row<M: 'static>(
     let (ink, _) = row_inks(selected, theme);
     let mut el = row()
         .id(key)
-        .h(density.row())
+        .h(row_height(density))
         .w_full()
         .flex_shrink(0.0)
         .items_center()

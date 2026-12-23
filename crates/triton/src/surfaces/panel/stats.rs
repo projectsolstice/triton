@@ -19,8 +19,8 @@ use triton_engine::{
 };
 use triton_kit::Theme;
 use triton_kit::{
-    Button, ButtonTone, Orientation, SortDir, TableColumn, TableDensity, area_chart, button,
-    chart_card, divider, row_inks, table_header, table_row,
+    Button, ButtonTone, Density, Orientation, SortDir, TableColumn, area_chart, button, chart_card,
+    divider, row_inks, table_header, table_row,
 };
 use triton_services::{Process, Stats};
 
@@ -559,7 +559,7 @@ fn programs(stats: &Stats, view: &State, state: &ShellState) -> Option<Element<S
         ..TableColumn::default()
     }))
     .collect();
-    let header = table_header(theme, TableDensity::Compact, heads);
+    let header = table_header(theme, Density::Compact, heads);
     let rows = top.into_iter().take(ROWS).map(|p| {
         let pid = p.pid;
         let picked = view.selected == Some(pid);
@@ -579,7 +579,7 @@ fn programs(stats: &Stats, view: &State, state: &ShellState) -> Option<Element<S
         table_row(
             triton_kit::TableRow {
                 key: NodeKey::named(&format!("stats-proc-{pid}")),
-                density: TableDensity::Compact,
+                density: Density::Compact,
                 selected: picked,
             },
             theme,

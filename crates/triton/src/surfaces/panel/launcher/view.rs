@@ -192,11 +192,11 @@ fn list_body(
     // The height holds still while typing.
     let body = row().h(m::BODY).w_full().flex_shrink(0.0);
     if rows.is_empty() {
-        return body.child(triton_kit::empty_state(
-            Some(Icon::Search),
-            "Nothing found",
-            None,
+        return body.child(triton_kit::status_page(
             theme,
+            triton_kit::StatusPage::new("Nothing found")
+                .icon(Icon::Search)
+                .compact(true),
         ));
     }
     let selected = view.selected.min(rows.len() - 1);

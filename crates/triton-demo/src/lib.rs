@@ -26,10 +26,11 @@ use triton_engine::style::{Edges, FontSpec};
 use triton_engine::ui::{Element, InputEvent, NodeKey, OverlayPlacement, box_, col, row, text};
 use triton_engine::{AppCommand, DesktopWindow, SizeClass, ViewContext, WindowSpec};
 use triton_kit::{
-    AlertAction, AlertDialog, ApplicationWindow, ButtonSize, ButtonTone, CheckState, HeaderBar,
-    IconButton, NavigationStack, SplitNavItem, SplitSidebarEntry, SplitView, TextInputState, Theme,
-    Toast, ToastQueue, ToolbarStyle, ToolbarView, Tooltip, TritonApp, application_window,
-    header_bar, icon_button, split_view, split_view_show_sidebar, toolbar_view, with_tooltip,
+    AboutCreditSection, AboutDialog, AboutLink, AlertAction, AlertDialog, ApplicationWindow,
+    ButtonSize, ButtonTone, CheckState, HeaderBar, IconButton, NavigationStack, SplitNavItem,
+    SplitSidebarEntry, SplitView, TextInputState, Theme, Toast, ToastQueue, ToolbarStyle,
+    ToolbarView, Tooltip, TritonApp, application_window, header_bar, icon_button, split_view,
+    split_view_show_sidebar, toolbar_view, with_about_dialog, with_tooltip,
 };
 
 pub const APP_ID: &str = "org.triton.Demo";
@@ -94,6 +95,7 @@ pub struct DemoState {
     pub data_mode: DataMode,
     pub width_preview: WidthPreview,
     pub show_inspector: bool,
+    pub show_about: bool,
 
     // Chrome page state
     pub toolbar_preview_style: ToolbarStyle,
@@ -153,6 +155,7 @@ impl DemoState {
             data_mode: DataMode::Normal,
             width_preview: WidthPreview::Auto,
             show_inspector: false,
+            show_about: false,
 
             toolbar_preview_style: ToolbarStyle::Flat,
             toolbar_preview_scrolled: false,
@@ -211,6 +214,8 @@ pub enum DemoMsg {
     ToggleDataMode,
     SetWidthPreview(WidthPreview),
     ToggleInspector,
+    OpenAbout,
+    CloseAbout,
 
     // Chrome page
     SetToolbarStyle(ToolbarStyle),
@@ -334,6 +339,11 @@ impl DemoApp {
             }
             DemoMsg::SetWidthPreview(wp) => st.width_preview = wp,
             DemoMsg::ToggleInspector => st.show_inspector = !st.show_inspector,
+            DemoMsg::OpenAbout => {
+                st.popover_open = false;
+                st.show_about = true;
+            }
+            DemoMsg::CloseAbout => st.show_about = false,
 
             DemoMsg::SetToolbarStyle(style) => st.toolbar_preview_style = style,
             DemoMsg::ToggleToolbarScrolled => {
@@ -527,10 +537,6 @@ fn build_demo_window(
         .on_toast_dismiss(|| DemoMsg::DismissToast)
         .on_preferences(|| DemoMsg::SelectPage(DemoPage::Preferences));
 
-    if state.page == DemoPage::Navigation && state.nav_stack.can_pop() {
-        win = win.on_back(|| DemoMsg::NavPop);
-    }
-
     if let Some(kind) = state.alert {
         let dialog = match kind {
             DemoAlert::Standard => AlertDialog::new("demo-alert-dialog", "Apply Configuration?")
@@ -559,7 +565,34 @@ fn build_demo_window(
         win = win.alert(dialog);
     }
 
-    application_window(theme, ctx, win)
+    let app_win = application_window(theme, ctx, win);
+    let about = AboutDialog::new("demo-about-dialog", "Triton Demo", env!("CARGO_PKG_VERSION"))
+        .developer_name("Project Solstice")
+        .app_icon(Icon::Palette)
+        .comments("Interactive Libadwaita-class widget gallery and living reference specification for triton-kit.")
+        .copyright("© Project Solstice")
+        .license("MIT")
+        .link(
+            AboutLink::new("Project Repository", || {
+                DemoMsg::toast("github.com/projectsolstice/triton")
+            })
+            .subtitle("Source code and design guidelines")
+            .icon(Icon::Public),
+        )
+        .credit_section(AboutCreditSection::new(
+            "Design & Engineering",
+            ["Triton Desktop Shell Contributors"],
+        ))
+        .debug_info(format!(
+            "App ID: {APP_ID}\nSeed: {}\nVariant: {:?}\nDensity: {:?}\nSize Class: {:?}",
+            state.seed.label(),
+            state.variant,
+            state.density,
+            ctx.size_class(),
+        ))
+        .on_dismiss(|| DemoMsg::CloseAbout);
+
+    with_about_dialog(app_win, state.show_about, about, theme, ctx)
 }
 
 fn build_demo_shell(
@@ -676,7 +709,7 @@ fn build_demo_shell(
         icon_button(
             theme,
             ctx.widgets(),
-            IconButton::new(insp_btn_key, Icon::Info)
+            IconButton::new(insp_btn_key, Icon::Tune)
                 .toggled(state.show_inspector)
                 .tone(ButtonTone::Text)
                 .size(ButtonSize::S)
@@ -688,13 +721,31 @@ fn build_demo_shell(
         ctx,
     );
 
+    let about_btn_key = NodeKey::named("demo-hb-about");
+    let about_btn = with_tooltip(
+        icon_button(
+            theme,
+            ctx.widgets(),
+            IconButton::new(about_btn_key, Icon::Info)
+                .toggled(state.show_about)
+                .tone(ButtonTone::Text)
+                .size(ButtonSize::S)
+                .on_click(|| DemoMsg::OpenAbout),
+        ),
+        about_btn_key,
+        Tooltip::new("About Triton Demo").placement(OverlayPlacement::BottomCenter),
+        theme,
+        ctx,
+    );
+
     let mut hb = HeaderBar::new("demo-header-bar")
         .density(d)
         .title(state.page.title())
         .subtitle(state.page.subtitle())
         .end(scheme_btn)
         .end(data_btn)
-        .end(insp_btn);
+        .end(insp_btn)
+        .end(about_btn);
 
     if compact {
         hb = hb.start(
@@ -710,8 +761,7 @@ fn build_demo_shell(
     }
 
     let scroll_key = page_scroll_key(state.page);
-    let scrolled = scroll_key.is_some_and(|sk| !ctx.is_scrolled_top(sk));
-    let top_bar = header_bar(theme, ctx, hb.scrolled(scrolled));
+    let top_bar = header_bar(theme, ctx, hb);
 
     let page_body = match state.page {
         DemoPage::Overview => pages::overview::view(state, theme, ctx),
@@ -736,6 +786,7 @@ fn build_demo_shell(
         theme,
         ctx,
         SplitView::new(split_key, entries, content)
+            .resizable_sidebar(200.0, 360.0)
             .sidebar_header(sidebar_header)
             .inspector(inspector)
             .show_inspector(state.show_inspector),

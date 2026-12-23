@@ -16,7 +16,8 @@ use triton_design::typography::TypeStyle;
 use triton_engine::ui::DragPhase;
 use triton_engine::{Edges, Element, NodeKey, ViewContext, box_, col, icon, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, IconButton, StateLayerExt, button, empty_state, icon_button,
+    Button, ButtonSize, ButtonTone, IconButton, StateLayerExt, StatusPage, button, icon_button,
+    status_page,
 };
 
 pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
@@ -249,11 +250,12 @@ fn bar_section_group(
     let slots = bar_drop_slots(&slot_layout);
 
     let mut rows: Vec<Element<ShellMessage>> = if items.is_empty() {
-        vec![empty_state(
-            Some(Icon::Toolbar),
-            "No items",
-            Some("Drag a widget here or use Add widget"),
+        vec![status_page(
             theme,
+            StatusPage::new("No items")
+                .icon(Icon::Toolbar)
+                .description("Drag a widget here or use Add widget")
+                .compact(true),
         )]
     } else {
         items

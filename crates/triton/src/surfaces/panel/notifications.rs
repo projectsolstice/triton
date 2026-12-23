@@ -214,7 +214,12 @@ pub(crate) fn card(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) 
     });
     let (groups, _) = state.inbox.groups_held(view.held.as_deref());
     let body = if groups.is_empty() {
-        triton_kit::empty_state(Some(Icon::Notifications), "Nothing new", None, theme)
+        triton_kit::status_page(
+            theme,
+            triton_kit::StatusPage::new("Nothing new")
+                .icon(Icon::Notifications)
+                .compact(true),
+        )
     } else {
         // Groups below one that grows or shrinks spring to their new place.
         let mut reflow = triton_kit::ReflowStack::new(inner, m::GAP);

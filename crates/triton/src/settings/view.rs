@@ -9,15 +9,16 @@ use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::shape::{SIZE, SPACE};
+use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
 use triton_engine::{
-    Edges, Element, InputEvent, Key, NodeKey, SizeClass, ViewContext, box_, col, icon, row,
+    Edges, Element, InputEvent, Key, NodeKey, SizeClass, ViewContext, box_, col, icon, row, text,
 };
 use triton_kit::{
     ApplicationWindow, ButtonSize, ButtonTone, Clamp, IconButton, PreferencesGroup,
     ScrollAreaOptions, ScrollExtent, SearchField, SplitNavItem, SplitSidebarEntry, SplitView,
-    WindowShortcuts, application_window, empty_state, icon_button, list_row, list_row_text,
-    page_heading, preferences_group, scroll_area, search_field, split_view,
+    StatusPage, WindowShortcuts, application_window, icon_button, list_row, list_row_text,
+    preferences_group, scroll_area, search_field, split_view, status_page, with_alert_dialog,
 };
 
 pub(crate) fn nav_key(page: Page) -> NodeKey {
@@ -29,7 +30,7 @@ pub(crate) fn view(
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
-    let (width, height) = (ctx.logical_size.0 as f32, ctx.logical_size.1 as f32);
+    let (width, _height) = (ctx.logical_size.0 as f32, ctx.logical_size.1 as f32);
     let narrow = ctx.size_class() == SizeClass::Compact;
     let theme = &state.theme;
 
@@ -95,8 +96,11 @@ pub(crate) fn view(
             let press = KeyPress::from_event(event)?;
             Some(ShellMessage::Settings(SettingsMsg::Key(press, narrow)))
         })
-        .child(split)
-        .child_opt(page::modal(settings, state, width, height, ctx));
+        .child(split);
+    let body = match page::modal(settings, state) {
+        Some(dialog) => with_alert_dialog(body, true, dialog, theme, ctx),
+        None => body,
+    };
 
     application_window(
         theme,
@@ -152,12 +156,12 @@ fn pane_view(
         column = column.child(results(settings, state));
     } else {
         let heading = page::subpage_header(settings, state, ctx).unwrap_or_else(|| {
-            page_heading(settings.page.title(), None, theme).p(Edges::new(
-                0.0,
-                m::ROW_PAD,
-                2.0,
-                m::ROW_PAD,
-            ))
+            text(
+                settings.page.title(),
+                TypeStyle::HEADLINE_M,
+                theme.scheme.on_surface,
+            )
+            .p(Edges::new(0.0, m::ROW_PAD, 2.0, m::ROW_PAD))
         });
         column = column
             .child(heading)
@@ -186,11 +190,12 @@ fn results(settings: &State, state: &ShellState) -> Element<ShellMessage> {
     let theme = &state.theme;
     let found = search(&settings.query.value);
     if found.is_empty() {
-        return empty_state(
-            Some(Icon::Search),
-            "No settings found",
-            Some("Try a different search"),
+        return status_page(
             theme,
+            StatusPage::new("No settings found")
+                .icon(Icon::Search)
+                .description("Try a different search")
+                .compact(true),
         );
     }
     let rows: Vec<Element<ShellMessage>> = found

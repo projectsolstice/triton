@@ -536,6 +536,7 @@ pub struct StatusPage<M> {
     pub title: String,
     pub description: Option<String>,
     pub actions: Vec<Element<M>>,
+    pub compact: bool,
 }
 
 impl<M> StatusPage<M> {
@@ -546,6 +547,7 @@ impl<M> StatusPage<M> {
             title: title.into(),
             description: None,
             actions: Vec::new(),
+            compact: false,
         }
     }
 
@@ -578,6 +580,14 @@ impl<M> StatusPage<M> {
         self.actions = actions;
         self
     }
+
+    /// Use tighter spacing, smaller badge/icon, and compact typography suitable
+    /// for popouts and constrained containers.
+    #[must_use]
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
 }
 
 /// Build a centered [`StatusPage`] (icon container, `Jost` heading, concise
@@ -590,15 +600,40 @@ pub fn status_page<M>(theme: &Theme, spec: StatusPage<M>) -> Element<M> {
         StatusTone::Error => (s.error_container, s.on_error_container),
     };
 
+    let (badge_size, badge_radius, icon_size, pad, gap, title_style, desc_style, desc_max_w) =
+        if spec.compact {
+            (
+                40.0,
+                RADII.md,
+                SIZE.icon_m,
+                SPACE[2],
+                SPACE[1],
+                TypeStyle::TITLE_M,
+                TypeStyle::BODY_S,
+                280.0,
+            )
+        } else {
+            (
+                56.0,
+                RADII.lg,
+                SIZE.icon_xl,
+                SPACE[5],
+                SPACE[2],
+                TypeStyle::HEADLINE_M,
+                TypeStyle::BODY_M,
+                380.0,
+            )
+        };
+
     let icon_badge = spec.icon.map(|glyph| {
         box_()
-            .size(56.0, 56.0)
-            .rounded(RADII.lg)
+            .size(badge_size, badge_size)
+            .rounded(badge_radius)
             .smoothing(CORNER_SMOOTHING)
             .bg(badge_bg)
             .items_center()
             .justify_center()
-            .child(icon(glyph, IconStyle::Outlined, SIZE.icon_xl, badge_ink))
+            .child(icon(glyph, IconStyle::Outlined, icon_size, badge_ink))
     });
 
     let actions_row = (!spec.actions.is_empty()).then(|| {
@@ -613,18 +648,18 @@ pub fn status_page<M>(theme: &Theme, spec: StatusPage<M>) -> Element<M> {
     col()
         .w_full()
         .flex_1()
-        .p(Edges::all(SPACE[5]))
+        .p(Edges::all(pad))
         .items_center()
         .justify_center()
-        .gap(SPACE[2])
+        .gap(gap)
         .child_opt(icon_badge)
         .child(
-            text(spec.title, TypeStyle::HEADLINE_M, s.on_surface)
+            text(spec.title, title_style, s.on_surface)
                 .text_align(triton_engine::TextAlign::Center),
         )
         .child_opt(spec.description.map(|desc| {
-            col().max_w(380.0).items_center().child(
-                text(desc, TypeStyle::BODY_M, s.on_surface_variant)
+            col().max_w(desc_max_w).items_center().child(
+                text(desc, desc_style, s.on_surface_variant)
                     .text_wrap()
                     .text_align(triton_engine::TextAlign::Center),
             )
@@ -1172,10 +1207,14 @@ pub fn with_alert_dialog<M: 'static>(
     theme: &Theme,
     ctx: &mut ViewContext<'_>,
 ) -> Element<M> {
+    let dialog_key = spec.key;
+    let host_key = host.key.unwrap_or_else(|| dialog_key.child("alert-host"));
+    let state_key = host_key.child(dialog_key);
     if !open {
+        ctx.state::<AlertDialogLocalState>(state_key).dismissed = false;
         return host;
     }
-    crate::require_key(spec.key, "alert_dialog");
+    crate::require_key(dialog_key, "alert_dialog");
 
     // Enforce HIG accent restraint: at most one Filled button per dialog.
     let mut seen_filled = false;
@@ -1207,17 +1246,10 @@ pub fn with_alert_dialog<M: 'static>(
         })
         .collect();
 
-    let dialog_key = spec.key;
     let mut host = host;
-    let host_key = match host.key {
-        Some(existing) => existing,
-        None => {
-            let k = dialog_key.child("alert-host");
-            host = host.id(k);
-            k
-        }
-    };
-    let state_key = host_key.child(dialog_key);
+    if host.key.is_none() {
+        host = host.id(host_key);
+    }
     let locally_dismissed =
         spec.on_dismiss.is_none() && ctx.state::<AlertDialogLocalState>(state_key).dismissed;
     if locally_dismissed {
@@ -1277,4 +1309,131 @@ pub fn with_dialog<M: 'static>(
         modal = modal.on_dismiss(dismiss);
     }
     host.portal(modal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use triton_engine::ui::{InteractionState, LayoutTree, WidgetStateStore};
+    use triton_engine::{Animator, ImageStore, TextEngine};
+
+    #[test]
+    fn alert_dialog_reopens_after_local_dismiss_and_close() {
+        let theme = Theme::dark();
+        let mut text_engine = TextEngine::new();
+        let mut anim = Animator::new();
+        let mut state = WidgetStateStore::new();
+        let interaction = InteractionState::default();
+        let images = ImageStore::new();
+        let mut layout = LayoutTree::new();
+        let mut draw_list = triton_engine::draw::DrawList::default();
+        let now = Instant::now();
+        let host_key = NodeKey::named("test-host");
+        let dialog_key = NodeKey::named("test-alert");
+
+        let mut make_frame = |open: bool, state: &mut WidgetStateStore, layout: &mut LayoutTree| {
+            let mut ctx = ViewContext {
+                now,
+                logical_size: (800, 600),
+                scale: 1.0,
+                window_focused: true,
+                window_tiled: false,
+                window_fullscreen: false,
+                window_maximized: false,
+                interaction: &interaction,
+                state,
+                scope: None,
+                text: &mut text_engine,
+                anim: &mut anim,
+                images: &images,
+            };
+            let el = with_alert_dialog(
+                box_().id(host_key).w_full().h_full(),
+                open,
+                AlertDialog::<()>::new(dialog_key, "Confirm action").body("Are you sure?"),
+                &theme,
+                &mut ctx,
+            );
+            layout.layout_and_paint(el, (Some(800.0), Some(600.0)), &mut ctx, &mut draw_list)
+        };
+
+        // 1. Open dialog: modal overlay is present.
+        let frame = make_frame(true, &mut state, &mut layout);
+        assert_eq!(frame.overlays.len(), 1);
+
+        // 2. Simulate local dismiss (as triggered by Esc / outside click).
+        let state_key = host_key.child(dialog_key);
+        state
+            .get_or_default::<AlertDialogLocalState>(state_key)
+            .dismissed = true;
+        let frame = make_frame(true, &mut state, &mut layout);
+        assert_eq!(frame.overlays.len(), 0);
+
+        // 3. Close dialog (`open = false`): clears local dismissed flag.
+        let frame = make_frame(false, &mut state, &mut layout);
+        assert_eq!(frame.overlays.len(), 0);
+        assert!(
+            !state
+                .get_or_default::<AlertDialogLocalState>(state_key)
+                .dismissed
+        );
+
+        // 4. Reopen dialog (`open = true`): modal overlay is present again.
+        let frame = make_frame(true, &mut state, &mut layout);
+        assert_eq!(frame.overlays.len(), 1);
+    }
+
+    #[test]
+    fn status_page_compact_uses_smaller_badge_and_spacing() {
+        let theme = Theme::dark();
+        let mut text_engine = TextEngine::new();
+        let mut anim = Animator::new();
+        let mut state = WidgetStateStore::new();
+        let interaction = InteractionState::default();
+        let images = ImageStore::new();
+        let mut layout = LayoutTree::new();
+        let mut draw_list = triton_engine::draw::DrawList::default();
+        let now = Instant::now();
+
+        let regular_spec = StatusPage::<()>::new("No notifications")
+            .icon(Icon::Notifications)
+            .description("You're all caught up.");
+        let compact_spec = StatusPage::<()>::new("No notifications")
+            .icon(Icon::Notifications)
+            .description("You're all caught up.")
+            .compact(true);
+        assert!(!regular_spec.compact);
+        assert!(compact_spec.compact);
+
+        let mut measure = |spec: StatusPage<()>,
+                           state: &mut WidgetStateStore,
+                           layout: &mut LayoutTree| {
+            let mut ctx = ViewContext {
+                now,
+                logical_size: (360, 400),
+                scale: 1.0,
+                window_focused: true,
+                window_tiled: false,
+                window_fullscreen: false,
+                window_maximized: false,
+                interaction: &interaction,
+                state,
+                scope: None,
+                text: &mut text_engine,
+                anim: &mut anim,
+                images: &images,
+            };
+            let el = status_page(&theme, spec);
+            draw_list = triton_engine::draw::DrawList::default();
+            let frame = layout.layout_and_paint(el, (Some(360.0), None), &mut ctx, &mut draw_list);
+            frame.content_size.1
+        };
+
+        let regular_h = measure(regular_spec, &mut state, &mut layout);
+        let compact_h = measure(compact_spec, &mut state, &mut layout);
+        assert!(
+            compact_h < regular_h,
+            "compact StatusPage ({compact_h}) should be shorter than regular ({regular_h})"
+        );
+    }
 }
