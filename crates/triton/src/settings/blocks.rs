@@ -12,10 +12,10 @@ use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, NodeKey, ViewContext, col, icon, row, text};
 use triton_kit::{
-    AlertAction, AlertDialog, Button, ButtonSize, ButtonTone, ComboRow, IconButton, ListFill,
-    PreferencesGroup, SegmentedItem, SegmentedStyle, StatusPage, SwitchRow, button, combo_row,
-    icon_button, list_group, list_row, list_row_text, preferences_group, row_inks, segmented,
-    slider, status_page, switch,
+    AlertAction, AlertDialog, Button, ButtonSize, ButtonTone, CheckRow, ComboRow, IconButton,
+    ListFill, PreferencesGroup, SegmentedItem, SegmentedStyle, StatusPage, SwitchRow, button,
+    combo_row, icon_button, list_group, list_row, list_row_text, preferences_group, row_inks,
+    segmented, slider, status_page, switch,
 };
 
 type Message = Element<ShellMessage>;
@@ -524,6 +524,22 @@ pub(super) fn switch_row(
         spec = spec.subtitle(subtitle);
     }
     triton_kit::switch_row(&state.theme, ctx, spec)
+}
+
+pub(super) fn check_row(
+    key: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    checked: bool,
+    msg: SettingsMsg,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Message {
+    let mut spec = CheckRow::new(NodeKey::named(key), title, checked, send(msg));
+    if let Some(subtitle) = subtitle {
+        spec = spec.subtitle(subtitle);
+    }
+    triton_kit::check_row(spec, &state.theme, ctx.widgets())
 }
 
 pub(super) struct ResetDialog {

@@ -5,32 +5,30 @@ pub(super) fn security_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
     let mut rows = Vec::new();
 
     if app.caps.has_luks_root && app.caps.has_tpm2 {
-        rows.push(switch_row(
-            &app.theme,
-            ctx,
-            SwitchRow::new(
+        rows.push(check_row(
+            CheckRow::new(
                 NodeKey::named("oobe-sec-tpm2"),
                 "Automatic unlock (TPM2)",
                 app.security.enroll_tpm2,
                 || OobeMsg::Security(SecurityMsg::ToggleTpm2),
             )
-            .subtitle("Unlock this drive automatically at startup.")
-            .icon(Icon::Key),
+            .subtitle("Unlock this drive automatically at startup."),
+            &app.theme,
+            ctx.widgets(),
         ));
     }
 
     if app.caps.is_uefi && !app.caps.secure_boot_enabled {
-        rows.push(switch_row(
-            &app.theme,
-            ctx,
-            SwitchRow::new(
+        rows.push(check_row(
+            CheckRow::new(
                 NodeKey::named("oobe-sec-sb"),
                 "Secure Boot",
                 app.security.enroll_secure_boot,
                 || OobeMsg::Security(SecurityMsg::ToggleSecureBoot),
             )
-            .subtitle("Enrolls Mercury's key on next restart.")
-            .icon(Icon::Lock),
+            .subtitle("Enrolls Mercury's key on next restart."),
+            &app.theme,
+            ctx.widgets(),
         ));
     }
 

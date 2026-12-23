@@ -671,4 +671,33 @@ fn virtual_list_gap_invariant_shrinking_and_reveal() {
         var_built <= 12,
         "1000-item variable list should only build visible window, built {var_built}"
     );
+
+    // Offscreen reveal via virtual_scroll_to_index works on variable-height lists
+    // and persists the scroll offset into subsequent frames.
+    let vvar_key = NodeKey::named("big-vvar");
+    virtual_scroll_to_index(session.widget_state_mut(), vvar_key, 600);
+    let frame = session.render(|ctx| {
+        virtual_list_variable(ctx, vvar_key, &big_heights, 4.0, 2, Some(120.0), |i| {
+            box_().id(("bvrow", i)).w_full().h(big_heights[i])
+        })
+        .size(300.0, 120.0)
+    });
+    assert!(
+        frame
+            .node_by_key(NodeKey::from_pair("bvrow", 600))
+            .is_some(),
+        "virtual_scroll_to_index should materialize target item 600"
+    );
+    let frame_next = session.render(|ctx| {
+        virtual_list_variable(ctx, vvar_key, &big_heights, 4.0, 2, Some(120.0), |i| {
+            box_().id(("bvrow", i)).w_full().h(big_heights[i])
+        })
+        .size(300.0, 120.0)
+    });
+    assert!(
+        frame_next
+            .node_by_key(NodeKey::from_pair("bvrow", 600))
+            .is_some(),
+        "revealed scroll offset should persist into the next frame"
+    );
 }

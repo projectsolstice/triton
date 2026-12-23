@@ -10,11 +10,11 @@ use triton_design::typography::{TypeStyle, Weight};
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, FontSpec, NodeKey, ViewContext, box_, col, icon, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, CapsHint, ConsoleLine, ConsoleView, IconButton, ListFill,
-    PasswordField, PasswordStatus, PasswordStyle, PillStatus, PreferencesGroup, Progress,
-    ScrollExtent, SectionStyle, SwitchRow, TagSize, button, card, console_view, icon_button,
+    Button, ButtonSize, ButtonTone, CapsHint, CheckRow, ConsoleLine, ConsoleView, IconButton,
+    ListFill, PasswordField, PasswordStatus, PasswordStyle, PillStatus, PreferencesGroup, Progress,
+    ScrollExtent, SectionStyle, TagSize, button, card, check_row, console_view, icon_button,
     list_group, list_row, list_row_text, password_field, preferences_group, row_inks, section,
-    section_header, switch_row, tag, wavy_progress,
+    section_header, tag, wavy_progress,
 };
 
 use super::{InstallerApp, InstallerMsg, Step, confirm_key, passphrase_key};
@@ -342,17 +342,16 @@ fn encryption_step(app: &InstallerApp, ctx: &mut ViewContext<'_>) -> Part {
     let s = &app.theme.scheme;
     let mut body = col().w_full().gap(18.0);
 
-    let toggle_row = switch_row(
-        &app.theme,
-        ctx,
-        SwitchRow::new(
+    let toggle_row = check_row(
+        CheckRow::new(
             NodeKey::named("installer-encrypt-row"),
             "Encrypt this disk",
             app.encrypt,
             || InstallerMsg::ToggleEncrypt,
         )
-        .subtitle("Ask for a passphrase at startup.")
-        .icon(Icon::Lock),
+        .subtitle("Ask for a passphrase at startup."),
+        &app.theme,
+        ctx.widgets(),
     );
     body = body.child(preferences_group(
         &app.theme,

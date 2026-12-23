@@ -6,12 +6,12 @@ use triton_design::typography::{TypeStyle, Weight};
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, FontSpec, NodeKey, ViewContext, box_, col, icon, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, CapsHint, IconButton, ListFill, PasswordField, PasswordStatus,
-    PasswordStyle, PillStatus, PreferencesGroup, Progress, SearchField, SectionStyle,
-    SegmentedItem, SegmentedStyle, SwitchRow, TagSize, TextInput, button, card, icon_button,
-    list_group, list_row, list_row_text, password_field, preferences_group, row_inks, search_field,
-    section, section_header, segmented, switch_row, tag, text_input, wave_avatar, wavy_progress,
-    wavy_ring,
+    Button, ButtonSize, ButtonTone, CapsHint, CheckRow, IconButton, ListFill, PasswordField,
+    PasswordStatus, PasswordStyle, PillStatus, PreferencesGroup, Progress, SearchField,
+    SectionStyle, SegmentedItem, SegmentedStyle, SwitchRow, TagSize, TextInput, button, card,
+    check_row, icon_button, list_group, list_row, list_row_text, password_field, preferences_group,
+    row_inks, search_field, section, section_header, segmented, switch_row, tag, text_input,
+    wave_avatar, wavy_progress, wavy_ring,
 };
 use triton_services::LinkState;
 

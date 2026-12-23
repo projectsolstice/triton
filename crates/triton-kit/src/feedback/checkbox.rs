@@ -57,15 +57,7 @@ impl Default for Checkbox {
     }
 }
 
-/// Material 3 Futura [`Checkbox`] (18×18px rounded squircle inside a 28×28px
-/// hit target) with animated check/indeterminate mark, hover/press halo, and
-/// keyboard focus + Enter/Space toggle.
-pub fn checkbox<M: 'static>(
-    spec: Checkbox,
-    theme: &Theme,
-    ctx: WidgetContext<'_>,
-    on_toggle: impl Fn() -> M + Clone + 'static,
-) -> Element<M> {
+fn checkbox_visual<M>(spec: Checkbox, theme: &Theme, ctx: WidgetContext<'_>) -> Element<M> {
     crate::require_key(spec.key, "checkbox");
     let WidgetContext { interaction, anim } = ctx;
     let Checkbox {
@@ -127,16 +119,30 @@ pub fn checkbox<M: 'static>(
             .bg(tint.with_alpha(halo_a))
     });
 
-    let mut el = box_()
+    box_()
         .id(key)
         .size(SIZE.hit_min, SIZE.hit_min)
         .flex_shrink(0.0)
         .items_center()
         .justify_center()
         .child_opt(halo)
-        .child(inner_box);
+        .child(inner_box)
+}
 
-    if disabled {
+/// Material 3 Futura [`Checkbox`] (18×18px rounded squircle inside a 28×28px
+/// hit target) with animated check/indeterminate mark, hover/press halo, and
+/// keyboard focus + Enter/Space toggle.
+pub fn checkbox<M: 'static>(
+    spec: Checkbox,
+    theme: &Theme,
+    ctx: WidgetContext<'_>,
+    on_toggle: impl Fn() -> M + Clone + 'static,
+) -> Element<M> {
+    let mut el = checkbox_visual(spec, theme, ctx)
+        .semantic_role("checkbox")
+        .semantic_checked(spec.state.is_checked());
+
+    if spec.disabled {
         el = el.cursor(CursorShape::NotAllowed);
     } else {
         let on_key_toggle = on_toggle.clone();
@@ -144,7 +150,7 @@ pub fn checkbox<M: 'static>(
             .cursor(CursorShape::Pointer)
             .press_scale(PRESS_SCALE)
             .focusable()
-            .focus_ring(2.0, s.primary)
+            .focus_ring(2.0, theme.scheme.primary)
             .on_click(on_toggle)
             .on_key(move |ev| match ev {
                 InputEvent::KeyDown {
@@ -233,8 +239,7 @@ pub fn check_row<M: 'static>(
         s.on_surface_variant
     };
 
-    let cb_toggle = spec.on_toggle.clone();
-    let cb = checkbox(
+    let cb = checkbox_visual(
         Checkbox {
             key: spec.key.child("box"),
             state: spec.state,
@@ -242,7 +247,6 @@ pub fn check_row<M: 'static>(
         },
         theme,
         ctx,
-        move || cb_toggle.call(),
     );
 
     let text_col = col()
@@ -257,6 +261,8 @@ pub fn check_row<M: 'static>(
 
     let mut el = row()
         .id(spec.key)
+        .semantic_role("checkbox")
+        .semantic_checked(spec.state.is_checked())
         .w_full()
         .min_h(spec.density.row_min())
         .px(spec.density.pad_x())

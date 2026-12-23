@@ -361,6 +361,30 @@ impl VariableHeightCache {
         let bottom_spacer = (self.total_h - rendered_end_y).max(0.0);
         (start..end, top_spacer, bottom_spacer)
     }
+
+    fn scroll_offset_for_index(
+        &self,
+        heights: &[f32],
+        index: usize,
+        current_scroll: f32,
+        viewport_h: f32,
+    ) -> f32 {
+        if heights.is_empty() || self.starts.is_empty() {
+            return 0.0;
+        }
+        let idx = index.min(heights.len() - 1);
+        let item_top = self.starts[idx];
+        let item_bottom = item_top + heights[idx].max(1.0);
+        let max_scroll = (self.total_h - viewport_h).max(0.0);
+        let next = if item_top < current_scroll {
+            item_top
+        } else if item_bottom > current_scroll + viewport_h {
+            item_bottom - viewport_h
+        } else {
+            current_scroll
+        };
+        next.clamp(0.0, max_scroll)
+    }
 }
 
 /// Build a virtualized vertical list with per-item variable heights (`heights`),
@@ -379,7 +403,7 @@ pub fn virtual_list_variable<M>(
     mut render_item: impl FnMut(usize) -> Element<M>,
 ) -> Element<M> {
     let key = key.into();
-    let scroll_y = ctx.scroll_offset(key);
+    let mut scroll_y = ctx.scroll_offset(key);
     let viewport_h = viewport_height.unwrap_or_else(|| {
         let m = ctx.scroll_metrics(key);
         if m.viewport_h > 1.0 {
@@ -390,13 +414,25 @@ pub fn virtual_list_variable<M>(
     });
     let gap = gap.max(0.0);
 
+    let pending_reveal = ctx
+        .state
+        .get_or_default::<VirtualScrollState>(key)
+        .pending_reveal
+        .take();
+    let mut revealed_scroll_y = None;
+
     let (range, top_spacer, bottom_spacer) = {
         let cache = ctx.state.get_or_default::<VariableHeightCache>(key);
         cache.ensure(heights, gap);
+        if let Some(target_idx) = pending_reveal {
+            scroll_y = cache.scroll_offset_for_index(heights, target_idx, scroll_y, viewport_h);
+            revealed_scroll_y = Some(scroll_y);
+        }
         cache.visible_window(heights, scroll_y, viewport_h, overscan)
     };
 
     let mut container = col().id(key).scroll_y();
+    container.scroll_y_override = revealed_scroll_y;
     if top_spacer > 0.0 {
         container = container.child(box_().w_full().h(top_spacer).flex_shrink(0.0));
     }

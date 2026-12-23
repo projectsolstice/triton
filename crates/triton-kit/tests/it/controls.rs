@@ -534,3 +534,77 @@ fn slider_handle_springs_on_programmatic_change_and_tracks_light_theme() {
         hi
     );
 }
+
+#[test]
+fn switch_row_and_check_row_have_single_focus_stop_and_toggle_focused_row() {
+    use triton_engine::HeadlessSession;
+    use triton_engine::ui::{Key, Modifiers, col};
+    use triton_kit::{CheckRow, SwitchRow, check_row, switch_row};
+
+    let theme = Theme::dark();
+    let mut session: HeadlessSession<usize> = HeadlessSession::new((400.0, 300.0), 1.0);
+    let render_rows = |s: &mut HeadlessSession<usize>| {
+        s.render(|ctx| {
+            let sw1 = switch_row(
+                &theme,
+                ctx,
+                SwitchRow::new(NodeKey::named("sw-row-1"), "First switch", false, || 1),
+            );
+            let sw2 = switch_row(
+                &theme,
+                ctx,
+                SwitchRow::new(NodeKey::named("sw-row-2"), "Second switch", false, || 2),
+            );
+            let ck1 = check_row(
+                CheckRow::new(NodeKey::named("ck-row-1"), "First check", false, || 3),
+                &theme,
+                ctx.widgets(),
+            );
+            let ck2 = check_row(
+                CheckRow::new(NodeKey::named("ck-row-2"), "Second check", false, || 4),
+                &theme,
+                ctx.widgets(),
+            );
+            col().w_full().child(sw1).child(sw2).child(ck1).child(ck2)
+        });
+    };
+
+    render_rows(&mut session);
+    let tab = InputEvent::KeyDown {
+        key: Key::Tab,
+        utf8: None,
+        modifiers: Modifiers::default(),
+    };
+    let space = InputEvent::KeyDown {
+        key: Key::Space,
+        utf8: None,
+        modifiers: Modifiers::default(),
+    };
+    let enter = InputEvent::KeyDown {
+        key: Key::Enter,
+        utf8: None,
+        modifiers: Modifiers::default(),
+    };
+
+    // 4 rows => exactly 4 Tab stops, and Space/Enter activates only the focused row.
+    let expected = [
+        (NodeKey::named("sw-row-1"), 1, &space),
+        (NodeKey::named("sw-row-2"), 2, &enter),
+        (NodeKey::named("ck-row-1"), 3, &space),
+        (NodeKey::named("ck-row-2"), 4, &enter),
+    ];
+    for (expected_key, expected_msg, activate) in expected {
+        let _ = session.dispatch(&tab);
+        assert_eq!(
+            session.interaction().focused,
+            Some(expected_key),
+            "each SwitchRow/CheckRow must have a single Tab focus stop"
+        );
+        let msgs = session.dispatch(activate);
+        assert_eq!(
+            msgs,
+            vec![expected_msg],
+            "keyboard activation must toggle only the focused row"
+        );
+    }
+}

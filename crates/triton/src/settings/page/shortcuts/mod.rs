@@ -13,7 +13,7 @@ use crate::niri::shortcuts::{
 };
 use crate::settings::blocks::{
     Elements, Setting, chevron, disclosure_chevron, group, placeholder, send,
-    subpage_header as sub_head, toggle,
+    subpage_header as sub_head, switch_row,
 };
 use crate::settings::{Field, SettingsMsg, ShortcutMsg, State, Target};
 use crate::shell::ShellMessage;
@@ -299,16 +299,15 @@ fn overview_body(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>
     let draft = &settings.shortcuts;
     let filter = draft.filter.value.trim();
 
-    let hints = Setting::new("Show key hints")
-        .subtitle("What the keys do, under the launcher, switcher and the like")
-        .control(toggle(
-            "settings-key-hints",
-            state.prefs.key_hints,
-            send(SettingsMsg::KeyHints(!state.prefs.key_hints)),
-            state,
-            ctx,
-        ))
-        .build(state);
+    let hints = switch_row(
+        "settings-key-hints",
+        "Show key hints",
+        Some("What the keys do, under the launcher, switcher and the like"),
+        state.prefs.key_hints,
+        SettingsMsg::KeyHints(!state.prefs.key_hints),
+        state,
+        ctx,
+    );
 
     let search = search_box(
         "settings-shortcut-filter",
@@ -788,18 +787,15 @@ fn editor_body(
                 ))
                 .build(state),
         );
-        option_rows.push(
-            Setting::new("Allow when locked")
-                .subtitle("Run even while the lock screen is active")
-                .control(toggle(
-                    "settings-shortcut-allow-locked",
-                    form.allow_when_locked,
-                    msg(ShortcutMsg::AllowWhenLocked(!form.allow_when_locked)),
-                    state,
-                    ctx,
-                ))
-                .build(state),
-        );
+        option_rows.push(switch_row(
+            "settings-shortcut-allow-locked",
+            "Allow when locked",
+            Some("Run even while the lock screen is active"),
+            form.allow_when_locked,
+            SettingsMsg::Shortcut(ShortcutMsg::AllowWhenLocked(!form.allow_when_locked)),
+            state,
+            ctx,
+        ));
 
         let repeat_opts = [(None, "Default"), (Some(true), "On"), (Some(false), "Off")];
         let repeat_sel = repeat_opts.iter().position(|(v, _)| *v == form.repeat);

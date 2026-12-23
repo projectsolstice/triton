@@ -465,6 +465,33 @@ impl A11yTree {
                 }
             }
         }
+        let mut children_changed = Vec::new();
+        for (parent_id, new_node) in &self.nodes {
+            if let Some(old_node) = prev.nodes.get(parent_id)
+                && old_node.children != new_node.children
+            {
+                for (index, &child) in old_node.children.iter().enumerate() {
+                    if new_node.children.get(index) != Some(&child) {
+                        children_changed.push(A11yChildChange {
+                            parent: *parent_id,
+                            kind: A11yChildChangeKind::Removed,
+                            index,
+                            child,
+                        });
+                    }
+                }
+                for (index, &child) in new_node.children.iter().enumerate() {
+                    if old_node.children.get(index) != Some(&child) {
+                        children_changed.push(A11yChildChange {
+                            parent: *parent_id,
+                            kind: A11yChildChangeKind::Added,
+                            index,
+                            child,
+                        });
+                    }
+                }
+            }
+        }
         let added: Vec<A11yNodeId> = self
             .nodes
             .keys()
@@ -477,7 +504,8 @@ impl A11yTree {
             .copied()
             .filter(|k| !self.nodes.contains_key(k))
             .collect();
-        let structure_changed = !added.is_empty() || !removed.is_empty();
+        let structure_changed =
+            !added.is_empty() || !removed.is_empty() || !children_changed.is_empty();
         A11yTreeDiff {
             focus_changed,
             prev_focused,
@@ -486,9 +514,26 @@ impl A11yTree {
             name_changed,
             added,
             removed,
+            children_changed,
             structure_changed,
         }
     }
+}
+
+/// Whether a child was added to or removed from a parent's child list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum A11yChildChangeKind {
+    Added,
+    Removed,
+}
+
+/// Per-parent structural child mutation used to emit AT-SPI `ChildrenChanged`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct A11yChildChange {
+    pub parent: A11yNodeId,
+    pub kind: A11yChildChangeKind,
+    pub index: usize,
+    pub child: A11yNodeId,
 }
 
 /// Minimal semantic diff between two consecutive [`A11yTree`] snapshots.
@@ -508,7 +553,9 @@ pub struct A11yTreeDiff {
     pub added: Vec<A11yNodeId>,
     /// Unmounted semantic node IDs.
     pub removed: Vec<A11yNodeId>,
-    /// Whether nodes were added or removed.
+    /// Per-parent child additions, removals, reparentings, and reorders.
+    pub children_changed: Vec<A11yChildChange>,
+    /// Whether nodes were added, removed, reparented, or reordered.
     pub structure_changed: bool,
 }
 
@@ -954,26 +1001,32 @@ async fn sync_and_emit_atspi(
 
 #[cfg(feature = "portal")]
 async fn emit_children_changed(conn: &zbus::Connection, bus_name: &str, diff: &A11yTreeDiff) {
-    let Ok(root_path) = zbus::ObjectPath::try_from("/org/a11y/atspi/accessible/root") else {
-        return;
-    };
     let props: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
-    for (kind, ids) in [("add", &diff.added), ("remove", &diff.removed)] {
-        if ids.is_empty() {
+    for change in &diff.children_changed {
+        let parent_path_str = change.parent.object_path();
+        let child_path_str = change.child.object_path();
+        let Ok(parent_path) = zbus::ObjectPath::try_from(parent_path_str.as_str()) else {
             continue;
-        }
-        let any = zbus::Variant::I32(0);
+        };
+        let Ok(child_path) = zbus::ObjectPath::try_from(child_path_str.as_str()) else {
+            continue;
+        };
+        let kind = match change.kind {
+            A11yChildChangeKind::Added => "add",
+            A11yChildChangeKind::Removed => "remove",
+        };
+        let index = i32::try_from(change.index).unwrap_or(-1);
+        let child_ref = zbus::Variant::from((bus_name, child_path));
         let _ = conn
             .emit_signal(
                 None::<&str>,
-                &root_path,
+                &parent_path,
                 "org.a11y.atspi.Event.Object",
                 "ChildrenChanged",
-                &(kind, -1i32, 0i32, any, &props),
+                &(kind, index, 0i32, child_ref, &props),
             )
             .await;
     }
-    let _ = bus_name;
 }
 
 #[cfg(feature = "portal")]
@@ -1299,5 +1352,66 @@ mod tests {
         assert!(diff2.checked_changed[0].1);
         assert_eq!(diff2.expanded_changed.len(), 1);
         assert!(diff2.expanded_changed[0].1);
+
+        // Verify per-parent ChildrenChanged tracking for nested add, remove, and reorder.
+        let mut prev_tree = A11yTree::default();
+        let p1 = A11yNodeId(10);
+        let p2 = A11yNodeId(20);
+        let c1 = A11yNodeId(101);
+        let c2 = A11yNodeId(102);
+        let c3 = A11yNodeId(103);
+        let mk = |id, parent, children: Vec<A11yNodeId>| A11yNode {
+            id,
+            key: None,
+            parent,
+            children,
+            role: A11yRole::Panel,
+            name: String::new(),
+            bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+            states: A11yStates::default(),
+            checked: None,
+            expanded: None,
+        };
+        prev_tree
+            .nodes
+            .insert(p1, mk(p1, Some(A11yNodeId::ROOT), vec![c1, c2]));
+        prev_tree
+            .nodes
+            .insert(p2, mk(p2, Some(A11yNodeId::ROOT), vec![]));
+        prev_tree.nodes.insert(c1, mk(c1, Some(p1), vec![]));
+        prev_tree.nodes.insert(c2, mk(c2, Some(p1), vec![]));
+
+        // Move c2 from p1 to p2, add c3 to p1, and reorder p1.
+        let mut next_tree = A11yTree::default();
+        next_tree
+            .nodes
+            .insert(p1, mk(p1, Some(A11yNodeId::ROOT), vec![c3, c1]));
+        next_tree
+            .nodes
+            .insert(p2, mk(p2, Some(A11yNodeId::ROOT), vec![c2]));
+        next_tree.nodes.insert(c1, mk(c1, Some(p1), vec![]));
+        next_tree.nodes.insert(c2, mk(c2, Some(p2), vec![]));
+        next_tree.nodes.insert(c3, mk(c3, Some(p1), vec![]));
+
+        let diff3 = next_tree.diff(&prev_tree);
+        assert!(diff3.structure_changed);
+        assert!(diff3.children_changed.contains(&A11yChildChange {
+            parent: p1,
+            kind: A11yChildChangeKind::Removed,
+            index: 1,
+            child: c2,
+        }));
+        assert!(diff3.children_changed.contains(&A11yChildChange {
+            parent: p2,
+            kind: A11yChildChangeKind::Added,
+            index: 0,
+            child: c2,
+        }));
+        assert!(diff3.children_changed.contains(&A11yChildChange {
+            parent: p1,
+            kind: A11yChildChangeKind::Added,
+            index: 0,
+            child: c3,
+        }));
     }
 }

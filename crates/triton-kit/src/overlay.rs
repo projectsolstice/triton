@@ -244,7 +244,10 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
             .cursor(triton_engine::CursorShape::Pointer)
             .hover_bg(hover)
             .press_bg(s.primary.with_alpha(MENU_PRESS_ALPHA));
-        if let Some(action) = on_click_action {
+        let action: Option<MenuActionHandler<M>> = on_click_action.or_else(|| {
+            on_click.map(|click| -> MenuActionHandler<M> { Rc::new(move |_cx| Some(click.call())) })
+        });
+        if let Some(action) = action {
             let on_key_action = Rc::clone(&action);
             el = el
                 .focusable()
@@ -256,19 +259,6 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
                         ..
                     } => (true, on_key_action(cx)),
                     _ => (false, None),
-                });
-        } else if let Some(click) = on_click {
-            let on_key_click = click.clone();
-            el = el
-                .focusable()
-                .focus_ring(2.0, s.primary)
-                .on_click(click)
-                .on_key(move |ev| match ev {
-                    InputEvent::KeyDown {
-                        key: Key::Enter | Key::Space,
-                        ..
-                    } => Some(on_key_click.call()),
-                    _ => None,
                 });
         }
     }

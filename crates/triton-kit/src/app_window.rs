@@ -591,7 +591,10 @@ impl<A> ApplicationHost<A> {
 
     /// Reload theme and `reduce_motion` from disk (invoked by the inotify
     /// watcher in [`run_triton_app`] or manually in tests).
-    pub fn reload_theme<T>(&mut self) -> Vec<AppCommand<DesktopWindow, T>> {
+    pub fn reload_theme(&mut self) -> Vec<AppCommand<DesktopWindow, A::Timer>>
+    where
+        A: TritonApp,
+    {
         if self.theme_watcher.poll() {
             vec![
                 AppCommand::SetReduceMotion(self.theme_watcher.reduce_motion()),
@@ -825,7 +828,10 @@ impl<A> MultiWindowHost<A> {
         self.theme_watcher.theme()
     }
 
-    pub fn reload_theme<T>(&mut self) -> Vec<AppCommand<triton_engine::WindowId, T>> {
+    pub fn reload_theme(&mut self) -> Vec<AppCommand<triton_engine::WindowId, A::Timer>>
+    where
+        A: TritonMultiWindowApp,
+    {
         if self.theme_watcher.poll() {
             vec![
                 AppCommand::SetReduceMotion(self.theme_watcher.reduce_motion()),

@@ -18,7 +18,7 @@ use crate::metric;
 use crate::surface::{ListFill, ScrollArea, ScrollAreaOptions, ScrollExtent, panel, scroll_area};
 use crate::theme::StateLayerExt;
 use crate::toolbar::{CLAMP_DEFAULT_WIDTH, Clamp};
-use crate::{ButtonSize, ButtonTone, IconButton, Switch, Theme, icon_button, switch};
+use crate::{ButtonSize, ButtonTone, IconButton, Switch, Theme, icon_button};
 use triton_design::color::{Color, STATE_LAYER};
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::material::{self, Material};
@@ -558,8 +558,7 @@ pub fn switch_row<M: 'static>(
     spec: SwitchRow<M>,
 ) -> Element<M> {
     crate::require_key(spec.key, "switch_row");
-    let sw_toggle = spec.on_toggle.clone();
-    let sw = switch(
+    let sw = crate::control::switch_visual(
         Switch {
             key: spec.key.child("switch"),
             checked: spec.checked,
@@ -567,7 +566,6 @@ pub fn switch_row<M: 'static>(
         },
         theme,
         ctx.widgets(),
-        move || sw_toggle.call(),
     );
 
     let el = row_shell(
@@ -579,6 +577,8 @@ pub fn switch_row<M: 'static>(
         spec.disabled,
         theme,
     )
+    .semantic_role("switch")
+    .semantic_checked(spec.checked)
     .child(sw);
 
     row_clickable(el, spec.disabled, Some(spec.on_toggle), theme)

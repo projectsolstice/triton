@@ -12,7 +12,7 @@ use crate::niri::window_rules::{
     ExternalRule, Opens, RuleWidth, Scope, WindowRule, default_window_rules,
 };
 use crate::settings::blocks::{
-    Elements, Setting, chevron, choice, disclosure_chevron, group, send,
+    Elements, Setting, check_row, chevron, choice, disclosure_chevron, group, send,
     subpage_header as sub_head, switch_row,
 };
 use crate::settings::{SettingsMsg, State, Subpage};
@@ -742,7 +742,7 @@ fn rule_editor_body(
                 ))
                 .build(state),
         );
-        match_rows.push(switch_row(
+        match_rows.push(check_row(
             "rule-field-regex",
             "Use regular expressions",
             Some("Off matches exact text automatically"),
@@ -901,7 +901,7 @@ fn rule_editor_body(
     }
 
     let unfocused = rule.open_focused == Some(false);
-    behavior_rows.push(switch_row(
+    behavior_rows.push(check_row(
         "rule-field-unfocused",
         "Open unfocused",
         Some("Don't steal focus when new windows appear"),
@@ -973,7 +973,7 @@ fn rule_editor_body(
     }
     look_rows.push(opacity_row.build(state));
 
-    look_rows.push(switch_row(
+    look_rows.push(check_row(
         "rule-field-blur",
         "Blur behind",
         None,
@@ -982,7 +982,7 @@ fn rule_editor_body(
         state,
         ctx,
     ));
-    look_rows.push(switch_row(
+    look_rows.push(check_row(
         "rule-field-hidden",
         "Hide from screen sharing",
         Some("Redacts this window in recordings and screen shares"),
