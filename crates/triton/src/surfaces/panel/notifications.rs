@@ -9,8 +9,9 @@ use triton_design::shape::SIZE;
 use triton_design::typography::TypeStyle;
 use triton_engine::{Edges, Element, Key, NodeKey, ViewContext, box_, col, icon, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, Chip, ChipKind, IconButton, ScrollAreaOptions, SegmentedItem,
-    SegmentedStyle, button, chip, icon_button, scroll_area, segmented,
+    Button, ButtonSize, ButtonTone, Chip, ChipKind, IconButton, MenuEntry, MenuItem,
+    ScrollAreaOptions, SegmentedItem, SegmentedStyle, button, chip, icon_button, scroll_area,
+    segmented, with_context_menu,
 };
 
 use super::{Card, Effect, Placement};
@@ -128,7 +129,12 @@ impl State {
 
 pub(crate) fn card(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Card {
     let theme = &state.theme;
-    let height = (ctx.logical_size.1 as f32 - metric::popover::TOP - metric::bar::SIDE).max(0.0);
+    let bottom = if state.prefs.dock_mode == crate::state::DockMode::Pinned {
+        metric::dock::PINNED_EXCLUSIVE as f32 + metric::bar::SIDE
+    } else {
+        metric::bar::SIDE
+    };
+    let height = (ctx.logical_size.1 as f32 - metric::popover::TOP - bottom).max(0.0);
     let width = m::WIDTH;
     let inner = width - 2.0 * m::PAD;
     let dnd = state.inbox.dnd;
@@ -340,21 +346,24 @@ fn group_header(
     ))
 }
 
+fn notice_app_or_default(app: &str, state: &ShellState) -> crate::notice_apps::NoticeApp {
+    state
+        .notice_apps
+        .get(app)
+        .cloned()
+        .unwrap_or_else(|| crate::notice_apps::NoticeApp {
+            name: app.to_owned(),
+            enabled: true,
+            banners: true,
+            history: true,
+            urgency: None,
+        })
+}
+
 /// What can be done about an application's notifications, under its name.
 fn app_menu(app: &str, state: &ShellState) -> Element<ShellMessage> {
     let theme = &state.theme;
-    let held =
-        state
-            .notice_apps
-            .get(app)
-            .cloned()
-            .unwrap_or_else(|| crate::notice_apps::NoticeApp {
-                name: app.to_owned(),
-                enabled: true,
-                banners: true,
-                history: true,
-                urgency: None,
-            });
+    let held = notice_app_or_default(app, state);
     let option = |what: &str, label: String, change: fn(&mut crate::notice_apps::NoticeApp)| {
         let mut next = held.clone();
         change(&mut next);
@@ -437,8 +446,16 @@ fn group(
             row: true,
             selected: view.selected == Some(entry.note.id),
         };
-        let key = card::card_key(entry.note.id);
-        let note = card::card(entry, place, state, ctx);
+        let id = entry.note.id;
+        let key = card::card_key(id);
+        let note = with_context_menu(
+            card::card(entry, place, state, ctx),
+            NodeKey::named(&format!("notes-ctx-{id}")),
+            triton_kit::metric::menu::WIDTH,
+            card_context_menu(id, app, state),
+            ctx.state,
+            &state.theme,
+        );
         let item = if folded && index == last {
             let peek = box_()
                 .w(width - 2.0 * m::PEEK_INSET)
@@ -467,4 +484,62 @@ fn group(
         )));
     }
     column
+}
+
+fn card_context_menu(id: u32, app: &str, state: &ShellState) -> Vec<MenuEntry<ShellMessage>> {
+    let mut entries = vec![MenuEntry::Item(MenuItem {
+        key: NodeKey::named(&format!("notes-ctx-open-{id}")),
+        icon: Some(Icon::OpenInNew),
+        label: "Open".to_owned(),
+        shortcut: Some("Enter".to_owned()),
+        on_click: Some(send(NotifyMsg::Activate(id))),
+        ..MenuItem::default()
+    })];
+    if app != "System" {
+        let held = notice_app_or_default(app, state);
+        let mut toggle_banners = held.clone();
+        toggle_banners.banners = !toggle_banners.banners;
+        let mut turn_off = held;
+        turn_off.enabled = false;
+        entries.push(MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("notes-ctx-banners-{id}")),
+            icon: Some(if toggle_banners.banners {
+                Icon::Notifications
+            } else {
+                Icon::NotificationsOff
+            }),
+            label: if toggle_banners.banners {
+                "Show banners".to_owned()
+            } else {
+                "Hide banners".to_owned()
+            },
+            on_click: Some(send(NotifyMsg::AppChoice(toggle_banners))),
+            ..MenuItem::default()
+        }));
+        entries.push(MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("notes-ctx-mute-{id}")),
+            icon: Some(Icon::NotificationsOff),
+            label: format!("Mute {app}"),
+            on_click: Some(send(NotifyMsg::AppChoice(turn_off))),
+            ..MenuItem::default()
+        }));
+    }
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::Item(MenuItem {
+        key: NodeKey::named(&format!("notes-ctx-dismiss-{id}")),
+        icon: Some(Icon::Close),
+        label: "Dismiss".to_owned(),
+        shortcut: Some("Del".to_owned()),
+        on_click: Some(send(NotifyMsg::Dismiss(id))),
+        ..MenuItem::default()
+    }));
+    entries.push(MenuEntry::Item(MenuItem {
+        key: NodeKey::named(&format!("notes-ctx-clear-{id}")),
+        icon: Some(Icon::DeleteSweep),
+        label: format!("Clear all from {app}"),
+        danger: true,
+        on_click: Some(send(NotifyMsg::Clear(app.to_owned()))),
+        ..MenuItem::default()
+    }));
+    entries
 }

@@ -13,7 +13,7 @@ use triton_design::typography::TypeStyle;
 use triton_engine::style::Edges;
 use triton_engine::ui::{
     ClickHandler, Element, InputEvent, Key, LocalEventCtx, NodeKey, OverlayPlacement, OverlaySpec,
-    box_, icon, row, text,
+    WidgetStateStore, box_, icon, row, text,
 };
 
 use crate::surface::{Orientation, divider, panel};
@@ -71,6 +71,9 @@ pub struct MenuItem<M> {
     /// Optional leading glyph (`on_surface_variant` per `.mi .t-ms`).
     pub icon: Option<Icon>,
     pub label: String,
+    /// Optional trailing keyboard shortcut hint (e.g. `"Ctrl+C"`), rendered in
+    /// `Google Sans Flex` (`TypeStyle::LABEL_S`, never monospace).
+    pub shortcut: Option<String>,
     /// Muted content and no click — M3 disabled alpha throughout.
     pub disabled: bool,
     /// Destructive entry (`error` content — the board's "Move to Trash" row).
@@ -95,6 +98,7 @@ impl<M> fmt::Debug for MenuItem<M> {
             .field("key", &self.key)
             .field("icon", &self.icon)
             .field("label", &self.label)
+            .field("shortcut", &self.shortcut)
             .field("disabled", &self.disabled)
             .field("danger", &self.danger)
             .field("leads_on", &self.leads_on)
@@ -112,6 +116,7 @@ impl<M> Default for MenuItem<M> {
             key: crate::unkeyed(),
             icon: None,
             label: String::new(),
+            shortcut: None,
             disabled: false,
             danger: false,
             leads_on: false,
@@ -120,6 +125,18 @@ impl<M> Default for MenuItem<M> {
             on_click: None,
             on_click_action: None,
         }
+    }
+}
+
+impl<M: 'static> MenuItem<M> {
+    /// Resolve `on_click_action` (preferred) or `on_click` into a single
+    /// unified [`MenuActionHandler`].
+    fn take_action(&mut self) -> Option<MenuActionHandler<M>> {
+        self.on_click_action.take().or_else(|| {
+            self.on_click
+                .take()
+                .map(|click| -> MenuActionHandler<M> { Rc::new(move |_cx| Some(click.call())) })
+        })
     }
 }
 
@@ -161,10 +178,106 @@ pub fn with_popover_menu<M: 'static>(
     trigger.portal(overlay)
 }
 
+/// Widget-local open state for [`with_context_menu`].
+#[derive(Debug, Clone, Copy, Default)]
+struct ContextMenuState {
+    pos: Option<(f32, f32)>,
+}
+
+/// Attach a right-click context [`menu`] to `trigger` backed by engine
+/// [`WidgetStateStore`] — zero app-level `Model` state required.
+///
+/// Right-clicking `trigger` opens the menu at the pointer position via
+/// [`OverlaySpec::context_menu`] with automatic viewport clamping, focus
+/// trapping, `Up`/`Down`/`Home`/`End`/`Enter`/`Space` keyboard navigation,
+/// click-outside & `Esc` dismissal, and automatic dismissal when any item is
+/// activated.
+///
+/// State is stored under `trigger`'s own mounted [`NodeKey`] (falling back to
+/// mounting `key` when `trigger` is unkeyed) so widget-state GC preserves the
+/// open menu across redraws and cleans it up when `trigger` unmounts. Returns
+/// `trigger` unchanged when `entries` is empty.
+pub fn with_context_menu<M: 'static>(
+    mut trigger: Element<M>,
+    key: NodeKey,
+    width: f32,
+    entries: Vec<MenuEntry<M>>,
+    state: &WidgetStateStore,
+    theme: &Theme,
+) -> Element<M> {
+    if entries.is_empty() {
+        return trigger;
+    }
+    let state_key = match trigger.node_key() {
+        Some(existing) => existing,
+        None => {
+            trigger = trigger.id(key);
+            key
+        }
+    };
+    let open_pos = state
+        .peek::<ContextMenuState>(state_key)
+        .and_then(|s| s.pos);
+    let mut trigger = trigger.on_secondary_click_local(move |pos, cx| {
+        cx.state.set(state_key, ContextMenuState { pos: Some(pos) });
+        cx.mark_dirty();
+    });
+
+    if let Some(pos) = open_pos {
+        let wrapped: Vec<MenuEntry<M>> = entries
+            .into_iter()
+            .map(|entry| match entry {
+                MenuEntry::Separator => MenuEntry::Separator,
+                MenuEntry::Item(mut item) => {
+                    if !item.disabled
+                        && let Some(inner) = item.take_action()
+                    {
+                        item.on_click_action = Some(Rc::new(move |cx| {
+                            cx.state.set(state_key, ContextMenuState { pos: None });
+                            cx.mark_dirty();
+                            inner(cx)
+                        }));
+                    }
+                    MenuEntry::Item(item)
+                }
+            })
+            .collect();
+        let panel = menu(
+            theme,
+            Menu {
+                key: key.child("menu"),
+                width,
+                entries: wrapped,
+            },
+        );
+        trigger = trigger.portal(OverlaySpec::context_menu(pos, panel).on_dismiss_local(
+            move |cx| {
+                cx.state.set(state_key, ContextMenuState { pos: None });
+            },
+        ));
+    }
+
+    trigger
+}
+
 /// A [`menu`]'s rows without its panel, for a card that holds a menu among
 /// other things (the tray).
 pub fn menu_rows<M: 'static>(theme: &Theme, entries: Vec<MenuEntry<M>>) -> Vec<Element<M>> {
     let row_radius = nested(metric::menu::RADIUS, MENU_PAD);
+    let nav_keys: Rc<Vec<NodeKey>> = Rc::new(
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item)
+                    if !item.disabled
+                        && (item.on_click.is_some() || item.on_click_action.is_some()) =>
+                {
+                    Some(item.key)
+                }
+                _ => None,
+            })
+            .collect(),
+    );
     entries
         .into_iter()
         .map(|entry| match entry {
@@ -173,23 +286,29 @@ pub fn menu_rows<M: 'static>(theme: &Theme, entries: Vec<MenuEntry<M>>) -> Vec<E
                 .px(metric::menu::SEPARATOR_X)
                 .py(metric::menu::SEPARATOR_Y)
                 .child(divider(Orientation::Horizontal, theme)),
-            MenuEntry::Item(item) => menu_row(item, row_radius, theme),
+            MenuEntry::Item(item) => menu_row(item, row_radius, &nav_keys, theme),
         })
         .collect()
 }
 
-fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> Element<M> {
+fn menu_row<M: 'static>(
+    mut item: MenuItem<M>,
+    row_radius: f32,
+    nav_keys: &Rc<Vec<NodeKey>>,
+    theme: &Theme,
+) -> Element<M> {
+    let action = (!item.disabled).then(|| item.take_action()).flatten();
     let MenuItem {
         key,
         icon: lead,
         label,
+        shortcut,
         disabled,
         danger,
         leads_on,
         checked,
         highlighted,
-        on_click,
-        on_click_action,
+        ..
     } = item;
     crate::require_key(key, "menu item");
     let s = &theme.scheme;
@@ -227,6 +346,9 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
                 .min_w(0.0)
                 .child(text(label, TypeStyle::LABEL_M, label_c).truncate()),
         )
+        .child_opt(shortcut.map(|hint| {
+            text(hint, TypeStyle::LABEL_S, detail_c).flex_shrink(0.0)
+        }))
         .child_opt(trail.map(|glyph| icon(glyph, IconStyle::Outlined, SIZE.icon_m, detail_c)));
 
     let hover = s.primary.with_alpha(MENU_HOVER_ALPHA);
@@ -244,11 +366,9 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
             .cursor(triton_engine::CursorShape::Pointer)
             .hover_bg(hover)
             .press_bg(s.primary.with_alpha(MENU_PRESS_ALPHA));
-        let action: Option<MenuActionHandler<M>> = on_click_action.or_else(|| {
-            on_click.map(|click| -> MenuActionHandler<M> { Rc::new(move |_cx| Some(click.call())) })
-        });
         if let Some(action) = action {
             let on_key_action = Rc::clone(&action);
+            let keys = Rc::clone(nav_keys);
             el = el
                 .focusable()
                 .focus_ring(2.0, s.primary)
@@ -258,6 +378,34 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
                         key: Key::Enter | Key::Space,
                         ..
                     } => (true, on_key_action(cx)),
+                    InputEvent::KeyDown { key: Key::Down, .. } if !keys.is_empty() => {
+                        let next = keys
+                            .iter()
+                            .position(|&k| k == key)
+                            .map_or(0, |i| (i + 1) % keys.len());
+                        cx.interaction.last_input_was_keyboard = true;
+                        cx.set_focus(Some(keys[next]));
+                        (true, None)
+                    }
+                    InputEvent::KeyDown { key: Key::Up, .. } if !keys.is_empty() => {
+                        let next = keys
+                            .iter()
+                            .position(|&k| k == key)
+                            .map_or(keys.len() - 1, |i| (i + keys.len() - 1) % keys.len());
+                        cx.interaction.last_input_was_keyboard = true;
+                        cx.set_focus(Some(keys[next]));
+                        (true, None)
+                    }
+                    InputEvent::KeyDown { key: Key::Home, .. } if !keys.is_empty() => {
+                        cx.interaction.last_input_was_keyboard = true;
+                        cx.set_focus(Some(keys[0]));
+                        (true, None)
+                    }
+                    InputEvent::KeyDown { key: Key::End, .. } if !keys.is_empty() => {
+                        cx.interaction.last_input_was_keyboard = true;
+                        cx.set_focus(Some(keys[keys.len() - 1]));
+                        (true, None)
+                    }
                     _ => (false, None),
                 });
         }

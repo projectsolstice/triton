@@ -19,10 +19,18 @@ type Commands = Vec<AppCommand<SurfaceId, TimerTag>>;
 impl TritonShell {
     pub(super) fn update_dock(&mut self, id: SurfaceId, msg: DockMsg, now: Instant) -> Commands {
         match msg {
-            DockMsg::Edge(output) => match self.output_name(output).map(str::to_owned) {
-                Some(name) => self.dock.on_edge(output, &self.state, &name),
-                None => Vec::new(),
-            },
+            DockMsg::Edge(output) => {
+                let mut cmds = match self.output_name(output).map(str::to_owned) {
+                    Some(name) => self.dock.on_edge(output, &self.state, &name),
+                    None => Vec::new(),
+                };
+                if let Some(panel) = &self.state.panel
+                    && let Some(panel_id) = self.surface_id(panel.kind().role(), &panel.output)
+                {
+                    cmds.push(AppCommand::Redraw(panel_id));
+                }
+                cmds
+            }
             DockMsg::Activate(app_id) => {
                 let (entries, _) = build_entries(&self.state);
                 if let Some(entry) = entries.into_iter().find(|e| e.id == app_id) {
@@ -32,7 +40,7 @@ impl TritonShell {
                         self.spawn_desktop_app(&desktop_id);
                     }
                 }
-                self.finish_dock_action(now)
+                self.finish_dock_action_and_close_panel(now)
             }
             DockMsg::LaunchNew(app_id) => {
                 let (entries, _) = build_entries(&self.state);
@@ -43,11 +51,11 @@ impl TritonShell {
                 {
                     self.spawn_desktop_app(&desktop_id);
                 }
-                self.finish_dock_action(now)
+                self.finish_dock_action_and_close_panel(now)
             }
             DockMsg::FocusWindow(win_id) => {
                 self.niri_action(NiriAction::FocusWindow(win_id));
-                self.finish_dock_action(now)
+                self.finish_dock_action_and_close_panel(now)
             }
             DockMsg::CloseAll(app_id) => {
                 let (entries, _) = build_entries(&self.state);
@@ -56,23 +64,17 @@ impl TritonShell {
                         self.niri_action(NiriAction::CloseWindow(win.id));
                     }
                 }
-                self.finish_dock_action(now)
+                self.finish_dock_action_and_close_panel(now)
             }
             DockMsg::Pin(app_id) => {
                 if let Some(app) = apps::find_by_app_id(&self.state.apps, &app_id) {
                     let canonical = app.id.clone();
-                    if self.state.dock_pins.pin(&canonical) {
-                        self.save_dock_pins();
-                        self.refresh_pictures();
-                    }
+                    self.pin_dock_app(&canonical);
                 }
                 self.finish_dock_action(now)
             }
             DockMsg::Unpin(app_id) => {
-                if self.state.dock_pins.unpin(&app_id) {
-                    self.save_dock_pins();
-                    self.refresh_pictures();
-                }
+                self.unpin_dock_app(&app_id);
                 self.finish_dock_action(now)
             }
             DockMsg::MovePin { from, to } => {
@@ -82,7 +84,8 @@ impl TritonShell {
                 self.finish_dock_action(now)
             }
             DockMsg::OpenMenu(menu) => {
-                let mut cmds = self.close_dock_menu(now);
+                let mut cmds = self.close_panel(now);
+                cmds.extend(self.close_dock_menu(now));
                 self.dock.open_menu(menu);
                 cmds.extend(self.dock.set_held(id.output, true, now));
                 cmds.push(AppCommand::Redraw(id));
@@ -116,6 +119,32 @@ impl TritonShell {
                 self.redraw_docks()
             }
         }
+    }
+
+    pub(super) fn pin_dock_app(&mut self, canonical_id: &str) -> bool {
+        if self.state.dock_pins.pin(canonical_id) {
+            self.save_dock_pins();
+            self.refresh_pictures();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn unpin_dock_app(&mut self, app_id: &str) -> bool {
+        if self.state.dock_pins.unpin(app_id) {
+            self.save_dock_pins();
+            self.refresh_pictures();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn finish_dock_action_and_close_panel(&mut self, now: Instant) -> Commands {
+        let mut cmds = self.close_panel(now);
+        cmds.extend(self.finish_dock_action(now));
+        cmds
     }
 
     fn finish_dock_action(&mut self, now: Instant) -> Commands {

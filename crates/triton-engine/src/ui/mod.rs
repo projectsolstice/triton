@@ -22,9 +22,9 @@ mod virtual_scroll;
 pub use element::{
     BlurRect, ClickActionHandler, ClickHandler, CursorShape, DragGestureHandler, Element,
     ElementContent, Handlers, HoverHandler, KeyActionHandler, KeyHandler, LocalClickHandler,
-    LocalDragHandler, LocalHoverHandler, LocalKeyHandler, LocalPointerDownHandler, PathContent,
-    PointerDownLocal, ScrollHandler, ScrollbarStyle, TextAlign, TextOverflow, VisualStyle, box_,
-    col, icon, image, path, polyline, row, text,
+    LocalDragHandler, LocalHoverHandler, LocalKeyHandler, LocalPointerDownHandler,
+    LocalSecondaryClickHandler, PathContent, PointerDownLocal, ScrollHandler, ScrollbarStyle,
+    TextAlign, TextOverflow, VisualStyle, box_, col, icon, image, path, polyline, row, text,
 };
 pub use focus::{FocusNode, Shortcut, ShortcutBinding};
 pub use frame::{BuiltFrame, HitEntry, NodeFlags, NodeInfo, NodeKind, ScrollUpdate};

@@ -99,6 +99,7 @@ pub(super) fn view_workspaces(
             .state_layers(Rgba::TRANSPARENT, fg)
             .press_scale(triton_design::motion::PRESS_SCALE)
             .on_click(move || ShellMessage::FocusWorkspace(ws_id))
+            .on_secondary_click(move || ShellMessage::RenameWorkspace(ws_id))
             .on_hover(move |inside| ShellMessage::Preview(PreviewMsg::Pill(ws_id, inside)))
             .child(if named {
                 label.min_w(0.0).truncate()

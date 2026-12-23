@@ -44,7 +44,7 @@ Choose components by **user intent**, not by habit. Every row maps to `triton-ki
 | Low-emphasis inline / hover-revealed action (Resync, Inspect, Forget) | `button` (`ButtonTone::Text`) | Right-aligned inside rows, detail panels, or dialogs. |
 | Irreversible / destructive (Delete, Reset, Format, Power Off) | `button` (`ButtonTone::Destructive`) | Uses `error_container` / `on_error_container` — never `Filled`. Confirm only genuinely irreversible actions. |
 | Icon-only toolbar or row action | `icon_button` | `ButtonTone::Veil` on `Glass`/`Thick`; `ButtonTone::Text` on solid surfaces. Pair with `Tooltip`. |
-| Context / overflow menu | `with_popover_menu` + `menu` | Anchors a concentric `Material::Glass` menu directly to a trigger via `OverlaySpec::popover` with automatic viewport flip/clamp, keyboard `Enter`/`Space`/`Esc` nav, and shortcut hints in `Google Sans Flex` (no monospace). Distinct from `ComboRow` (inline value selection inside preferences). |
+| Context / overflow menu | `with_context_menu`, `with_popover_menu` + `menu` | Anchors a concentric `Material::Glass` menu to a trigger (`with_popover_menu`) or right-click pointer position (`with_context_menu`, backed by engine `WidgetStateStore` with zero app-level state) via `OverlaySpec::popover` / `OverlaySpec::context_menu`, with automatic viewport flip/clamp, `Up`/`Down`/`Home`/`End`/`Enter`/`Space`/`Esc` nav, and shortcut hints in `Google Sans Flex` (no monospace). Distinct from `ComboRow` (inline value selection inside preferences). |
 | Quick-toggle hardware tile (Quick Settings shell panel) | `toggle_tile` | Shell-only; pair icon + label + optional live sublabel in balanced grids. |
 
 ---
