@@ -453,7 +453,7 @@ fn decode_icon_file(path: &std::path::Path, side: u32) -> Option<triton_engine::
 fn dock_stays_interactive_and_dismisses_open_panel() {
     let mut app = TritonShell::new(BackendMode::Fake);
     app.state_mut().prefs.dock_mode = DockMode::Pinned;
-    let session = HeadlessSession::<ShellMessage>::new((1920.0, 1080.0), 1.0);
+    let mut panel_session = HeadlessSession::<ShellMessage>::new((1920.0, 1080.0), 1.0);
 
     // Open the Launcher panel.
     let bar_id = app
@@ -462,14 +462,16 @@ fn dock_stays_interactive_and_dismisses_open_panel() {
         .find(|(id, _)| id.role == SurfaceRole::Bar)
         .expect("bar surface")
         .0;
-    app.update(bar_id, ShellMessage::LauncherClicked, session.now());
+    app.update(bar_id, ShellMessage::LauncherClicked, panel_session.now());
     assert!(
         app.state().panel.as_ref().is_some_and(|p| p.is_open()),
         "launcher should be open"
     );
 
-    // The Launcher surface must use shaped_input so the bottom dock strip is not covered.
-    let (_, launcher_spec) = app
+    // Render the Launcher panel and check its actual hit targets:
+    // - center-bottom (dock pill) must NOT hit the panel backdrop (passes through to Dock)
+    // - far-left bottom (beside the dock pill) MUST hit the panel backdrop (never leaks to apps)
+    let (launcher_id, launcher_spec) = app
         .surfaces()
         .into_iter()
         .find(|(id, _)| matches!(id.role, SurfaceRole::Panel(_)))
@@ -478,8 +480,38 @@ fn dock_stays_interactive_and_dismisses_open_panel() {
         launcher_spec.shaped_input,
         "launcher overlay should use shaped_input to leave the dock interactive"
     );
+    let click_at = |s: &mut HeadlessSession<ShellMessage>, x: f32, y: f32| {
+        let mut msgs = s.dispatch(&triton_engine::InputEvent::PointerDown { x, y, button: 272 });
+        msgs.extend(s.dispatch(&triton_engine::InputEvent::PointerUp { x, y, button: 272 }));
+        msgs
+    };
+    panel_session.render_surface(&mut app, launcher_id, launcher_spec.sizing);
+    assert!(
+        click_at(&mut panel_session, 960.0, 1050.0).is_empty(),
+        "dock pill center must pass through the launcher panel"
+    );
+    assert_eq!(
+        click_at(&mut panel_session, 40.0, 1050.0),
+        vec![ShellMessage::DismissPanel],
+        "space beside the pinned dock pill must stay covered by the dismiss backdrop"
+    );
 
-    // Clicking a dock app activates it and dismisses the open Launcher panel.
+    // In hidden Autohide mode, only the 8px bottom reveal strip passes through;
+    // clicking 24px above the bottom must still hit the panel dismiss backdrop.
+    app.state_mut().prefs.dock_mode = DockMode::Autohide;
+    panel_session.render_surface(&mut app, launcher_id, launcher_spec.sizing);
+    assert!(
+        click_at(&mut panel_session, 960.0, 1076.0).is_empty(),
+        "8px bottom autohide reveal strip must pass through"
+    );
+    assert_eq!(
+        click_at(&mut panel_session, 960.0, 1056.0),
+        vec![ShellMessage::DismissPanel],
+        "area above the 8px autohide reveal strip must remain covered by the dismiss backdrop"
+    );
+
+    // Restore Pinned mode and verify clicking a dock app activates it and dismisses the panel.
+    app.state_mut().prefs.dock_mode = DockMode::Pinned;
     let (dock_id, dock_spec) = dock_surface(&app);
     let mut dock_session = HeadlessSession::<ShellMessage>::new((1920.0, 340.0), 1.0);
     dock_session.render_surface(&mut app, dock_id, dock_spec.sizing);

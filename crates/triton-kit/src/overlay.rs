@@ -128,6 +128,18 @@ impl<M> Default for MenuItem<M> {
     }
 }
 
+impl<M: 'static> MenuItem<M> {
+    /// Resolve `on_click_action` (preferred) or `on_click` into a single
+    /// unified [`MenuActionHandler`].
+    fn take_action(&mut self) -> Option<MenuActionHandler<M>> {
+        self.on_click_action.take().or_else(|| {
+            self.on_click
+                .take()
+                .map(|click| -> MenuActionHandler<M> { Rc::new(move |_cx| Some(click.call())) })
+        })
+    }
+}
+
 /// `.mi` context/dropdown menu: a Glass panel with a small inset, so rows
 /// land on the concentric full-pill radius — hover paints
 /// `primary` at 16% and press a step stronger.
@@ -181,11 +193,12 @@ struct ContextMenuState {
 /// click-outside & `Esc` dismissal, and automatic dismissal when any item is
 /// activated.
 ///
-/// `trigger` must carry a [`NodeKey`] (`.id(...)`) so secondary-click hit
-/// testing can bind to it; `key` is the widget-local state key for the open
-/// menu position. Returns `trigger` unchanged when `entries` is empty.
+/// State is stored under `trigger`'s own mounted [`NodeKey`] (falling back to
+/// mounting `key` when `trigger` is unkeyed) so widget-state GC preserves the
+/// open menu across redraws and cleans it up when `trigger` unmounts. Returns
+/// `trigger` unchanged when `entries` is empty.
 pub fn with_context_menu<M: 'static>(
-    trigger: Element<M>,
+    mut trigger: Element<M>,
     key: NodeKey,
     width: f32,
     entries: Vec<MenuEntry<M>>,
@@ -195,9 +208,18 @@ pub fn with_context_menu<M: 'static>(
     if entries.is_empty() {
         return trigger;
     }
-    let open_pos = state.peek::<ContextMenuState>(key).and_then(|s| s.pos);
+    let state_key = match trigger.node_key() {
+        Some(existing) => existing,
+        None => {
+            trigger = trigger.id(key);
+            key
+        }
+    };
+    let open_pos = state
+        .peek::<ContextMenuState>(state_key)
+        .and_then(|s| s.pos);
     let mut trigger = trigger.on_secondary_click_local(move |pos, cx| {
-        cx.state.set(key, ContextMenuState { pos: Some(pos) });
+        cx.state.set(state_key, ContextMenuState { pos: Some(pos) });
         cx.mark_dirty();
     });
 
@@ -207,20 +229,14 @@ pub fn with_context_menu<M: 'static>(
             .map(|entry| match entry {
                 MenuEntry::Separator => MenuEntry::Separator,
                 MenuEntry::Item(mut item) => {
-                    if !item.disabled {
-                        let inner: Option<MenuActionHandler<M>> =
-                            item.on_click_action.take().or_else(|| {
-                                item.on_click.take().map(|click| -> MenuActionHandler<M> {
-                                    Rc::new(move |_cx| Some(click.call()))
-                                })
-                            });
-                        if let Some(inner) = inner {
-                            item.on_click_action = Some(Rc::new(move |cx| {
-                                cx.state.set(key, ContextMenuState { pos: None });
-                                cx.mark_dirty();
-                                inner(cx)
-                            }));
-                        }
+                    if !item.disabled
+                        && let Some(inner) = item.take_action()
+                    {
+                        item.on_click_action = Some(Rc::new(move |cx| {
+                            cx.state.set(state_key, ContextMenuState { pos: None });
+                            cx.mark_dirty();
+                            inner(cx)
+                        }));
                     }
                     MenuEntry::Item(item)
                 }
@@ -236,7 +252,7 @@ pub fn with_context_menu<M: 'static>(
         );
         trigger = trigger.portal(OverlaySpec::context_menu(pos, panel).on_dismiss_local(
             move |cx| {
-                cx.state.set(key, ContextMenuState { pos: None });
+                cx.state.set(state_key, ContextMenuState { pos: None });
             },
         ));
     }
@@ -276,11 +292,12 @@ pub fn menu_rows<M: 'static>(theme: &Theme, entries: Vec<MenuEntry<M>>) -> Vec<E
 }
 
 fn menu_row<M: 'static>(
-    item: MenuItem<M>,
+    mut item: MenuItem<M>,
     row_radius: f32,
     nav_keys: &Rc<Vec<NodeKey>>,
     theme: &Theme,
 ) -> Element<M> {
+    let action = (!item.disabled).then(|| item.take_action()).flatten();
     let MenuItem {
         key,
         icon: lead,
@@ -291,8 +308,7 @@ fn menu_row<M: 'static>(
         leads_on,
         checked,
         highlighted,
-        on_click,
-        on_click_action,
+        ..
     } = item;
     crate::require_key(key, "menu item");
     let s = &theme.scheme;
@@ -350,9 +366,6 @@ fn menu_row<M: 'static>(
             .cursor(triton_engine::CursorShape::Pointer)
             .hover_bg(hover)
             .press_bg(s.primary.with_alpha(MENU_PRESS_ALPHA));
-        let action: Option<MenuActionHandler<M>> = on_click_action.or_else(|| {
-            on_click.map(|click| -> MenuActionHandler<M> { Rc::new(move |_cx| Some(click.call())) })
-        });
         if let Some(action) = action {
             let on_key_action = Rc::clone(&action);
             let keys = Rc::clone(nav_keys);

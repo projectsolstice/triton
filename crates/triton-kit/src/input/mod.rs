@@ -342,7 +342,7 @@ fn text_area_context_menu<M: 'static>(
         theme,
         Menu {
             key: menu_key,
-            width: 184.0,
+            width: metric::menu::WIDTH,
             entries: vec![
                 item(
                     "Cut",

@@ -239,6 +239,7 @@ impl LayoutTree {
                     on_click_action: None,
                     on_pointer_down_local: None,
                     on_secondary_click: None,
+                    on_secondary_click_local: None,
                     on_middle_click: None,
                     on_back_click: None,
                     on_drag_gesture: None,

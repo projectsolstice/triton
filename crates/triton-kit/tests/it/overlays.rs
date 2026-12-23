@@ -470,7 +470,29 @@ fn with_context_menu_opens_on_secondary_click_activates_and_auto_closes() {
         &mut text,
         &mut dl,
     );
+    state.end_frame_with_mounted(&frame.mounted_keys);
     assert_eq!(frame.overlays.len(), 1, "context menu overlay is open");
+
+    // A subsequent redraw (e.g. pointer hover) must keep the menu open across GC.
+    frame.dispatch_event_with_state(
+        &InputEvent::PointerMove { x: 45.0, y: 25.0 },
+        &mut interaction,
+        &mut state,
+    );
+    let frame = paint(
+        build(&state),
+        (500.0, 400.0),
+        1.0,
+        &interaction,
+        &mut text,
+        &mut dl,
+    );
+    state.end_frame_with_mounted(&frame.mounted_keys);
+    assert_eq!(
+        frame.overlays.len(),
+        1,
+        "context menu must survive widget-state GC across redraws"
+    );
 
     // Clicking an item emits its message and auto-closes the menu.
     let r = hit_rect(&frame, NodeKey::named("pin"));
@@ -502,8 +524,128 @@ fn with_context_menu_opens_on_secondary_click_activates_and_auto_closes() {
         &mut text,
         &mut dl,
     );
+    state.end_frame_with_mounted(&frame.mounted_keys);
     assert!(
         frame.overlays.is_empty(),
         "context menu auto-closed after activating an item"
+    );
+}
+
+#[test]
+fn secondary_click_switches_context_menu_and_never_swallows_parent_primary_click() {
+    let mut text = TextEngine::new();
+    let mut dl = DrawList::default();
+    let mut interaction = InteractionState::default();
+    let mut state = WidgetStateStore::default();
+    let theme = Theme::dark();
+
+    let build = |state: &WidgetStateStore| {
+        let child_a = with_context_menu(
+            box_().id(NodeKey::named("item-a")).size(120.0, 40.0),
+            NodeKey::named("ctx-a"),
+            metric::menu::WIDTH,
+            vec![MenuEntry::Item(MenuItem {
+                on_click: Some(ClickHandler::new(|| Msg::Activate("a"))),
+                ..item("act-a", "Action A")
+            })],
+            state,
+            &theme,
+        );
+        let child_b = with_context_menu(
+            box_().id(NodeKey::named("item-b")).size(120.0, 40.0),
+            NodeKey::named("ctx-b"),
+            metric::menu::WIDTH,
+            vec![MenuEntry::Item(MenuItem {
+                on_click: Some(ClickHandler::new(|| Msg::Activate("b"))),
+                ..item("act-b", "Action B")
+            })],
+            state,
+            &theme,
+        );
+        triton_engine::ui::col()
+            .id(NodeKey::named("parent"))
+            .size(200.0, 260.0)
+            .gap(160.0)
+            .on_click(|| Msg::Under)
+            .child(child_a)
+            .child(child_b)
+    };
+
+    // 1. Primary-clicking a context-menu-only child must fall through to the clickable parent.
+    let frame = paint(
+        build(&state),
+        (500.0, 400.0),
+        1.0,
+        &interaction,
+        &mut text,
+        &mut dl,
+    );
+    state.end_frame_with_mounted(&frame.mounted_keys);
+    let ra = hit_rect(&frame, NodeKey::named("item-a"));
+    assert_eq!(
+        click(&frame, &mut interaction, ra.x + 10.0, ra.y + 10.0),
+        vec![Msg::Under],
+        "context-menu-only child must not swallow parent's primary click"
+    );
+
+    // 2. Right-clicking item A opens menu A; right-clicking item B switches to menu B in ONE click.
+    frame.dispatch_event_with_state(
+        &InputEvent::PointerDown {
+            x: ra.x + 10.0,
+            y: ra.y + 10.0,
+            button: 273,
+        },
+        &mut interaction,
+        &mut state,
+    );
+    let frame = paint(
+        build(&state),
+        (500.0, 400.0),
+        1.0,
+        &interaction,
+        &mut text,
+        &mut dl,
+    );
+    state.end_frame_with_mounted(&frame.mounted_keys);
+    assert!(
+        frame
+            .hits
+            .iter()
+            .any(|h| h.key == Some(NodeKey::named("act-a"))),
+        "menu A should be open"
+    );
+
+    let rb = hit_rect(&frame, NodeKey::named("item-b"));
+    frame.dispatch_event_with_state(
+        &InputEvent::PointerDown {
+            x: rb.x + 10.0,
+            y: rb.y + 10.0,
+            button: 273,
+        },
+        &mut interaction,
+        &mut state,
+    );
+    let frame = paint(
+        build(&state),
+        (500.0, 400.0),
+        1.0,
+        &interaction,
+        &mut text,
+        &mut dl,
+    );
+    state.end_frame_with_mounted(&frame.mounted_keys);
+    assert!(
+        frame
+            .hits
+            .iter()
+            .all(|h| h.key != Some(NodeKey::named("act-a"))),
+        "menu A should be closed"
+    );
+    assert!(
+        frame
+            .hits
+            .iter()
+            .any(|h| h.key == Some(NodeKey::named("act-b"))),
+        "menu B should open in a single right-click"
     );
 }

@@ -347,7 +347,7 @@ fn device_row(
     with_context_menu(
         row_el,
         NodeKey::named(&format!("qs-bt-ctx-{id}")),
-        200.0,
+        triton_kit::metric::menu::WIDTH,
         menu_entries,
         ctx.state,
         theme,

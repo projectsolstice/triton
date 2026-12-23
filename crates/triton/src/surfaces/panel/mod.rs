@@ -473,6 +473,7 @@ pub(crate) struct Card {
 pub(crate) fn view(
     panel: &Panel,
     state: &ShellState,
+    dock_cutout: Option<triton_engine::Rect>,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     let card = match &panel.view {
@@ -490,7 +491,7 @@ pub(crate) fn view(
         PanelView::Stats(view) => stats::card(view, state, ctx),
         PanelView::Cheatsheet(view) => cheatsheet::card(view, state, ctx),
     };
-    frame(panel, card, state, ctx)
+    frame(panel, card, state, dock_cutout, ctx)
 }
 
 /// How far in a full-screen panel is when the blur behind it switches on.
@@ -501,6 +502,7 @@ fn frame(
     panel: &Panel,
     card: Card,
     state: &ShellState,
+    dock_cutout: Option<triton_engine::Rect>,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     // What a key brings up, and search and history, are quicker still.
@@ -577,21 +579,45 @@ fn frame(
     } else {
         0.0
     };
-    let bottom_strip = if leaves_the_dock(panel, state.prefs.dock_mode) {
-        metric::dock::PINNED_EXCLUSIVE as f32
-    } else {
-        0.0
-    };
-    let root = if top_strip > 0.0 || bottom_strip > 0.0 {
-        let (width, height) = ctx.logical_size;
-        let backdrop_h = (height as f32 - top_strip - bottom_strip).max(0.0);
-        root.child(
+    let cutout = leaves_the_dock(panel, state.prefs.dock_mode)
+        .then_some(dock_cutout)
+        .flatten();
+    let root = if top_strip > 0.0 || cutout.is_some() {
+        let (width, height) = (ctx.logical_size.0 as f32, ctx.logical_size.1 as f32);
+        let dismiss = |x: f32, y: f32, w: f32, h: f32| {
+            let msg = backdrop.clone();
             box_()
                 .absolute()
-                .inset_xy(0.0, top_strip)
-                .size(width as f32, backdrop_h)
-                .on_click(move || backdrop.clone()),
-        )
+                .inset_xy(x, y)
+                .size(w, h)
+                .on_click(move || msg.clone())
+        };
+        let mut r = root;
+        match cutout {
+            Some(c) => {
+                let main_h = (c.y - top_strip).max(0.0);
+                if main_h > 0.0 {
+                    r = r.child(dismiss(0.0, top_strip, width, main_h));
+                }
+                let band_h = (height - c.y).max(0.0);
+                if band_h > 0.0 {
+                    if c.x > 0.5 {
+                        r = r.child(dismiss(0.0, c.y, c.x, band_h));
+                    }
+                    let right_x = c.x + c.w;
+                    if right_x + 0.5 < width {
+                        r = r.child(dismiss(right_x, c.y, width - right_x, band_h));
+                    }
+                }
+            }
+            None => {
+                let main_h = (height - top_strip).max(0.0);
+                if main_h > 0.0 {
+                    r = r.child(dismiss(0.0, top_strip, width, main_h));
+                }
+            }
+        }
+        r
     } else {
         root.on_click(move || backdrop.clone())
     };

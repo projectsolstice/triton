@@ -440,16 +440,12 @@ impl TritonShell {
                     self.state.history.record(&id);
                 }
                 Effect::PinToDock(id) => {
-                    if self.state.dock_pins.pin(&id) {
-                        self.save_dock_pins();
-                        self.refresh_pictures();
+                    if self.pin_dock_app(&id) {
                         cmds.extend(self.redraw_docks());
                     }
                 }
                 Effect::UnpinFromDock(id) => {
-                    if self.state.dock_pins.unpin(&id) {
-                        self.save_dock_pins();
-                        self.refresh_pictures();
+                    if self.unpin_dock_app(&id) {
                         cmds.extend(self.redraw_docks());
                     }
                 }

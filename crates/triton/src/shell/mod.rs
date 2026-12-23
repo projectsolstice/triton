@@ -1011,7 +1011,14 @@ impl ShellApp for TritonShell {
             },
             SurfaceRole::Panel(_) | SurfaceRole::Popout => match &self.state.panel {
                 Some(open) if open.kind().role() == id.role && here(&open.output) => {
-                    panel::view(open, &self.state, ctx)
+                    let cutout = self.dock.interactive_cutout(
+                        id.output,
+                        &self.state,
+                        ctx.logical_size.0 as f32,
+                        ctx.logical_size.1 as f32,
+                        ctx.now,
+                    );
+                    panel::view(open, &self.state, cutout, ctx)
                 }
                 _ => box_(),
             },

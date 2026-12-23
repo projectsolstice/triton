@@ -780,7 +780,7 @@ fn tiles(state: &ShellState, ctx: &mut ViewContext<'_>) -> Option<Element<ShellM
             let tile_el = with_context_menu(
                 toggle_tile(&state.theme, ctx.anim, spec),
                 NodeKey::named(&format!("{tile_key}-ctx")),
-                184.0,
+                triton_kit::metric::menu::WIDTH,
                 menu_entries,
                 ctx.state,
                 &state.theme,

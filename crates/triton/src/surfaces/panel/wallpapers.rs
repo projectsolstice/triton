@@ -43,6 +43,8 @@ pub enum WallpaperMsg {
     Key(KeyPress),
     /// A picture is tried on, and kept the second time; a folder is opened.
     Pick(usize),
+    /// Idempotently preview the picture at this index without ever committing it.
+    Preview(usize),
     /// Immediately commit the picture (or open the folder) at this index.
     Commit(usize),
     Shortcut(PathBuf),
@@ -196,6 +198,7 @@ impl State {
                 }
                 return self.select(at, state);
             }
+            WallpaperMsg::Preview(at) => return self.select(at, state),
             WallpaperMsg::Commit(at) => {
                 self.selected = at;
                 return self.accept(state);
@@ -329,66 +332,55 @@ fn thumbnail(
                 .items_center()
                 .child(text(name, TypeStyle::BODY_S, ink).truncate()),
         );
+    let copy_path = |path: &Path| {
+        let path_str = path.to_string_lossy().into_owned();
+        MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("wp-ctx-copy-{at}")),
+            icon: Some(Icon::ContentCopy),
+            label: "Copy path".to_owned(),
+            on_click_action: Some(std::rc::Rc::new(move |cx| {
+                cx.copy_clipboard(path_str.clone());
+                None
+            })),
+            ..MenuItem::default()
+        })
+    };
     let menu_entries = match shown {
-        Entry::Folder(folder) => {
-            let path_str = folder.to_string_lossy().into_owned();
-            vec![
-                MenuEntry::Item(MenuItem {
-                    key: NodeKey::named(&format!("wp-ctx-open-{at}")),
-                    icon: Some(Icon::FolderOpen),
-                    label: "Open folder".to_owned(),
-                    shortcut: Some("Enter".to_owned()),
-                    on_click: Some((move || send(WallpaperMsg::Commit(at))).into()),
-                    ..MenuItem::default()
-                }),
-                MenuEntry::Item(MenuItem {
-                    key: NodeKey::named(&format!("wp-ctx-copy-{at}")),
-                    icon: Some(Icon::ContentCopy),
-                    label: "Copy path".to_owned(),
-                    on_click_action: Some(std::rc::Rc::new(move |cx| {
-                        cx.copy_clipboard(path_str.clone());
-                        None
-                    })),
-                    ..MenuItem::default()
-                }),
-            ]
-        }
-        Entry::Picture(wallpaper) => {
-            let path_str = wallpaper.path.to_string_lossy().into_owned();
-            vec![
-                MenuEntry::Item(MenuItem {
-                    key: NodeKey::named(&format!("wp-ctx-set-{at}")),
-                    icon: Some(Icon::Wallpaper),
-                    label: "Set wallpaper".to_owned(),
-                    shortcut: Some("Enter".to_owned()),
-                    on_click: Some((move || send(WallpaperMsg::Commit(at))).into()),
-                    ..MenuItem::default()
-                }),
-                MenuEntry::Item(MenuItem {
-                    key: NodeKey::named(&format!("wp-ctx-preview-{at}")),
-                    icon: Some(Icon::Visibility),
-                    label: "Preview".to_owned(),
-                    on_click: Some((move || send(WallpaperMsg::Pick(at))).into()),
-                    ..MenuItem::default()
-                }),
-                MenuEntry::Separator,
-                MenuEntry::Item(MenuItem {
-                    key: NodeKey::named(&format!("wp-ctx-copy-{at}")),
-                    icon: Some(Icon::ContentCopy),
-                    label: "Copy path".to_owned(),
-                    on_click_action: Some(std::rc::Rc::new(move |cx| {
-                        cx.copy_clipboard(path_str.clone());
-                        None
-                    })),
-                    ..MenuItem::default()
-                }),
-            ]
-        }
+        Entry::Folder(folder) => vec![
+            MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("wp-ctx-open-{at}")),
+                icon: Some(Icon::FolderOpen),
+                label: "Open folder".to_owned(),
+                shortcut: Some("Enter".to_owned()),
+                on_click: Some((move || send(WallpaperMsg::Commit(at))).into()),
+                ..MenuItem::default()
+            }),
+            copy_path(folder),
+        ],
+        Entry::Picture(wallpaper) => vec![
+            MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("wp-ctx-set-{at}")),
+                icon: Some(Icon::Wallpaper),
+                label: "Set wallpaper".to_owned(),
+                shortcut: Some("Enter".to_owned()),
+                on_click: Some((move || send(WallpaperMsg::Commit(at))).into()),
+                ..MenuItem::default()
+            }),
+            MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("wp-ctx-preview-{at}")),
+                icon: Some(Icon::Visibility),
+                label: "Preview".to_owned(),
+                on_click: Some((move || send(WallpaperMsg::Preview(at))).into()),
+                ..MenuItem::default()
+            }),
+            MenuEntry::Separator,
+            copy_path(&wallpaper.path),
+        ],
     };
     with_context_menu(
         tile,
         NodeKey::named(&format!("wp-ctx-{at}")),
-        200.0,
+        triton_kit::metric::menu::WIDTH,
         menu_entries,
         ctx.state,
         &state.theme,

@@ -8,7 +8,8 @@ use triton_engine::{Key, NodeKey};
 use triton_kit::{TextInputAction, TextInputState};
 use triton_services::{Command, Secret, SessionAction};
 
-use self::results::{Mode, Row, Run, ShellCommand};
+use self::results::{Mode, Row};
+pub use self::results::{Run, ShellCommand};
 use super::Effect;
 use crate::keys::KeyPress;
 use crate::niri::ipc::NiriAction;
@@ -56,6 +57,8 @@ pub enum LauncherMsg {
         row: usize,
         action: usize,
     },
+    /// Execute a resolved target directly (stable across result list reorders).
+    Execute(Run),
     Scope(Scope),
     /// Copy the calculation's result.
     Copy,
@@ -122,6 +125,7 @@ impl State {
         match message {
             LauncherMsg::Key(press) => self.key(&press, state),
             LauncherMsg::Run { row, action } => self.run(row, action, state),
+            LauncherMsg::Execute(run) => run_effects(run, state),
             LauncherMsg::Scope(scope) => {
                 self.scope = scope;
                 self.select(0);

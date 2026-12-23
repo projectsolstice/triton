@@ -129,7 +129,12 @@ impl State {
 
 pub(crate) fn card(view: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Card {
     let theme = &state.theme;
-    let height = (ctx.logical_size.1 as f32 - metric::popover::TOP - metric::bar::SIDE).max(0.0);
+    let bottom = if state.prefs.dock_mode == crate::state::DockMode::Pinned {
+        metric::dock::PINNED_EXCLUSIVE as f32 + metric::bar::SIDE
+    } else {
+        metric::bar::SIDE
+    };
+    let height = (ctx.logical_size.1 as f32 - metric::popover::TOP - bottom).max(0.0);
     let width = m::WIDTH;
     let inner = width - 2.0 * m::PAD;
     let dnd = state.inbox.dnd;
@@ -341,21 +346,24 @@ fn group_header(
     ))
 }
 
+fn notice_app_or_default(app: &str, state: &ShellState) -> crate::notice_apps::NoticeApp {
+    state
+        .notice_apps
+        .get(app)
+        .cloned()
+        .unwrap_or_else(|| crate::notice_apps::NoticeApp {
+            name: app.to_owned(),
+            enabled: true,
+            banners: true,
+            history: true,
+            urgency: None,
+        })
+}
+
 /// What can be done about an application's notifications, under its name.
 fn app_menu(app: &str, state: &ShellState) -> Element<ShellMessage> {
     let theme = &state.theme;
-    let held =
-        state
-            .notice_apps
-            .get(app)
-            .cloned()
-            .unwrap_or_else(|| crate::notice_apps::NoticeApp {
-                name: app.to_owned(),
-                enabled: true,
-                banners: true,
-                history: true,
-                urgency: None,
-            });
+    let held = notice_app_or_default(app, state);
     let option = |what: &str, label: String, change: fn(&mut crate::notice_apps::NoticeApp)| {
         let mut next = held.clone();
         change(&mut next);
@@ -443,7 +451,7 @@ fn group(
         let note = with_context_menu(
             card::card(entry, place, state, ctx),
             NodeKey::named(&format!("notes-ctx-{id}")),
-            224.0,
+            triton_kit::metric::menu::WIDTH,
             card_context_menu(id, app, state),
             ctx.state,
             &state.theme,
@@ -488,18 +496,7 @@ fn card_context_menu(id: u32, app: &str, state: &ShellState) -> Vec<MenuEntry<Sh
         ..MenuItem::default()
     })];
     if app != "System" {
-        let held =
-            state
-                .notice_apps
-                .get(app)
-                .cloned()
-                .unwrap_or_else(|| crate::notice_apps::NoticeApp {
-                    name: app.to_owned(),
-                    enabled: true,
-                    banners: true,
-                    history: true,
-                    urgency: None,
-                });
+        let held = notice_app_or_default(app, state);
         let mut toggle_banners = held.clone();
         toggle_banners.banners = !toggle_banners.banners;
         let mut turn_off = held;

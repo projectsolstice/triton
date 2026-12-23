@@ -16,7 +16,7 @@ const QUICK_ACTIONS: [&str; 2] = ["new-window", "new-private-window"];
 
 /// A shell action offered in the launcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ShellCommand {
+pub enum ShellCommand {
     Session(SessionAction),
     NightLight(bool),
     ToggleTheme,
@@ -28,7 +28,7 @@ pub(crate) enum ShellCommand {
 
 /// What choosing an action does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Run {
+pub enum Run {
     FocusWindow(u64),
     CloseWindow(u64),
     /// Launch an app, or one of its desktop actions.
@@ -81,6 +81,20 @@ pub(crate) struct Row {
     pub actions: Vec<Action>,
     /// The second likeliest action, as an index into `actions`.
     pub quick: Option<usize>,
+}
+
+impl Row {
+    /// Stable identity for widget-local state (e.g. context menus) so open
+    /// menus follow the same app/window/command even if results reorder.
+    pub(crate) fn stable_id(&self) -> String {
+        match self.actions.first().map(|a| &a.run) {
+            Some(Run::App(id, _)) => format!("app-{id}"),
+            Some(Run::FocusWindow(id) | Run::CloseWindow(id)) => format!("win-{id}"),
+            Some(Run::PinToDock(id) | Run::UnpinFromDock(id)) => format!("dock-{id}"),
+            Some(Run::Shell(line)) => format!("sh-{line}"),
+            _ => format!("cmd-{}", self.title),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

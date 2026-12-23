@@ -236,7 +236,7 @@ fn entry_row(
             key: NodeKey::named(&format!("clip-ctx-copy-{id}")),
             icon: Some(Icon::ContentCopy),
             label: "Copy".to_owned(),
-            shortcut: Some("Ctrl+C".to_owned()),
+            shortcut: Some("Shift+Enter".to_owned()),
             on_click: Some(send(ClipMsg::Use { id, paste: false })),
             ..MenuItem::default()
         }),
@@ -264,7 +264,7 @@ fn entry_row(
     with_context_menu(
         row_el,
         NodeKey::named(&format!("clip-ctx-{id}")),
-        200.0,
+        triton_kit::metric::menu::WIDTH,
         menu_entries,
         ctx.state,
         theme,

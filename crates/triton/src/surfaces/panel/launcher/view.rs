@@ -316,36 +316,29 @@ fn choices(
         .collect()
 }
 
-fn context_menu_entries(result: &Row, at: usize) -> Vec<MenuEntry<ShellMessage>> {
+fn context_menu_entries(result: &Row, stable: &str) -> Vec<MenuEntry<ShellMessage>> {
     let mut entries = Vec::new();
     let mut separated = false;
     for (index, action) in result.actions.iter().enumerate() {
-        let is_secondary = matches!(
-            action.run,
-            Run::PinToDock(_) | Run::UnpinFromDock(_) | Run::CloseWindow(_)
-        );
+        let (is_secondary, glyph, danger) = match &action.run {
+            Run::App(_, None) | Run::FocusWindow(_) | Run::Command(_) | Run::Shell(_) => {
+                (false, Some(Icon::OpenInNew), false)
+            }
+            Run::App(_, Some(_)) => (false, Some(Icon::Apps), false),
+            Run::PinToDock(_) | Run::UnpinFromDock(_) => (true, Some(Icon::PushPin), false),
+            Run::CloseWindow(_) => (true, Some(Icon::Close), true),
+        };
         if is_secondary && !separated && !entries.is_empty() {
             entries.push(MenuEntry::Separator);
             separated = true;
         }
-        let (glyph, danger) = match &action.run {
-            Run::App(_, None) | Run::FocusWindow(_) | Run::Command(_) | Run::Shell(_) => {
-                (Some(Icon::OpenInNew), false)
-            }
-            Run::App(_, Some(_)) => (Some(Icon::Apps), false),
-            Run::PinToDock(_) | Run::UnpinFromDock(_) => (Some(Icon::PushPin), false),
-            Run::CloseWindow(_) => (Some(Icon::Close), true),
-        };
         entries.push(MenuEntry::Item(MenuItem {
-            key: NodeKey::named(&format!("launcher-ctx-{at}-{index}")),
+            key: NodeKey::named(&format!("launcher-ctx-{stable}-{index}")),
             icon: glyph,
             label: action.label.clone(),
             shortcut: (index == 0).then(|| "Enter".to_owned()),
             danger,
-            on_click: Some(send(LauncherMsg::Run {
-                row: at,
-                action: index,
-            })),
+            on_click: Some(send(LauncherMsg::Execute(action.run.clone()))),
             ..MenuItem::default()
         }));
     }
@@ -362,6 +355,7 @@ fn top_hit(
 ) -> Element<ShellMessage> {
     let theme = &state.theme;
     let ink = theme.scheme.on_primary_container;
+    let stable = result.stable_id();
     let mut card = col()
         .id(NodeKey::named(&format!("launcher-result-{at}")))
         .w(m::TOP_HIT)
@@ -420,11 +414,12 @@ fn top_hit(
                     .child_opt(quick),
             )
     };
+    let ctx_key = NodeKey::named(&format!("launcher-ctx-{stable}"));
     with_context_menu(
-        card,
-        NodeKey::named(&format!("launcher-ctx-{at}")),
-        220.0,
-        context_menu_entries(result, at),
+        box_().id(ctx_key).child(card),
+        ctx_key,
+        triton_kit::metric::menu::WIDTH,
+        context_menu_entries(result, &stable),
         ctx.state,
         theme,
     )
@@ -449,6 +444,7 @@ fn result_row(
         None => (!result.subtitle.is_empty())
             .then(|| text(result.subtitle.clone(), TypeStyle::BODY_S, sub).truncate()),
     };
+    let stable = result.stable_id();
     let row_el = picker_row(
         theme,
         PickerRow {
@@ -461,11 +457,12 @@ fn result_row(
             on_click: Some(send(LauncherMsg::Run { row: at, action: 0 })),
         },
     );
+    let ctx_key = NodeKey::named(&format!("launcher-ctx-{stable}"));
     with_context_menu(
-        row_el,
-        NodeKey::named(&format!("launcher-ctx-{at}")),
-        220.0,
-        context_menu_entries(result, at),
+        box_().id(ctx_key).w_full().child(row_el),
+        ctx_key,
+        triton_kit::metric::menu::WIDTH,
+        context_menu_entries(result, &stable),
         ctx.state,
         theme,
     )
