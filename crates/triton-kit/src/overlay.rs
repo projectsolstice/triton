@@ -8,7 +8,9 @@ use triton_design::material::Material;
 use triton_design::shape::{SIZE, nested};
 use triton_design::typography::TypeStyle;
 use triton_engine::style::Edges;
-use triton_engine::ui::{ClickHandler, Element, NodeKey, box_, icon, row, text};
+use triton_engine::ui::{
+    ClickHandler, Element, NodeKey, OverlayPlacement, OverlaySpec, box_, icon, row, text,
+};
 
 use crate::surface::{Orientation, divider, panel};
 
@@ -107,6 +109,27 @@ pub fn menu<M: 'static>(theme: &Theme, spec: Menu<M>) -> Element<M> {
         .p(Edges::all(MENU_PAD))
         .input_opaque()
         .children(menu_rows(theme, spec.entries))
+}
+
+/// Attach an engine-anchored [`menu`] popover to `trigger` via
+/// [`OverlaySpec::popover`]. When `open` is `false`, returns `trigger`
+/// unchanged; when `true`, renders the menu on `OverlayLayer::Popover`
+/// anchored to `trigger` with automatic viewport flip/clamp and outside-click
+/// / `Esc` dismissal.
+pub fn with_popover_menu<M: 'static>(
+    trigger: Element<M>,
+    open: bool,
+    placement: OverlayPlacement,
+    spec: Menu<M>,
+    on_dismiss: impl Into<ClickHandler<M>>,
+    theme: &Theme,
+) -> Element<M> {
+    if !open {
+        return trigger;
+    }
+    let panel = menu(theme, spec);
+    let overlay = OverlaySpec::popover(placement, panel).on_dismiss(on_dismiss);
+    trigger.portal(overlay)
 }
 
 /// A [`menu`]'s rows without its panel, for a card that holds a menu among

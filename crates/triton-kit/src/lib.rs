@@ -79,7 +79,7 @@ pub use navigation::{
     SplitSidebarEntry, SplitView, navigation_view, split_nav_item, split_section_header,
     split_view, split_view_show_sidebar,
 };
-pub use overlay::{Menu, MenuEntry, MenuItem, menu, menu_rows};
+pub use overlay::{Menu, MenuEntry, MenuItem, menu, menu_rows, with_popover_menu};
 pub use picker::{PickerRow, picker_disc, picker_row};
 pub use power_menu::{PowerCellTone, PowerItem, power_menu};
 pub use preferences::{

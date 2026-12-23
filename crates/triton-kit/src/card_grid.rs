@@ -45,6 +45,9 @@ pub struct CollectionCard<M> {
     /// Quick action buttons revealed in a frosted `Material::Glass` pill on
     /// card hover or keyboard focus (progressive disclosure — quiet at rest).
     pub hover_actions: Vec<Element<M>>,
+    /// Keep `hover_actions` visible even when not hovered (e.g. while an
+    /// anchored popover menu inside the pill is open).
+    pub keep_actions_visible: bool,
     pub selected: bool,
     pub on_click: Option<ClickHandler<M>>,
 }
@@ -62,6 +65,7 @@ impl<M> CollectionCard<M> {
             preview_tint: None,
             preview_height: DEFAULT_PREVIEW_HEIGHT,
             hover_actions: Vec::new(),
+            keep_actions_visible: false,
             selected: false,
             on_click: None,
         }
@@ -116,6 +120,12 @@ impl<M> CollectionCard<M> {
     }
 
     #[must_use]
+    pub fn keep_actions_visible(mut self, keep: bool) -> Self {
+        self.keep_actions_visible = keep;
+        self
+    }
+
+    #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
@@ -156,7 +166,8 @@ pub fn collection_card<M: 'static>(
     };
 
     let revealed = !spec.hover_actions.is_empty()
-        && (ctx.interaction.is_hovered_within(spec.key)
+        && (spec.keep_actions_visible
+            || ctx.interaction.is_hovered_within(spec.key)
             || ctx.interaction.is_focused_within(spec.key));
 
     let preview_plate = if let Some(custom) = spec.preview {

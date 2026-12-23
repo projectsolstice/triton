@@ -643,6 +643,7 @@ pub struct Toast<M> {
     pub id: u64,
     pub message: String,
     pub icon: Option<Icon>,
+    pub tone: StatusTone,
     pub action_label: Option<String>,
     pub on_action: Option<ClickHandler<M>>,
     pub timeout: Duration,
@@ -657,6 +658,7 @@ impl<M> Toast<M> {
             id: 0,
             message: message.into(),
             icon: None,
+            tone: StatusTone::Accent,
             action_label: None,
             on_action: None,
             timeout: TOAST_DEFAULT_TIMEOUT,
@@ -669,6 +671,12 @@ impl<M> Toast<M> {
     #[must_use]
     pub fn icon(mut self, glyph: Icon) -> Self {
         self.icon = Some(glyph);
+        self
+    }
+
+    #[must_use]
+    pub fn tone(mut self, tone: StatusTone) -> Self {
+        self.tone = tone;
         self
     }
 
@@ -985,11 +993,14 @@ pub fn with_toast_overlay<M: 'static>(
             row()
                 .items_center()
                 .gap(SPACE[2])
-                .child_opt(
-                    toast
-                        .icon
-                        .map(|g| icon(g, IconStyle::Filled, SIZE.icon_m, s.primary)),
-                )
+                .child_opt(toast.icon.map(|g| {
+                    let ink = match toast.tone {
+                        StatusTone::Accent => s.primary,
+                        StatusTone::Error => s.error,
+                        StatusTone::Neutral => s.on_surface_variant,
+                    };
+                    icon(g, IconStyle::Filled, SIZE.icon_m, ink)
+                }))
                 .child(text(toast.message.clone(), TypeStyle::BODY_M, s.on_surface))
                 .child_opt(action_el)
                 .child(close_btn),

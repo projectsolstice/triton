@@ -12,7 +12,9 @@ use crate::surface::{
     Orientation, ScrollArea, ScrollAreaOptions, ScrollExtent, divider, scroll_area,
 };
 use crate::theme::{MaterialExt, StateLayerExt};
-use crate::toolbar::{HeaderBar, ToolbarStyle, ToolbarView, header_bar, toolbar_view};
+use crate::toolbar::{
+    FullscreenChrome, HeaderBar, ToolbarStyle, ToolbarView, header_bar, toolbar_view,
+};
 use crate::{ButtonSize, ButtonTone, IconButton, Theme, icon_button};
 use triton_design::color::Color;
 use triton_design::icon::{Icon, IconStyle};
@@ -572,9 +574,14 @@ pub struct NavigationView<M> {
     pub subtitle: Option<String>,
     pub depth: usize,
     pub can_pop: bool,
+    pub pop_on_escape: bool,
     pub density: Density,
     pub show_window_controls: bool,
+    pub toolbar_style: ToolbarStyle,
+    pub fullscreen_chrome: FullscreenChrome,
     pub scroll_key: Option<NodeKey>,
+    pub header_start: Vec<Element<M>>,
+    pub header_center: Option<Element<M>>,
     pub header_end: Vec<Element<M>>,
     pub content: Element<M>,
     pub on_pop: ClickHandler<M>,
@@ -594,9 +601,14 @@ impl<M> NavigationView<M> {
             subtitle: None,
             depth: depth.max(1),
             can_pop: depth > 1,
+            pop_on_escape: true,
             density: Density::Default,
             show_window_controls: false,
+            toolbar_style: ToolbarStyle::Flat,
+            fullscreen_chrome: FullscreenChrome::AutoHide,
             scroll_key: None,
+            header_start: Vec::new(),
+            header_center: None,
             header_end: Vec::new(),
             content,
             on_pop: on_pop.into(),
@@ -606,6 +618,12 @@ impl<M> NavigationView<M> {
     #[must_use]
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    #[must_use]
+    pub fn pop_on_escape(mut self, pop: bool) -> Self {
+        self.pop_on_escape = pop;
         self
     }
 
@@ -622,8 +640,32 @@ impl<M> NavigationView<M> {
     }
 
     #[must_use]
+    pub fn toolbar_style(mut self, style: ToolbarStyle) -> Self {
+        self.toolbar_style = style;
+        self
+    }
+
+    #[must_use]
+    pub fn fullscreen_chrome(mut self, chrome: FullscreenChrome) -> Self {
+        self.fullscreen_chrome = chrome;
+        self
+    }
+
+    #[must_use]
     pub fn scroll_key(mut self, scroll_key: impl Into<NodeKey>) -> Self {
         self.scroll_key = Some(scroll_key.into());
+        self
+    }
+
+    #[must_use]
+    pub fn header_start(mut self, item: Element<M>) -> Self {
+        self.header_start.push(item);
+        self
+    }
+
+    #[must_use]
+    pub fn header_center(mut self, center: Element<M>) -> Self {
+        self.header_center = Some(center);
         self
     }
 
@@ -692,6 +734,9 @@ pub fn navigation_view<M: 'static>(
     if let Some(sub) = spec.subtitle {
         hb = hb.subtitle(sub);
     }
+    if let Some(center) = spec.header_center {
+        hb = hb.center(center);
+    }
     if spec.can_pop {
         hb = hb.start(icon_button(
             theme,
@@ -705,6 +750,9 @@ pub fn navigation_view<M: 'static>(
                 ..IconButton::default()
             },
         ));
+    }
+    for item in spec.header_start {
+        hb = hb.start(item);
     }
     for item in spec.header_end {
         hb = hb.end(item);
@@ -721,7 +769,8 @@ pub fn navigation_view<M: 'static>(
         .child(spec.content);
 
     let mut tb = ToolbarView::new(key.child("toolbar"), animated_body)
-        .style(ToolbarStyle::Flat)
+        .style(spec.toolbar_style)
+        .fullscreen_chrome(spec.fullscreen_chrome)
         .top_bar(top_bar);
     if let Some(sk) = spec.scroll_key {
         tb = tb.scroll_key(sk);
@@ -736,12 +785,13 @@ pub fn navigation_view<M: 'static>(
         .child(toolbar_view(theme, ctx, tb));
     if spec.can_pop {
         let pop_alt = spec.on_pop.clone();
-        let pop_esc = spec.on_pop.clone();
-        let pop_mouse = spec.on_pop;
+        let pop_mouse = spec.on_pop.clone();
         root = root
             .shortcut(Shortcut::alt(Key::Left), pop_alt)
-            .shortcut(Shortcut::plain(Key::Escape), pop_esc)
             .on_back_click(pop_mouse);
+        if spec.pop_on_escape {
+            root = root.shortcut(Shortcut::plain(Key::Escape), spec.on_pop);
+        }
     }
     root
 }
