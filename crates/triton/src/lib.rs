@@ -82,6 +82,7 @@ pub mod testing {
     pub use crate::surfaces::panel::auth::AuthMsg;
     pub use crate::surfaces::panel::centre::{CentreMsg, CentreView};
     pub use crate::surfaces::panel::clipboard::{ClipFilter, ClipMsg};
+    pub use crate::surfaces::panel::global_shortcuts::GlobalShortcutsMsg;
     pub use crate::surfaces::panel::keep_display::TrialMsg;
     pub use crate::surfaces::panel::launcher::Scope;
     pub use crate::surfaces::panel::quick_settings::{Page, QsMessage};

@@ -470,7 +470,7 @@ impl TritonShell {
             SettingsMsg::PowerProfile(profile) => {
                 self.send(triton_services::Command::SetPowerProfile(profile), now)
             }
-            SettingsMsg::Shortcut(msg) => self.update_shortcuts(msg),
+            SettingsMsg::Shortcut(msg) => self.update_shortcuts(msg, now),
             SettingsMsg::Keyboard(msg) => self.update_keyboard(msg, now),
             SettingsMsg::Network(msg) => {
                 let network = &self.state.system.network;

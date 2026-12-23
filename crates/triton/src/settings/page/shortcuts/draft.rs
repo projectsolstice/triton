@@ -9,8 +9,28 @@ use crate::niri::shortcuts::{
     Bind, Category, Config, Entry, Origin, TRITON_ACTIONS, chord_key, is_one_action, key_id,
     remove_bind, set_bind,
 };
+use crate::surfaces::panel::global_shortcuts::{
+    ConflictScope, GlobalChord, conflict_label_raw, interpret_global_chord,
+};
 use triton_engine::{Chord, Key};
 use triton_kit::TextInputState;
+use triton_services::GlobalShortcutApp;
+
+/// Identifies one saved GlobalShortcuts portal binding (`app_id` + `shortcut_id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalShortcutKey {
+    pub app_id: String,
+    pub shortcut_id: String,
+}
+
+/// A newly recorded app global shortcut that conflicts with an existing binding
+/// and waits for the user to confirm or cancel before persisting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingGlobalConflict {
+    pub key: GlobalShortcutKey,
+    pub trigger: String,
+    pub conflict: String,
+}
 
 /// Which text field of the page or modal a key went to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +101,25 @@ pub enum ShortcutMsg {
     CancelResetAll,
     /// Confirm resetting all shortcuts to defaults.
     ConfirmResetAll,
+    /// Open or close the App shortcuts (GlobalShortcuts portal) sub-page.
+    OpenGlobalApps(bool),
+    /// Start recording a trigger for a saved app global shortcut.
+    RecordGlobal(GlobalShortcutKey),
+    /// Set (clear or reset) triggers for a saved app global shortcut.
+    SetGlobalTriggers {
+        key: GlobalShortcutKey,
+        triggers: Vec<String>,
+    },
+    /// Commit a conflicting global shortcut trigger after warning the user.
+    ConfirmGlobalConflict,
+    /// Discard a pending conflicting global shortcut trigger.
+    CancelGlobalConflict,
+    /// Open the destructive confirmation dialog to remove all shortcuts for an app.
+    RequestRemoveGlobalApp(String),
+    /// Dismiss the remove-app confirmation dialog.
+    CancelRemoveGlobalApp,
+    /// Confirm removing all global shortcuts for the chosen app.
+    ConfirmRemoveGlobalApp,
 }
 
 /// Extract the shell command string from `spawn-sh "..."` if present.
@@ -259,6 +298,7 @@ impl Form {
 pub enum Target {
     Move(Box<Entry>),
     Form,
+    GlobalShortcut(GlobalShortcutKey),
 }
 
 /// Keys that already do something, and what is waiting for them.
@@ -277,10 +317,15 @@ pub struct Draft {
     pub filter: TextInputState,
     /// Active category filter (`None` = All).
     pub category: Option<Category>,
+    /// Whether the App shortcuts (GlobalShortcuts portal) sub-page is open.
+    pub global_apps_open: bool,
     pub form: Option<Form>,
     pub recording: Option<Target>,
     pub taken: Option<Taken>,
+    pub pending_global_conflict: Option<PendingGlobalConflict>,
     pub confirm_reset_all: bool,
+    /// App ID awaiting confirmation to remove all its global shortcuts.
+    pub confirm_remove_app: Option<String>,
 }
 
 fn field_key(press: &KeyPress, field: &mut TextInputState) {
@@ -292,17 +337,27 @@ fn field_key(press: &KeyPress, field: &mut TextInputState) {
 }
 
 impl Draft {
-    /// Whether a sub-page (category or shortcut editor) or confirmation modal is open.
+    /// Whether a sub-page (category, app shortcuts, or editor) or confirmation modal is open.
     pub fn in_subpage_or_modal(&self) -> bool {
-        self.confirm_reset_all || self.form.is_some() || self.category.is_some()
+        self.confirm_reset_all
+            || self.confirm_remove_app.is_some()
+            || self.form.is_some()
+            || self.global_apps_open
+            || self.category.is_some()
     }
 
-    /// Step back one level (confirmation -> list, editor -> category/list, category -> list).
+    /// Step back one level (confirmation -> list, editor -> category/list, subpage -> list).
     pub fn step_back(&mut self) {
-        if self.confirm_reset_all {
+        if self.confirm_remove_app.is_some() {
+            self.confirm_remove_app = None;
+        } else if self.confirm_reset_all {
             self.confirm_reset_all = false;
         } else if self.form.is_some() {
             self.done();
+        } else if self.global_apps_open {
+            self.recording = None;
+            self.pending_global_conflict = None;
+            self.global_apps_open = false;
         } else if self.category.is_some() {
             self.category = None;
         }
@@ -312,6 +367,9 @@ impl Draft {
     pub fn leave_subpage(&mut self) {
         self.done();
         self.confirm_reset_all = false;
+        self.confirm_remove_app = None;
+        self.pending_global_conflict = None;
+        self.global_apps_open = false;
         self.category = None;
     }
 
@@ -325,16 +383,17 @@ impl Draft {
         self.form.as_ref().is_some_and(Form::ready) && !self.has_fixed_conflict()
     }
 
-    /// Take a choice; the new set of binds, if it makes any change.
+    /// Take a choice; returns any updated niri binds and/or GlobalShortcuts service command.
     pub fn update(
         &mut self,
         msg: ShortcutMsg,
         config: &Config,
         triton_binds: &[Bind],
-    ) -> Option<Vec<Bind>> {
+    ) -> (Option<Vec<Bind>>, Option<triton_services::Command>) {
         let entries = config.listing(triton_binds);
         let find = |key: &str| entries.iter().find(|e| key_id(&e.bind.key) == key_id(key));
         let mut next = triton_binds.to_vec();
+        let mut service = None;
         match msg {
             ShortcutMsg::Typed(field, press) => {
                 let target = match (field, &mut self.form) {
@@ -345,7 +404,7 @@ impl Draft {
                         &mut form.name
                     }
                     (Field::Command, Some(form)) => &mut form.command,
-                    _ => return None,
+                    _ => return (None, None),
                 };
                 field_key(&press, target);
             }
@@ -437,10 +496,14 @@ impl Draft {
             }
             ShortcutMsg::Save => {
                 if self.has_fixed_conflict() {
-                    return None;
+                    return (None, None);
                 }
-                let form = self.form.as_ref()?;
-                let bind = form.build_bind()?;
+                let Some(form) = self.form.as_ref() else {
+                    return (None, None);
+                };
+                let Some(bind) = form.build_bind() else {
+                    return (None, None);
+                };
                 let editing = form.editing_key.clone();
                 set_bind(&mut next, bind, editing.as_deref());
                 self.done();
@@ -459,7 +522,9 @@ impl Draft {
                 self.recording = None;
             }
             ShortcutMsg::Replace => {
-                let taken = self.taken.as_ref().filter(|t| t.fixed.is_none())?;
+                let Some(taken) = self.taken.as_ref().filter(|t| t.fixed.is_none()) else {
+                    return (None, None);
+                };
                 if let Some(form) = &self.form {
                     if let Some(bind) = form.build_bind() {
                         let editing = form.editing_key.clone();
@@ -469,7 +534,9 @@ impl Draft {
                         self.taken = None;
                     }
                 } else {
-                    let bind = taken.bind.clone()?;
+                    let Some(bind) = taken.bind.clone() else {
+                        return (None, None);
+                    };
                     let was_key = taken.was.as_deref().map(|w| w.bind.key.clone());
                     set_bind(&mut next, bind, was_key.as_deref());
                     self.done();
@@ -509,8 +576,61 @@ impl Draft {
                 self.done();
                 self.confirm_reset_all = false;
             }
+            ShortcutMsg::OpenGlobalApps(open) => {
+                self.recording = None;
+                self.taken = None;
+                self.pending_global_conflict = None;
+                self.global_apps_open = open;
+            }
+            ShortcutMsg::RecordGlobal(key) => {
+                self.taken = None;
+                self.pending_global_conflict = None;
+                self.recording = Some(Target::GlobalShortcut(key));
+            }
+            ShortcutMsg::SetGlobalTriggers { key, triggers } => {
+                if matches!(&self.recording, Some(Target::GlobalShortcut(cur)) if cur == &key) {
+                    self.recording = None;
+                }
+                if self
+                    .pending_global_conflict
+                    .as_ref()
+                    .is_some_and(|p| p.key == key)
+                {
+                    self.pending_global_conflict = None;
+                }
+                service = Some(triton_services::Command::GlobalShortcutsSetTriggers {
+                    app_id: key.app_id,
+                    shortcut_id: key.shortcut_id,
+                    triggers,
+                });
+            }
+            ShortcutMsg::ConfirmGlobalConflict => {
+                if let Some(pending) = self.pending_global_conflict.take() {
+                    service = Some(triton_services::Command::GlobalShortcutsSetTriggers {
+                        app_id: pending.key.app_id,
+                        shortcut_id: pending.key.shortcut_id,
+                        triggers: vec![pending.trigger],
+                    });
+                }
+            }
+            ShortcutMsg::CancelGlobalConflict => {
+                self.pending_global_conflict = None;
+            }
+            ShortcutMsg::RequestRemoveGlobalApp(app_id) => {
+                self.recording = None;
+                self.pending_global_conflict = None;
+                self.confirm_remove_app = Some(app_id);
+            }
+            ShortcutMsg::CancelRemoveGlobalApp => {
+                self.confirm_remove_app = None;
+            }
+            ShortcutMsg::ConfirmRemoveGlobalApp => {
+                if let Some(app_id) = self.confirm_remove_app.take() {
+                    service = Some(triton_services::Command::GlobalShortcutsRemoveApp(app_id));
+                }
+            }
         }
-        (next != triton_binds).then_some(next)
+        ((next != triton_binds).then_some(next), service)
     }
 
     fn done(&mut self) {
@@ -525,22 +645,85 @@ impl Draft {
         chord: &Chord,
         config: &Config,
         triton_binds: &[Bind],
-    ) -> Option<Vec<Bind>> {
+        saved_global_apps: &[GlobalShortcutApp],
+        app_name: impl Fn(&str) -> String,
+    ) -> (Option<Vec<Bind>>, Option<triton_services::Command>) {
+        if let Some(Target::GlobalShortcut(key)) = self.recording.clone() {
+            return match interpret_global_chord(chord) {
+                GlobalChord::Cancel => {
+                    self.recording = None;
+                    (None, None)
+                }
+                GlobalChord::Ignore => (None, None),
+                GlobalChord::Trigger(trigger) => {
+                    self.recording = None;
+                    let peers: Vec<(&str, &str, &[String])> = saved_global_apps
+                        .iter()
+                        .find(|a| a.app_id == key.app_id)
+                        .map(|a| {
+                            a.shortcuts
+                                .iter()
+                                .map(|s| {
+                                    (s.id.as_str(), s.description.as_str(), s.triggers.as_slice())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let scope = ConflictScope {
+                        niri_binds: config,
+                        triton_binds,
+                        saved_apps: saved_global_apps,
+                        peers: &peers,
+                    };
+                    if let Some(conflict) = conflict_label_raw(
+                        &trigger,
+                        &key.app_id,
+                        &key.shortcut_id,
+                        &scope,
+                        app_name,
+                    ) {
+                        self.pending_global_conflict = Some(PendingGlobalConflict {
+                            key,
+                            trigger,
+                            conflict,
+                        });
+                        (None, None)
+                    } else {
+                        self.pending_global_conflict = None;
+                        (
+                            None,
+                            Some(triton_services::Command::GlobalShortcutsSetTriggers {
+                                app_id: key.app_id,
+                                shortcut_id: key.shortcut_id,
+                                triggers: vec![trigger],
+                            }),
+                        )
+                    }
+                }
+            };
+        }
+
         let held = chord.modifiers;
         let plain = !(held.logo || held.ctrl || held.alt || held.shift);
         if plain && matches!(chord.key.as_str(), "Escape" | "BackSpace") {
             self.recording = None;
-            return None;
+            return (None, None);
         }
         // Not a usable shortcut: keep listening.
-        let key = chord_key(chord)?;
-        let target = self.recording.take()?;
+        let Some(key) = chord_key(chord) else {
+            return (None, None);
+        };
+        let Some(target) = self.recording.take() else {
+            return (None, None);
+        };
         let entries = config.listing(triton_binds);
         let same = |a: &str, b: &str| key_id(a) == key_id(b);
 
         match target {
             Target::Form => {
-                let form = self.form.as_mut()?;
+                let Some(form) = self.form.as_mut() else {
+                    return (None, None);
+                };
                 form.key = Some(key.clone());
                 let editing = form.editing_key.as_deref();
                 let holder = entries.iter().find(|e| {
@@ -561,7 +744,7 @@ impl Draft {
                 } else {
                     self.taken = None;
                 }
-                None
+                (None, None)
             }
             Target::Move(entry) => {
                 let mut bind = entry.bind.clone();
@@ -581,13 +764,14 @@ impl Draft {
                         bind: Some(bind),
                         was: Some(entry),
                     });
-                    return None;
+                    return (None, None);
                 }
                 let mut next = triton_binds.to_vec();
                 set_bind(&mut next, bind, Some(entry.bind.key.as_str()));
                 self.done();
-                (next != triton_binds).then_some(next)
+                ((next != triton_binds).then_some(next), None)
             }
+            Target::GlobalShortcut(_) => (None, None),
         }
     }
 }
@@ -630,6 +814,15 @@ mod tests {
         }
     }
 
+    fn send_chord(
+        draft: &mut Draft,
+        c: &Chord,
+        config: &Config,
+        binds: &[Bind],
+    ) -> (Option<Vec<Bind>>, Option<triton_services::Command>) {
+        draft.chord(c, config, binds, &[], str::to_owned)
+    }
+
     #[test]
     fn add_modal_command_conflict_and_replace() {
         let (config, defaults) = (Config::default(), default_binds());
@@ -640,13 +833,17 @@ mod tests {
         typed(&mut draft, Field::Command, "foot");
         draft.update(ShortcutMsg::Record, &config, &defaults);
         assert_eq!(draft.recording, Some(Target::Form));
-        assert_eq!(draft.chord(&chord("x"), &config, &defaults), None);
+        assert_eq!(
+            send_chord(&mut draft, &chord("x"), &config, &defaults).0,
+            None
+        );
         assert_eq!(
             draft.taken.as_ref().map(|t| t.by.as_str()),
             Some("Power Menu")
         );
         let next = draft
             .update(ShortcutMsg::Replace, &config, &defaults)
+            .0
             .expect("replaced");
         assert_eq!(bound(&next, "Super+X").as_deref(), Some("Term"));
         assert!(draft.form.is_none());
@@ -685,10 +882,14 @@ mod tests {
         draft.update(ShortcutMsg::Repeat(Some(false)), &config, &defaults);
         draft.update(ShortcutMsg::Cooldown(Some(150)), &config, &defaults);
         draft.update(ShortcutMsg::Record, &config, &defaults);
-        assert_eq!(draft.chord(&chord("p"), &config, &defaults), None);
+        assert_eq!(
+            send_chord(&mut draft, &chord("p"), &config, &defaults).0,
+            None
+        );
         assert!(draft.taken.is_none());
         let next = draft
             .update(ShortcutMsg::Save, &config, &defaults)
+            .0
             .expect("saved");
         let saved = next.iter().find(|b| b.at("Mod+P")).expect("new bind");
         assert_eq!(saved.action, niri_spec.action_kdl);
@@ -708,9 +909,10 @@ mod tests {
         assert_eq!(form.kind, ActionKind::Triton);
 
         draft.update(ShortcutMsg::Record, &config, &defaults);
-        draft.chord(&chord("p"), &config, &defaults);
+        send_chord(&mut draft, &chord("p"), &config, &defaults);
         let next = draft
             .update(ShortcutMsg::Save, &config, &defaults)
+            .0
             .expect("saved");
         assert_eq!(bound(&next, "Mod+P").as_deref(), Some("Power Menu"));
         assert_eq!(bound(&next, "Mod+X"), None);
@@ -740,25 +942,32 @@ mod tests {
 
         // RequestResetAll only opens the confirmation dialog; binds stay untouched.
         assert_eq!(
-            draft.update(ShortcutMsg::RequestResetAll, &config, &custom),
+            draft
+                .update(ShortcutMsg::RequestResetAll, &config, &custom)
+                .0,
             None
         );
         assert!(draft.confirm_reset_all);
 
         // Cancelling leaves binds untouched.
         assert_eq!(
-            draft.update(ShortcutMsg::CancelResetAll, &config, &custom),
+            draft
+                .update(ShortcutMsg::CancelResetAll, &config, &custom)
+                .0,
             None
         );
         assert!(!draft.confirm_reset_all);
 
         // Request + Confirm restores defaults.
         assert_eq!(
-            draft.update(ShortcutMsg::RequestResetAll, &config, &custom),
+            draft
+                .update(ShortcutMsg::RequestResetAll, &config, &custom)
+                .0,
             None
         );
         let restored = draft
             .update(ShortcutMsg::ConfirmResetAll, &config, &custom)
+            .0
             .expect("restored defaults");
         assert!(!draft.confirm_reset_all);
         assert_eq!(restored, default_binds());
@@ -769,7 +978,9 @@ mod tests {
         let (config, defaults) = (Config::default(), default_binds());
         let mut draft = Draft::default();
         draft.update(ShortcutMsg::Move("Super+X".to_owned()), &config, &defaults);
-        let next = draft.chord(&chord("p"), &config, &defaults).expect("moved");
+        let next = send_chord(&mut draft, &chord("p"), &config, &defaults)
+            .0
+            .expect("moved");
         assert_eq!(bound(&next, "Super+P").as_deref(), Some("Power Menu"));
         assert_eq!(bound(&next, "Super+X"), None);
         assert!(draft.recording.is_none());
@@ -781,14 +992,97 @@ mod tests {
         let mut draft = Draft::default();
         draft.update(ShortcutMsg::Add, &config, &defaults);
         assert!(!draft.can_save(), "no key or action yet");
-        assert_eq!(draft.update(ShortcutMsg::Save, &config, &defaults), None);
+        assert_eq!(draft.update(ShortcutMsg::Save, &config, &defaults).0, None);
         draft.update(ShortcutMsg::Record, &config, &defaults);
         assert_eq!(draft.recording, Some(Target::Form));
         let escape = Chord {
             key: "Escape".to_owned(),
             modifiers: Modifiers::default(),
         };
-        assert_eq!(draft.chord(&escape, &config, &defaults), None);
+        assert_eq!(send_chord(&mut draft, &escape, &config, &defaults).0, None);
         assert!(draft.recording.is_none());
+    }
+
+    #[test]
+    fn global_shortcuts_record_conflict_clear_and_remove() {
+        let (config, defaults) = (Config::default(), default_binds());
+        let mut draft = Draft::default();
+        draft.update(ShortcutMsg::OpenGlobalApps(true), &config, &defaults);
+        assert!(draft.global_apps_open);
+
+        let key = GlobalShortcutKey {
+            app_id: "com.discordapp.Discord".to_owned(),
+            shortcut_id: "mute".to_owned(),
+        };
+
+        // Non-conflicting key applies immediately.
+        draft.update(ShortcutMsg::RecordGlobal(key.clone()), &config, &defaults);
+        let (_, cmd) = send_chord(&mut draft, &chord("p"), &config, &defaults);
+        assert_eq!(
+            cmd,
+            Some(triton_services::Command::GlobalShortcutsSetTriggers {
+                app_id: "com.discordapp.Discord".to_owned(),
+                shortcut_id: "mute".to_owned(),
+                triggers: vec!["Super+P".to_owned()],
+            })
+        );
+        assert!(draft.recording.is_none());
+        assert!(draft.pending_global_conflict.is_none());
+
+        // Conflicting key (Mod+X = Power Menu) warns before committing.
+        draft.update(ShortcutMsg::RecordGlobal(key.clone()), &config, &defaults);
+        let (_, conflict_cmd) = send_chord(&mut draft, &chord("x"), &config, &defaults);
+        assert_eq!(conflict_cmd, None);
+        assert!(draft.pending_global_conflict.is_some());
+
+        // Confirming commits the conflicting trigger.
+        let (_, confirmed) = draft.update(ShortcutMsg::ConfirmGlobalConflict, &config, &defaults);
+        assert_eq!(
+            confirmed,
+            Some(triton_services::Command::GlobalShortcutsSetTriggers {
+                app_id: "com.discordapp.Discord".to_owned(),
+                shortcut_id: "mute".to_owned(),
+                triggers: vec!["Super+X".to_owned()],
+            })
+        );
+        assert!(draft.pending_global_conflict.is_none());
+
+        let (_, clear_cmd) = draft.update(
+            ShortcutMsg::SetGlobalTriggers {
+                key,
+                triggers: Vec::new(),
+            },
+            &config,
+            &defaults,
+        );
+        assert_eq!(
+            clear_cmd,
+            Some(triton_services::Command::GlobalShortcutsSetTriggers {
+                app_id: "com.discordapp.Discord".to_owned(),
+                shortcut_id: "mute".to_owned(),
+                triggers: Vec::new(),
+            })
+        );
+
+        let (_, req_remove) = draft.update(
+            ShortcutMsg::RequestRemoveGlobalApp("com.discordapp.Discord".to_owned()),
+            &config,
+            &defaults,
+        );
+        assert_eq!(req_remove, None);
+        assert_eq!(
+            draft.confirm_remove_app.as_deref(),
+            Some("com.discordapp.Discord")
+        );
+
+        let (_, confirm_remove) =
+            draft.update(ShortcutMsg::ConfirmRemoveGlobalApp, &config, &defaults);
+        assert_eq!(
+            confirm_remove,
+            Some(triton_services::Command::GlobalShortcutsRemoveApp(
+                "com.discordapp.Discord".to_owned()
+            ))
+        );
+        assert!(draft.confirm_remove_app.is_none());
     }
 }

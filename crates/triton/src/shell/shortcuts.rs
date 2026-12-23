@@ -51,26 +51,54 @@ impl TritonShell {
         vec![AppCommand::RecordShortcut(None)]
     }
 
-    pub(super) fn update_shortcuts(&mut self, msg: ShortcutMsg) -> Commands {
+    pub(super) fn update_shortcuts(
+        &mut self,
+        msg: ShortcutMsg,
+        now: std::time::Instant,
+    ) -> Commands {
         let was = self.recording();
         let Some(open) = self.state.settings.as_mut() else {
             return Vec::new();
         };
-        let next = open
-            .shortcuts
-            .update(msg, &self.state.niri_binds, &self.state.triton_binds);
-        self.shortcuts_changed(was, next)
+        let (next, service) =
+            open.shortcuts
+                .update(msg, &self.state.niri_binds, &self.state.triton_binds);
+        let mut cmds = self.shortcuts_changed(was, next);
+        if let Some(command) = service {
+            cmds.extend(self.send(command, now));
+        }
+        cmds
     }
 
-    pub(super) fn shortcut_chord(&mut self, chord: &Chord) -> Commands {
+    pub(super) fn shortcut_chord(&mut self, chord: &Chord, now: std::time::Instant) -> Commands {
         let was = self.recording();
+        let apps = &self.state.apps;
+        let app_name = |id: &str| {
+            triton_services::apps::find_by_app_id(apps, id)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| {
+                    let tail = id.rsplit('.').next().unwrap_or(id);
+                    let mut chars = tail.chars();
+                    match chars.next() {
+                        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                        None => id.to_owned(),
+                    }
+                })
+        };
         let Some(open) = self.state.settings.as_mut() else {
             return Vec::new();
         };
-        let next = open
-            .shortcuts
-            .chord(chord, &self.state.niri_binds, &self.state.triton_binds);
+        let (next, service) = open.shortcuts.chord(
+            chord,
+            &self.state.niri_binds,
+            &self.state.triton_binds,
+            &self.state.system.global_shortcuts.apps,
+            app_name,
+        );
         let mut cmds = self.shortcuts_changed(was, next);
+        if let Some(command) = service {
+            cmds.extend(self.send(command, now));
+        }
         cmds.push(AppCommand::RedrawAll);
         cmds
     }
@@ -81,6 +109,16 @@ impl TritonShell {
             None => Vec::new(),
         };
         let recording = self.recording();
+        if recording && !was_recording {
+            // Release any GlobalShortcuts panel recorder so only one surface owns the inhibitor.
+            if let Some(crate::surfaces::panel::Panel {
+                view: crate::surfaces::panel::PanelView::GlobalShortcuts(view),
+                ..
+            }) = self.state.panel.as_mut()
+            {
+                view.recording = None;
+            }
+        }
         if recording != was_recording {
             cmds.push(AppCommand::RecordShortcut(recording.then_some(WINDOW)));
         }

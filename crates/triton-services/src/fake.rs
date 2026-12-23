@@ -235,6 +235,11 @@ pub fn state() -> SystemState {
         weather: Some(initial_weather()),
         places: None,
         tailscale: Some(Box::new(initial_tailscale())),
+        global_shortcuts: crate::model::GlobalShortcutsState {
+            available: true,
+            apps: Vec::new(),
+            prompt: None,
+        },
     }
 }
 
@@ -1292,6 +1297,45 @@ pub fn apply(current: &SystemState, command: &Command, now: SystemTime) -> Vec<U
             auth(&mut next.bluetooth_auth, *serial, None);
             auth(&mut next.drive_auth, *serial, None);
             auth(&mut next.keyring_auth, *serial, None);
+        }
+        Command::GlobalShortcutsSubmit { token, edits } => {
+            if let Some(prompt) = next.global_shortcuts.prompt.take() {
+                if prompt.token == *token {
+                    let shortcuts = crate::global_shortcuts::apply_edits(&prompt.shortcuts, edits);
+                    crate::global_shortcuts::upsert_app(
+                        &mut next.global_shortcuts.apps,
+                        &prompt.app_id,
+                        shortcuts,
+                    );
+                } else {
+                    next.global_shortcuts.prompt = Some(prompt);
+                }
+            }
+        }
+        Command::GlobalShortcutsCancel(token) => {
+            if next
+                .global_shortcuts
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.token == *token)
+            {
+                next.global_shortcuts.prompt = None;
+            }
+        }
+        Command::GlobalShortcutsSetTriggers {
+            app_id,
+            shortcut_id,
+            triggers,
+        } => {
+            let _ = crate::global_shortcuts::set_triggers_in(
+                &mut next.global_shortcuts.apps,
+                app_id,
+                shortcut_id,
+                triggers.clone(),
+            );
+        }
+        Command::GlobalShortcutsRemoveApp(app_id) => {
+            let _ = crate::global_shortcuts::remove_app_in(&mut next.global_shortcuts.apps, app_id);
         }
         Command::TrayOpenMenu(_) | Command::TrayCloseMenu | Command::TrayClick(..) => {
             tray(&mut next, command);

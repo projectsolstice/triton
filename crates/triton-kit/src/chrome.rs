@@ -4,6 +4,8 @@
 
 use crate::MaterialExt;
 use crate::Theme;
+use crate::button::{Button, ButtonTone, IconButton, button, icon_button};
+use crate::feedback::{Tooltip, with_tooltip};
 use crate::metric;
 use crate::theme::StateLayerExt;
 use triton_design::icon::{Icon, IconStyle};
@@ -284,6 +286,110 @@ pub fn keycap<M>(label: impl Into<String>, theme: &Theme) -> Element<M> {
         .smoothing(CORNER_SMOOTHING)
         .border(1.0, on_surface.with_alpha(metric::ink::KEYCAP_OUTLINE))
         .child(text(label, TypeStyle::KEYCAP, on_surface))
+}
+
+/// Trailing controls for viewing and editing one or more keyboard shortcut triggers.
+pub struct ShortcutTriggerControls<M> {
+    pub key: NodeKey,
+    /// Keycap label groups — one inner `Vec<String>` per active trigger.
+    pub triggers: Vec<Vec<String>>,
+    pub recording: bool,
+    /// Tone for Clear / Reset icon-only buttons (`Veil` on Glass/Thick, `Text` on solid).
+    pub icon_tone: ButtonTone,
+    pub on_record: ClickHandler<M>,
+    pub on_stop: ClickHandler<M>,
+    pub on_clear: Option<ClickHandler<M>>,
+    pub on_reset: Option<ClickHandler<M>>,
+}
+
+/// Shared shortcut trigger readout and editing controls (keycaps, recording state,
+/// Set/Change/Cancel, and tooltipped Clear/Reset icon buttons).
+pub fn shortcut_trigger_controls<M: 'static>(
+    spec: ShortcutTriggerControls<M>,
+    theme: &Theme,
+    ctx: &mut triton_engine::ViewContext<'_>,
+) -> Element<M> {
+    let s = &theme.scheme;
+    let mut controls = row().items_center().gap(6.0);
+
+    if spec.recording {
+        controls = controls
+            .child(text("Listening…", TypeStyle::LABEL_M, s.primary))
+            .child(button(
+                theme,
+                ctx.widgets(),
+                Button::new(spec.key.child("stop"), "Cancel")
+                    .tone(ButtonTone::Tonal)
+                    .on_click(spec.on_stop),
+            ));
+        return controls;
+    }
+
+    if spec.triggers.is_empty() {
+        controls = controls.child(text("Not set", TypeStyle::LABEL_M, s.on_surface_variant));
+    } else {
+        for (idx, labels) in spec.triggers.iter().enumerate() {
+            if idx > 0 {
+                controls = controls.child(text(",", TypeStyle::LABEL_M, s.on_surface_variant));
+            }
+            let mut strip = row().items_center().gap(4.0);
+            for label in labels {
+                strip = strip.child(keycap(label, theme));
+            }
+            controls = controls.child(strip);
+        }
+    }
+
+    let edit_label = if spec.triggers.is_empty() {
+        "Set"
+    } else {
+        "Change"
+    };
+    controls = controls.child(button(
+        theme,
+        ctx.widgets(),
+        Button::new(spec.key.child("edit"), edit_label)
+            .tone(ButtonTone::Tonal)
+            .on_click(spec.on_record),
+    ));
+
+    if let Some(on_clear) = spec.on_clear {
+        let clear_key = spec.key.child("clear");
+        let btn = icon_button(
+            theme,
+            ctx.widgets(),
+            IconButton::new(clear_key, Icon::Close)
+                .tone(spec.icon_tone)
+                .on_click(on_clear),
+        );
+        controls = controls.child(with_tooltip(
+            btn,
+            clear_key,
+            Tooltip::new("Clear shortcut"),
+            theme,
+            ctx,
+        ));
+    }
+
+    if let Some(on_reset) = spec.on_reset {
+        let reset_key = spec.key.child("reset");
+        let btn = icon_button(
+            theme,
+            ctx.widgets(),
+            IconButton::new(reset_key, Icon::RestartAlt)
+                .tone(spec.icon_tone)
+                .on_click(on_reset),
+        );
+        controls = controls.child(with_tooltip(
+            btn,
+            reset_key,
+            Tooltip::new("Reset to default"),
+            theme,
+            ctx,
+        ));
+    }
+
+    controls
 }
 
 /// A piece of one key cap: a named key as a glyph, or a word or letter.
