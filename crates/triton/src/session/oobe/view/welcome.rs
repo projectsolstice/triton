@@ -101,11 +101,11 @@ pub(super) fn welcome_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
         },
     );
 
-    let mut body = col().w_full().gap(16.0).child(section(
-        "Language & keyboard",
-        SectionStyle::Group,
-        list_group(ListFill::Container, &app.theme, [lang_row, kb_row]),
+    let mut body = col().w_full().gap(16.0).child(preferences_group(
         &app.theme,
+        PreferencesGroup::new()
+            .title("Language & keyboard")
+            .rows(vec![lang_row, kb_row]),
     ));
 
     if kb_open

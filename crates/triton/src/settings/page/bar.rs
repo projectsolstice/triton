@@ -2,7 +2,7 @@
 
 use crate::metric::settings as m;
 use crate::prefs::REVEAL_DELAYS;
-use crate::settings::blocks::{Elements, Setting, chevron, choice, group, send, toggle};
+use crate::settings::blocks::{Elements, Setting, chevron, choice, group, send, switch_row};
 use crate::settings::{OpenList, SettingsMsg, Subpage};
 use crate::shell::ShellMessage;
 use crate::state::{BarMode, DockMode, ShellState};
@@ -518,11 +518,15 @@ fn readings(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessa
     let items = rows.into_iter().map(|(key, title, caption, on, flip)| {
         let mut next = shown;
         *flip(&mut next) = !on;
-        let control = toggle(key, on, send(SettingsMsg::BarStats(next)), state, ctx);
-        Setting::new(title)
-            .subtitle(caption)
-            .control(control)
-            .build(state)
+        switch_row(
+            key,
+            title,
+            Some(caption),
+            on,
+            SettingsMsg::BarStats(next),
+            state,
+            ctx,
+        )
     });
     group("System readings", items, state)
 }
@@ -624,18 +628,15 @@ fn dock_section(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellM
     let mut rows = vec![mode_row];
     if state.prefs.dock_mode != DockMode::Hidden {
         let on = state.prefs.dock_magnification;
-        rows.push(
-            Setting::new("Hover magnification")
-                .subtitle("Enlarge icons under the pointer in a smooth bell curve")
-                .control(toggle(
-                    "settings-dock-magnification",
-                    on,
-                    send(SettingsMsg::DockMagnification(!on)),
-                    state,
-                    ctx,
-                ))
-                .build(state),
-        );
+        rows.push(switch_row(
+            "settings-dock-magnification",
+            "Hover magnification",
+            Some("Enlarge icons under the pointer in a smooth bell curve"),
+            on,
+            SettingsMsg::DockMagnification(!on),
+            state,
+            ctx,
+        ));
     }
     group("Dock", rows, state)
 }

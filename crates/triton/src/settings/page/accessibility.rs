@@ -4,7 +4,7 @@
 
 use crate::accessibility::{Change, DOUBLE_CLICKS};
 use crate::settings::SettingsMsg;
-use crate::settings::blocks::{Elements, Setting, choice, group, send, switch_row, toggle};
+use crate::settings::blocks::{Elements, Setting, choice, group, switch_row};
 
 use crate::state::ShellState;
 use crate::theme::installed::CURSOR_SIZES;
@@ -66,26 +66,27 @@ pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
         ctx,
     );
     let hover = state.input.hover_focus();
-    let mut hover_row = Setting::new("Activate windows on hover");
-    hover_row = if state.input.hover_focus_theirs() {
-        hover_row.subtitle("Turned on in niri's own configuration")
+    let hover_row = if state.input.hover_focus_theirs() {
+        Setting::new("Activate windows on hover")
+            .subtitle("Turned on in niri's own configuration")
+            .build(state)
     } else {
-        hover_row
-            .subtitle("Place the pointer over a window to focus it")
-            .control(toggle(
-                "settings-a11y-hover",
-                hover,
-                send(SettingsMsg::HoverFocus(!hover)),
-                state,
-                ctx,
-            ))
+        switch_row(
+            "settings-a11y-hover",
+            "Activate windows on hover",
+            Some("Place the pointer over a window to focus it"),
+            hover,
+            SettingsMsg::HoverFocus(!hover),
+            state,
+            ctx,
+        )
     };
     let delays = DOUBLE_CLICKS.map(|ms| {
         let label = format!("{:.2} s", f64::from(ms) / 1000.0);
         (label, ms == a11y.double_click, a(Change::DoubleClick(ms)))
     });
     let pointing = vec![
-        hover_row.build(state),
+        hover_row,
         Setting::new("Double-click delay")
             .subtitle("How quickly two clicks must follow to count as one")
             .below(choice("settings-a11y-double-click", delays, state))

@@ -3,40 +3,17 @@ use super::*;
 pub(super) fn timezone_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
     let s = &app.theme.scheme;
 
-    let ntp_row = list_row(
-        triton_kit::ListRow {
-            key: Some(NodeKey::named("oobe-tz-ntp-row")),
-            selected: false,
-            on_click: Some(ClickHandler::new(|| {
-                OobeMsg::Timezone(TimezoneMsg::ToggleNtp)
-            })),
-            below: None,
-        },
+    let ntp_row = switch_row(
         &app.theme,
-        [
-            icon(
-                Icon::Schedule,
-                IconStyle::Outlined,
-                SIZE.icon_m,
-                s.on_surface,
-            ),
-            list_row_text(
-                "Set time automatically",
-                Some("Synchronize clock from the network"),
-                false,
-                &app.theme,
-            ),
-            switch(
-                triton_kit::Switch {
-                    key: NodeKey::named("oobe-tz-ntp-switch"),
-                    checked: app.timezone.auto_ntp,
-                    disabled: false,
-                },
-                &app.theme,
-                ctx.widgets(),
-                || OobeMsg::Timezone(TimezoneMsg::ToggleNtp),
-            ),
-        ],
+        ctx,
+        SwitchRow::new(
+            NodeKey::named("oobe-tz-ntp-row"),
+            "Set time automatically",
+            app.timezone.auto_ntp,
+            || OobeMsg::Timezone(TimezoneMsg::ToggleNtp),
+        )
+        .subtitle("Synchronize clock from the network")
+        .icon(Icon::Schedule),
     );
 
     let query = app.timezone.tz_search.value.trim().to_ascii_lowercase();
@@ -95,11 +72,9 @@ pub(super) fn timezone_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
     col()
         .w_full()
         .gap(18.0)
-        .child(section(
-            "Clock",
-            SectionStyle::Group,
-            list_group(ListFill::Container, &app.theme, [ntp_row]),
+        .child(preferences_group(
             &app.theme,
+            PreferencesGroup::new().title("Clock").row(ntp_row),
         ))
         .child(section(
             "Time zone",

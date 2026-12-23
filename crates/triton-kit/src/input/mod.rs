@@ -17,12 +17,10 @@ pub use password::{
 pub use search::{SearchField, SearchHeader, search_field, search_header};
 pub use state::{SelectableTextState, TextInputAction, TextInputState};
 
-use crate::surface::panel;
 use crate::{Theme, metric};
 use std::sync::Arc;
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::material::Material;
-use triton_design::shape::{CORNER_SMOOTHING, RADII, SIZE, nested};
+use triton_design::shape::{CORNER_SMOOTHING, RADII, SIZE};
 use triton_design::typography::TypeStyle;
 use triton_engine::ViewContext;
 use triton_engine::style::{Edges, FontSpec, Rgba};
@@ -317,88 +315,80 @@ fn text_area_context_menu<M: 'static>(
     theme: &Theme,
     on_change: Option<Arc<dyn Fn(String) -> M>>,
 ) -> Element<M> {
-    let menu_key = key.child("context-menu");
-    let row_radius = nested(metric::menu::RADIUS, metric::menu::PAD);
-    let hover = theme.scheme.primary.with_alpha(metric::menu::HOVER_ALPHA);
-    let press = theme.scheme.primary.with_alpha(metric::menu::PRESS_ALPHA);
-    let fg = theme.scheme.on_surface;
+    use crate::overlay::{Menu, MenuEntry, MenuItem, menu};
 
+    let menu_key = key.child("context-menu");
     let item = |label: &'static str, action: ClickActionHandler<M>| {
-        row()
-            .id(menu_key.child(label))
-            .w_full()
-            .h(metric::menu::ROW)
-            .px(metric::menu::ROW_PAD)
-            .items_center()
-            .rounded(row_radius)
-            .smoothing(0.0)
-            .input_opaque()
-            .hover_bg(hover)
-            .press_bg(press)
-            .cursor(CursorShape::Pointer)
-            .focusable()
-            .on_click_action(move |cx| {
+        MenuEntry::Item(MenuItem {
+            key: menu_key.child(label),
+            label: label.to_owned(),
+            on_click_action: Some(std::rc::Rc::new(move |cx| {
                 let msg = action(cx);
                 cx.state.set(key, TextAreaUiState { menu_pos: None });
                 cx.set_focus(Some(key));
                 cx.mark_dirty();
                 msg
-            })
-            .child(text(label, TypeStyle::LABEL_M, fg).truncate())
+            })),
+            ..MenuItem::default()
+        })
     };
 
-    panel(Material::Glass, metric::menu::RADIUS, theme)
-        .id(menu_key)
-        .w(140.0)
-        .p(Edges::all(metric::menu::PAD))
-        .input_opaque()
-        .child(item(
-            "Cut",
-            Box::new(move |cx| {
-                let (cut, new_val) = cx.state.update::<TextInputState, _>(key, |st| {
-                    let s = st.selected_text().map(str::to_owned);
-                    if s.is_some() {
-                        st.delete_selection();
-                        (s, Some(st.value.clone()))
-                    } else {
-                        (None, None)
-                    }
-                });
-                if let Some(s) = cut {
-                    cx.copy_clipboard(s);
-                }
-                new_val.and_then(|v| on_change.as_ref().map(|f| f(v)))
-            }),
-        ))
-        .child(item(
-            "Copy",
-            Box::new(move |cx| {
-                let copied = cx
-                    .state
-                    .peek::<TextInputState>(key)
-                    .and_then(|st| st.selected_text().map(str::to_owned));
-                if let Some(s) = copied {
-                    cx.copy_clipboard(s);
-                }
-                None
-            }),
-        ))
-        .child(item(
-            "Paste",
-            Box::new(move |cx| {
-                cx.set_focus(Some(key));
-                cx.request_paste();
-                None
-            }),
-        ))
-        .child(item(
-            "Select All",
-            Box::new(move |cx| {
-                cx.state
-                    .update::<TextInputState, _>(key, TextInputState::select_all);
-                None
-            }),
-        ))
+    menu(
+        theme,
+        Menu {
+            key: menu_key,
+            width: 140.0,
+            entries: vec![
+                item(
+                    "Cut",
+                    Box::new(move |cx| {
+                        let (cut, new_val) = cx.state.update::<TextInputState, _>(key, |st| {
+                            let s = st.selected_text().map(str::to_owned);
+                            if s.is_some() {
+                                st.delete_selection();
+                                (s, Some(st.value.clone()))
+                            } else {
+                                (None, None)
+                            }
+                        });
+                        if let Some(s) = cut {
+                            cx.copy_clipboard(s);
+                        }
+                        new_val.and_then(|v| on_change.as_ref().map(|f| f(v)))
+                    }),
+                ),
+                item(
+                    "Copy",
+                    Box::new(move |cx| {
+                        let copied = cx
+                            .state
+                            .peek::<TextInputState>(key)
+                            .and_then(|st| st.selected_text().map(str::to_owned));
+                        if let Some(s) = copied {
+                            cx.copy_clipboard(s);
+                        }
+                        None
+                    }),
+                ),
+                item(
+                    "Paste",
+                    Box::new(move |cx| {
+                        cx.set_focus(Some(key));
+                        cx.request_paste();
+                        None
+                    }),
+                ),
+                item(
+                    "Select All",
+                    Box::new(move |cx| {
+                        cx.state
+                            .update::<TextInputState, _>(key, TextInputState::select_all);
+                        None
+                    }),
+                ),
+            ],
+        },
+    )
 }
 
 /// Self-contained multiline text editor backed by [`triton_engine::WidgetStateStore`],

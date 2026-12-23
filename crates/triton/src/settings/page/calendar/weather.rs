@@ -3,7 +3,7 @@
 use crate::keys::KeyPress;
 use crate::metric::settings as m;
 use crate::settings::SettingsMsg;
-use crate::settings::blocks::{Setting, choice, group, send};
+use crate::settings::blocks::{Setting, choice, group, send, switch_row};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use crate::weather::Units;
@@ -13,7 +13,7 @@ use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, InputEvent, Key, NodeKey, ViewContext, col, text};
 use triton_kit::{
     ListFill, TextInput, TextInputAction, TextInputState, list_group, list_row, list_row_text,
-    switch, text_input,
+    text_input,
 };
 use triton_services::Place;
 
@@ -60,25 +60,6 @@ impl Draft {
 
 fn weather(msg: WeatherMsg) -> SettingsMsg {
     SettingsMsg::Weather(msg)
-}
-
-fn flip(
-    key: &str,
-    on: bool,
-    to: WeatherMsg,
-    state: &ShellState,
-    ctx: &mut ViewContext<'_>,
-) -> Element<ShellMessage> {
-    switch(
-        triton_kit::Switch {
-            key: NodeKey::named(key),
-            checked: on,
-            disabled: false,
-        },
-        &state.theme,
-        ctx.widgets(),
-        send(weather(to)),
-    )
 }
 
 /// What the search found, or why there is nothing to choose.
@@ -129,19 +110,15 @@ pub(super) fn section(
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     let prefs = &state.weather;
-    let show = flip(
+    let mut rows = vec![switch_row(
         "settings-weather",
+        "Show weather",
+        Some("Beside the clock, from Open-Meteo"),
         prefs.show,
-        WeatherMsg::Show(!prefs.show),
+        weather(WeatherMsg::Show(!prefs.show)),
         state,
         ctx,
-    );
-    let mut rows = vec![
-        Setting::new("Show weather")
-            .subtitle("Beside the clock, from Open-Meteo")
-            .control(show)
-            .build(state),
-    ];
+    )];
     if prefs.show {
         let held = match &prefs.place {
             Some(place) if place.region.is_empty() => place.name.clone(),
@@ -174,19 +151,15 @@ pub(super) fn section(
                 .below(below)
                 .build(state),
         );
-        let automatic = flip(
+        rows.push(switch_row(
             "settings-weather-automatic",
+            "Automatic location",
+            Some("Ask the system where this computer is"),
             prefs.automatic,
-            WeatherMsg::Automatic(!prefs.automatic),
+            weather(WeatherMsg::Automatic(!prefs.automatic)),
             state,
             ctx,
-        );
-        rows.push(
-            Setting::new("Automatic location")
-                .subtitle("Ask the system where this computer is")
-                .control(automatic)
-                .build(state),
-        );
+        ));
         let units = [
             ("Follow region", Units::Region),
             ("°C", Units::Celsius),

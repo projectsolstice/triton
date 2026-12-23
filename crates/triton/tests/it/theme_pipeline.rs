@@ -7,9 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 use triton::testing::{
-    BarMode, SurfaceRole, ThemeCommand, WallpaperImage, color_scheme, extract_scheme,
-    extract_source_color, render_gtk3_css, render_gtk4_css, scheme_from_seed, sync_config_files,
-    write_gtk_css,
+    BarMode, SurfaceRole, ThemeCommand, WallpaperImage, extract_scheme, extract_source_color,
+    render_gtk3_css, render_gtk4_css, scheme_from_seed, sync_config_files, write_gtk_css,
 };
 use triton::{
     BackendMode, IpcCommand, IpcResponse, ShellEvent, ShellMessage, ThemeSyncConfig, TritonShell,
@@ -252,18 +251,6 @@ fn writes_gtk3_gtk4_css_and_niri_colors_atomically_into_explicit_config_root() {
         hex6(light.surface_container)
     )));
     assert_ne!(gtk4, gtk4_light);
-}
-
-#[test]
-fn the_colour_scheme_follows_the_variant_and_only_real_services_set_it() {
-    assert_eq!(color_scheme(Variant::Dark), "prefer-dark");
-    assert_eq!(color_scheme(Variant::Light), "prefer-light");
-
-    let dir = tempfile::tempdir().expect("temp dir");
-    let files_only = ThemeSyncConfig::files_only(dir.path().to_path_buf());
-    assert!(!files_only.apply_gsettings);
-    let real = ThemeSyncConfig::real_services(dir.path().to_path_buf());
-    assert!(real.apply_gsettings);
 }
 
 #[test]

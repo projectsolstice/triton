@@ -3,7 +3,7 @@
 
 use crate::metric::settings as m;
 use crate::settings::blocks::{
-    Elements, Setting, chevron, group, level, placeholder, send, toggle,
+    Elements, Setting, chevron, group, level, placeholder, send, switch_row, toggle,
 };
 use crate::settings::{SettingsMsg, State, Subpage};
 use crate::shell::ShellMessage;
@@ -73,17 +73,15 @@ pub(super) fn body(
             .build(state),
     );
     let amplify = state.prefs.over_amplify;
-    output_rows.push(
-        Setting::new("Over-amplification")
-            .control(toggle(
-                "settings-over-amplify",
-                amplify,
-                send(SettingsMsg::OverAmplify(!amplify)),
-                state,
-                ctx,
-            ))
-            .build(state),
-    );
+    output_rows.push(switch_row(
+        "settings-over-amplify",
+        "Over-amplification",
+        None,
+        amplify,
+        SettingsMsg::OverAmplify(!amplify),
+        state,
+        ctx,
+    ));
     output_rows.extend(speakers(audio, inner, state, ctx));
     page.push(group("Output", output_rows, state));
 
@@ -361,9 +359,7 @@ pub(super) fn event_sounds_body(state: &ShellState, ctx: &mut ViewContext<'_>) -
             let mut next = held;
             let on = *flip(&mut next);
             *flip(&mut next) = !on;
-            Setting::new(title)
-                .control(toggle(key, on, send(SettingsMsg::Sounds(next)), state, ctx))
-                .build(state)
+            switch_row(key, title, None, on, SettingsMsg::Sounds(next), state, ctx)
         })
         .collect();
     vec![group("", items, state)]
