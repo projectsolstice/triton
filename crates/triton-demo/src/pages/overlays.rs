@@ -9,11 +9,11 @@ use triton_design::shape::SPACE;
 use triton_design::typography::TypeStyle;
 use triton_engine::ViewContext;
 use triton_engine::style::Edges;
-use triton_engine::ui::{Element, NodeKey, OverlayPlacement, OverlaySpec, col, row, text};
+use triton_engine::ui::{Element, NodeKey, OverlayPlacement, col, row, text};
 use triton_kit::{
     ActionRow, Button, ButtonSize, ButtonTone, IconButton, Menu, MenuEntry, MenuItem,
-    PreferencesGroup, PreferencesPage, Theme, Tooltip, action_row, button, icon_button, menu,
-    preferences_group, preferences_page, with_tooltip,
+    PreferencesGroup, PreferencesPage, Theme, Tooltip, action_row, button, icon_button,
+    preferences_group, preferences_page, with_popover_menu, with_tooltip,
 };
 
 pub fn view(state: &DemoState, theme: &Theme, ctx: &mut ViewContext<'_>) -> Element<DemoMsg> {
@@ -79,8 +79,8 @@ pub fn view(state: &DemoState, theme: &Theme, ctx: &mut ViewContext<'_>) -> Elem
         )
         .child(tip_bar);
 
-    // 2. PopoverMenu anchored via engine overlay portal.
-    let mut menu_trigger = button(
+    // 2. PopoverMenu anchored via triton_kit::with_popover_menu.
+    let menu_trigger = button(
         theme,
         ctx.widgets(),
         Button::new("demo-popover-trigger", "Open Menu")
@@ -89,48 +89,46 @@ pub fn view(state: &DemoState, theme: &Theme, ctx: &mut ViewContext<'_>) -> Elem
             .trail_icon(Icon::ExpandMore)
             .on_click(|| DemoMsg::TogglePopoverMenu),
     );
-    if state.popover_open {
-        let pop = menu(
-            theme,
-            Menu {
-                key: NodeKey::named("demo-popover-menu"),
-                width: 224.0,
-                entries: vec![
-                    MenuEntry::Item(MenuItem {
-                        key: NodeKey::named("demo-pm-new"),
-                        icon: Some(Icon::Add),
-                        label: "New Workspace".to_owned(),
-                        on_click: Some(
-                            (|| DemoMsg::PopoverAction("Created new workspace".to_owned())).into(),
-                        ),
-                        ..MenuItem::default()
-                    }),
-                    MenuEntry::Item(MenuItem {
-                        key: NodeKey::named("demo-pm-dup"),
-                        icon: Some(Icon::ContentCopy),
-                        label: "Duplicate Preset".to_owned(),
-                        on_click: Some(
-                            (|| DemoMsg::PopoverAction("Duplicated preset".to_owned())).into(),
-                        ),
-                        ..MenuItem::default()
-                    }),
-                    MenuEntry::Separator,
-                    MenuEntry::Item(MenuItem {
-                        key: NodeKey::named("demo-pm-del"),
-                        icon: Some(Icon::Delete),
-                        label: "Reset Gallery".to_owned(),
-                        danger: true,
-                        on_click: Some((|| DemoMsg::OpenAlert(DemoAlert::Destructive)).into()),
-                        ..MenuItem::default()
-                    }),
-                ],
-            },
-        );
-        menu_trigger = menu_trigger.portal(
-            OverlaySpec::popover(OverlayPlacement::BottomEnd, pop)
-                .on_dismiss(|| DemoMsg::ClosePopoverMenu),
-        );
-    }
+    let menu_trigger = with_popover_menu(
+        menu_trigger,
+        state.popover_open,
+        OverlayPlacement::BottomEnd,
+        Menu {
+            key: NodeKey::named("demo-popover-menu"),
+            width: 224.0,
+            entries: vec![
+                MenuEntry::Item(MenuItem {
+                    key: NodeKey::named("demo-pm-new"),
+                    icon: Some(Icon::Add),
+                    label: "New Workspace".to_owned(),
+                    on_click: Some(
+                        (|| DemoMsg::PopoverAction("Created new workspace".to_owned())).into(),
+                    ),
+                    ..MenuItem::default()
+                }),
+                MenuEntry::Item(MenuItem {
+                    key: NodeKey::named("demo-pm-dup"),
+                    icon: Some(Icon::ContentCopy),
+                    label: "Duplicate Preset".to_owned(),
+                    on_click: Some(
+                        (|| DemoMsg::PopoverAction("Duplicated preset".to_owned())).into(),
+                    ),
+                    ..MenuItem::default()
+                }),
+                MenuEntry::Separator,
+                MenuEntry::Item(MenuItem {
+                    key: NodeKey::named("demo-pm-del"),
+                    icon: Some(Icon::Delete),
+                    label: "Reset Gallery".to_owned(),
+                    danger: true,
+                    on_click: Some((|| DemoMsg::OpenAlert(DemoAlert::Destructive)).into()),
+                    ..MenuItem::default()
+                }),
+            ],
+        },
+        || DemoMsg::ClosePopoverMenu,
+        theme,
+    );
 
     let toast_buttons = row()
         .gap(SPACE[1])

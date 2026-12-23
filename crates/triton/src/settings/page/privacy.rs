@@ -3,27 +3,26 @@
 use crate::housekeeping::PURGE_DAYS;
 use crate::prefs::LOCK_DELAYS;
 use crate::settings::SettingsMsg;
-use crate::settings::blocks::{Elements, Setting, flip, group};
+use crate::settings::blocks::{Elements, group, send, switch_row};
 use crate::shell::{Privacy, ShellMessage};
 use crate::state::ShellState;
 use triton_design::icon::Icon;
 use triton_engine::{Element, ViewContext};
-use triton_kit::{ComboRow, combo_row};
+use triton_kit::{ComboRow, SwitchRow, combo_row};
 
 pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
     let set = SettingsMsg::Privacy;
-    let mut lock = vec![
-        Setting::new("Automatic screen lock")
-            .glyph(Icon::Lock)
-            .control(flip(
-                "settings-auto-lock",
-                state.prefs.auto_lock,
-                set(Privacy::AutoLock(!state.prefs.auto_lock)),
-                state,
-                ctx,
-            ))
-            .build(state),
-    ];
+    let mut lock = vec![triton_kit::switch_row(
+        &state.theme,
+        ctx,
+        SwitchRow::new(
+            "settings-auto-lock",
+            "Automatic screen lock",
+            state.prefs.auto_lock,
+            send(set(Privacy::AutoLock(!state.prefs.auto_lock))),
+        )
+        .icon(Icon::Lock),
+    )];
     if state.prefs.auto_lock {
         let selected = LOCK_DELAYS
             .iter()
@@ -54,17 +53,15 @@ pub(super) fn body(state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
             ),
         ));
     }
-    lock.push(
-        Setting::new("Lock on suspend")
-            .control(flip(
-                "settings-lock-suspend",
-                state.prefs.lock_on_suspend,
-                set(Privacy::LockOnSuspend(!state.prefs.lock_on_suspend)),
-                state,
-                ctx,
-            ))
-            .build(state),
-    );
+    lock.push(switch_row(
+        "settings-lock-suspend",
+        "Lock on suspend",
+        None,
+        state.prefs.lock_on_suspend,
+        set(Privacy::LockOnSuspend(!state.prefs.lock_on_suspend)),
+        state,
+        ctx,
+    ));
     vec![group("Screen lock", lock, state), purge(state, ctx)]
 }
 
@@ -72,25 +69,26 @@ fn purge(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<ShellMessage>
     let set = SettingsMsg::Privacy;
     let held = state.prefs.purge;
     let mut rows = vec![
-        Setting::new("Empty trash automatically")
-            .glyph(Icon::DeleteSweep)
-            .control(flip(
+        triton_kit::switch_row(
+            &state.theme,
+            ctx,
+            SwitchRow::new(
                 "settings-purge-trash",
+                "Empty trash automatically",
                 held.trash,
-                set(Privacy::EmptyTrash(!held.trash)),
-                state,
-                ctx,
-            ))
-            .build(state),
-        Setting::new("Delete temporary files automatically")
-            .control(flip(
-                "settings-purge-temp",
-                held.temp,
-                set(Privacy::DeleteTempFiles(!held.temp)),
-                state,
-                ctx,
-            ))
-            .build(state),
+                send(set(Privacy::EmptyTrash(!held.trash))),
+            )
+            .icon(Icon::DeleteSweep),
+        ),
+        switch_row(
+            "settings-purge-temp",
+            "Delete temporary files automatically",
+            None,
+            held.temp,
+            set(Privacy::DeleteTempFiles(!held.temp)),
+            state,
+            ctx,
+        ),
     ];
     if held.trash || held.temp {
         let selected = PURGE_DAYS

@@ -3,7 +3,7 @@
 //! Organized by component family:
 //! - [`surface`]: [`panel`] & [`island`] (materials, top highlight, blur reporting,
 //!   [`shadow_gutter`]), [`card`], [`scrim`], [`dialog_card`], [`divider`],
-//!   [`empty_state`], [`list_group`] + [`list_row`], [`scroll_area`].
+//!   [`list_group`] + [`list_row`], [`scroll_area`].
 //! - [`button`]: [`button`], [`icon_button`], [`chip`], [`toggle_tile`],
 //!   [`segmented`], and their spec structs.
 //! - [`power_menu`]: the power menu's expanding, holdable cells.
@@ -44,12 +44,26 @@ mod table;
 mod theme;
 mod toast;
 mod toolbar;
-mod window;
+
+/// Expressive Shell-only chrome widgets separated from the core desktop toolkit
+/// (see `docs/hig/layers.md`).
+pub mod shell {
+    pub use crate::button::{ToggleTile, toggle_tile};
+    pub use crate::chrome::{
+        CapPart, KeyHint, PillStatus, StatusPill, hint_strip, overflow_pill, status_pill,
+    };
+    pub use crate::input::{SearchField, SearchHeader, search_field, search_header};
+    pub use crate::picker::{PickerRow, picker_disc, picker_row};
+    pub use crate::power_menu::{PowerCellTone, PowerItem, power_menu};
+    pub use crate::surface::{island, panel, shadow_gutter};
+    pub use crate::toast::{ToastCard, ToastIdentity, ToastVariant, toast_card};
+}
 
 pub use about::{AboutCreditSection, AboutDialog, AboutLink, about_dialog, with_about_dialog};
 pub use app_window::{
-    ApplicationHost, ApplicationWindow, HostTimer, LiveThemeWatcher, TritonApp, WindowShortcuts,
-    application_window, run_triton_app,
+    ApplicationHost, ApplicationWindow, LiveThemeWatcher, MultiWindowHost, TritonApp,
+    TritonMultiWindowApp, WindowShortcuts, application_window, run_triton_app,
+    run_triton_multi_window,
 };
 pub use triton_design::shape::Density;
 
@@ -91,12 +105,12 @@ pub use preferences::{
 };
 pub use progress::{Progress, WavySlider, level_meter, wavy_progress, wavy_ring, wavy_slider};
 pub use surface::{
-    ConfirmDialog, DialogCard, ListFill, ListRow, Orientation, ReflowStack, ScrollArea,
-    ScrollAreaOptions, ScrollExtent, SectionStyle, card, confirm_dialog, dialog_card, divider,
-    empty_state, island, list_group, list_row, list_row_text, loading_state, panel, row_inks,
-    scrim, scroll_area, section, section_header, shadow_gutter,
+    DialogCard, ListFill, ListRow, Orientation, ReflowStack, ScrollArea, ScrollAreaOptions,
+    ScrollExtent, SectionStyle, card, dialog_card, divider, island, list_group, list_row,
+    list_row_text, loading_state, panel, row_inks, scrim, scroll_area, section, section_header,
+    shadow_gutter,
 };
-pub use table::{SortDir, TableColumn, TableDensity, TableRow, table_header, table_row};
+pub use table::{SortDir, TableColumn, TableRow, table_header, table_row};
 pub use theme::{MaterialExt, MotionExt, StateLayerExt, Theme};
 pub use toast::{ToastCard, ToastIdentity, ToastVariant, toast_card};
 pub use toolbar::{
@@ -104,7 +118,6 @@ pub use toolbar::{
     ViewStackPage, ViewSwitcher, ViewSwitcherItem, clamp, header_bar, toolbar_view, view_stack,
     view_switcher,
 };
-pub use window::{NavItem, WindowSidebar, nav_item, page_heading, window_sidebar};
 
 use triton_engine::ui::NodeKey;
 

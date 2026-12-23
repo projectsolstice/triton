@@ -413,6 +413,9 @@ impl<M> HeadlessSession<M> {
     ) -> &BuiltFrame<M> {
         self.text.begin_frame();
         self.anim.begin_frame(self.now, self.reduce_motion);
+        let _ = self
+            .interaction
+            .step_scroll_physics(self.now, self.reduce_motion);
         self.widget_state.begin_frame();
         let logical_size = (
             avail.0.unwrap_or(self.size.0).round().max(1.0) as u32,

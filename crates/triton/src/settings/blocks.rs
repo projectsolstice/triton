@@ -8,13 +8,14 @@ use crate::state::ShellState;
 use crate::surfaces::panel::quick_settings::{Host, QsMessage};
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::shape::SIZE;
+use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
-use triton_engine::{Element, NodeKey, ViewContext, col, icon, row};
+use triton_engine::{Element, NodeKey, ViewContext, col, icon, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, ComboRow, IconButton, ListFill, PreferencesGroup,
-    SegmentedItem, SegmentedStyle, SwitchRow, button, combo_row, empty_state, icon_button,
-    list_group, list_row, list_row_text, page_heading, preferences_group, row_inks, segmented,
-    slider, switch,
+    AlertAction, AlertDialog, Button, ButtonSize, ButtonTone, CheckRow, ComboRow, IconButton,
+    ListFill, PreferencesGroup, SegmentedItem, SegmentedStyle, StatusPage, SwitchRow, button,
+    combo_row, icon_button, list_group, list_row, list_row_text, preferences_group, row_inks,
+    segmented, slider, status_page, switch,
 };
 
 type Message = Element<ShellMessage>;
@@ -160,11 +161,10 @@ pub(super) fn group(
 }
 
 pub(super) fn placeholder(glyph: Icon, title: &str, state: &ShellState) -> Elements {
-    vec![
-        col()
-            .py(m::PAD)
-            .child(empty_state(Some(glyph), title, None, &state.theme)),
-    ]
+    vec![col().py(m::PAD).child(status_page(
+        &state.theme,
+        StatusPage::new(title).icon(glyph).compact(true),
+    ))]
 }
 
 pub(super) struct PageCtx<'a, 'b> {
@@ -229,21 +229,17 @@ pub(super) fn host(width: f32) -> Host {
 /// A row whose value opens the list it is chosen from.
 pub(super) fn picker(
     title: &str,
-    open: bool,
-    toggle: SettingsMsg,
     options: Vec<(String, bool, SettingsMsg)>,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
-    picker_or("Custom", title, open, toggle, options, state, ctx)
+    picker_or("Custom", title, options, state, ctx)
 }
 
 /// A [`picker`] rendered as a Libadwaita `ComboRow` with an anchored popover.
 pub(super) fn picker_or(
     unset: &str,
     title: &str,
-    _open: bool,
-    _toggle: SettingsMsg,
     options: Vec<(String, bool, SettingsMsg)>,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
@@ -464,12 +460,11 @@ pub(super) fn subpage_header(
         .gap(m::ROW_GAP)
         .items_center()
         .child(back)
-        .child(
-            row()
-                .flex_1()
-                .min_w(0.0)
-                .child(page_heading(title, None, &state.theme)),
-        )
+        .child(row().flex_1().min_w(0.0).child(text(
+            title,
+            TypeStyle::HEADLINE_M,
+            state.theme.scheme.on_surface,
+        )))
         .child_opt(trailing)
 }
 
@@ -531,6 +526,22 @@ pub(super) fn switch_row(
     triton_kit::switch_row(&state.theme, ctx, spec)
 }
 
+pub(super) fn check_row(
+    key: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    checked: bool,
+    msg: SettingsMsg,
+    state: &ShellState,
+    ctx: &mut ViewContext<'_>,
+) -> Message {
+    let mut spec = CheckRow::new(NodeKey::named(key), title, checked, send(msg));
+    if let Some(subtitle) = subtitle {
+        spec = spec.subtitle(subtitle);
+    }
+    triton_kit::check_row(spec, &state.theme, ctx.widgets())
+}
+
 pub(super) struct ResetDialog {
     pub key: &'static str,
     pub title: &'static str,
@@ -540,25 +551,20 @@ pub(super) struct ResetDialog {
     pub accept: SettingsMsg,
 }
 
-pub(super) fn reset_dialog(
-    spec: ResetDialog,
-    state: &ShellState,
-    ctx: &mut ViewContext<'_>,
-) -> Message {
-    triton_kit::confirm_dialog(
-        &state.theme,
-        ctx.widgets(),
-        triton_kit::ConfirmDialog {
-            key: NodeKey::named(spec.key),
-            icon: Some(Icon::RestartAlt),
-            title: spec.title.to_owned(),
-            body: spec.body.to_owned(),
-            cancel_label: "Cancel".to_owned(),
-            confirm_label: spec.confirm.to_owned(),
-            destructive: true,
-            on_cancel: ClickHandler::new(send(spec.cancel.clone())),
-            on_dismiss: Some(ClickHandler::new(send(spec.cancel))),
-            on_confirm: ClickHandler::new(send(spec.accept)),
-        },
-    )
+pub(super) fn reset_dialog(spec: ResetDialog) -> AlertDialog<ShellMessage> {
+    let key = NodeKey::named(spec.key);
+    AlertDialog::new(key, spec.title)
+        .icon(Icon::RestartAlt)
+        .body(spec.body)
+        .action(AlertAction::cancel(
+            key.child("cancel"),
+            "Cancel",
+            send(spec.cancel.clone()),
+        ))
+        .action(AlertAction::destructive(
+            key.child("confirm"),
+            spec.confirm,
+            send(spec.accept),
+        ))
+        .on_dismiss(send(spec.cancel))
 }

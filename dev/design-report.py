@@ -50,7 +50,7 @@ def kit_exported_fns() -> list[str]:
 def allowlist_entries() -> dict[str, list[str]]:
     text = REPO_RULES.read_text(encoding="utf-8")
     out: dict[str, list[str]] = {}
-    for name in ("LITERAL_COLOURS", "RAW_FONTS"):
+    for name in ("RAW_FONTS",):
         m = re.search(rf"const {name}:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]+)\];", text, re.S)
         if m:
             out[name] = re.findall(r'"([^"]+)"', m.group(1))

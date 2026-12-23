@@ -773,6 +773,39 @@ fn tailscale_tile_hides_when_daemon_absent_and_drills_into_controls() {
     );
     assert!(rig.tree().contains("Copied 100.88.3.10"));
 
+    // Peer overflow menu opens as a popover, toggles/dismisses with Esc, and copies via menu item.
+    rig.tap("qs-ts-more-peer-homeserver");
+    assert!(
+        rig.session
+            .hit_rect("qs-ts-peer-menu-peer-homeserver")
+            .is_some()
+    );
+    assert!(
+        rig.session
+            .hit_rect("qs-ts-copy-ip-peer-homeserver")
+            .is_some()
+    );
+    rig.press(Key::Escape, None);
+    assert!(
+        rig.session
+            .hit_rect("qs-ts-peer-menu-peer-homeserver")
+            .is_none()
+    );
+    assert_eq!(rig.page(), Page::Tailscale);
+
+    rig.tap("qs-ts-more-peer-homeserver");
+    assert!(
+        rig.session
+            .hit_rect("qs-ts-peer-menu-peer-homeserver")
+            .is_some()
+    );
+    rig.tap("qs-ts-copy-dns-peer-homeserver");
+    assert!(
+        rig.session
+            .hit_rect("qs-ts-peer-menu-peer-homeserver")
+            .is_none()
+    );
+
     // Esc returns from Tailscale page to Main; tile shows exit node subtitle.
     rig.press(Key::Escape, None);
     assert_eq!(rig.page(), Page::Main);

@@ -282,10 +282,3 @@ pub mod toast {
 
     pub const TAIL: f32 = 8.0;
 }
-
-pub mod window_sidebar {
-    pub const NAV: f32 = 32.0;
-    pub const PAD: f32 = 14.0;
-    pub const ROW_GAP: f32 = 10.0;
-    pub const ROW_PAD: f32 = 12.0;
-}

@@ -2,80 +2,39 @@ use super::super::AccountMsg;
 use super::super::SecurityMsg;
 use super::*;
 pub(super) fn security_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
-    let s = &app.theme.scheme;
     let mut rows = Vec::new();
 
     if app.caps.has_luks_root && app.caps.has_tpm2 {
-        rows.push(list_row(
-            triton_kit::ListRow {
-                key: Some(NodeKey::named("oobe-sec-tpm2")),
-                selected: false,
-                on_click: Some(ClickHandler::new(|| {
-                    OobeMsg::Security(SecurityMsg::ToggleTpm2)
-                })),
-                below: None,
-            },
+        rows.push(check_row(
+            CheckRow::new(
+                NodeKey::named("oobe-sec-tpm2"),
+                "Automatic unlock (TPM2)",
+                app.security.enroll_tpm2,
+                || OobeMsg::Security(SecurityMsg::ToggleTpm2),
+            )
+            .subtitle("Unlock this drive automatically at startup."),
             &app.theme,
-            [
-                icon(Icon::Key, IconStyle::Outlined, SIZE.icon_m, s.primary),
-                list_row_text(
-                    "Automatic unlock (TPM2)",
-                    Some("Unlock this drive automatically at startup."),
-                    false,
-                    &app.theme,
-                ),
-                switch(
-                    triton_kit::Switch {
-                        key: NodeKey::named("oobe-sec-tpm2-switch"),
-                        checked: app.security.enroll_tpm2,
-                        disabled: false,
-                    },
-                    &app.theme,
-                    ctx.widgets(),
-                    || OobeMsg::Security(SecurityMsg::ToggleTpm2),
-                ),
-            ],
+            ctx.widgets(),
         ));
     }
 
     if app.caps.is_uefi && !app.caps.secure_boot_enabled {
-        rows.push(list_row(
-            triton_kit::ListRow {
-                key: Some(NodeKey::named("oobe-sec-sb")),
-                selected: false,
-                on_click: Some(ClickHandler::new(|| {
-                    OobeMsg::Security(SecurityMsg::ToggleSecureBoot)
-                })),
-                below: None,
-            },
+        rows.push(check_row(
+            CheckRow::new(
+                NodeKey::named("oobe-sec-sb"),
+                "Secure Boot",
+                app.security.enroll_secure_boot,
+                || OobeMsg::Security(SecurityMsg::ToggleSecureBoot),
+            )
+            .subtitle("Enrolls Mercury's key on next restart."),
             &app.theme,
-            [
-                icon(Icon::Lock, IconStyle::Outlined, SIZE.icon_m, s.primary),
-                list_row_text(
-                    "Secure Boot",
-                    Some("Enrolls Mercury's key on next restart."),
-                    false,
-                    &app.theme,
-                ),
-                switch(
-                    triton_kit::Switch {
-                        key: NodeKey::named("oobe-sec-sb-switch"),
-                        checked: app.security.enroll_secure_boot,
-                        disabled: false,
-                    },
-                    &app.theme,
-                    ctx.widgets(),
-                    || OobeMsg::Security(SecurityMsg::ToggleSecureBoot),
-                ),
-            ],
+            ctx.widgets(),
         ));
     }
 
-    let mut body = col().w_full().gap(16.0).child(section(
-        "Boot security",
-        SectionStyle::Group,
-        list_group(ListFill::Container, &app.theme, rows),
+    let mut body = col().w_full().gap(16.0).child(preferences_group(
         &app.theme,
+        PreferencesGroup::new().title("Boot security").rows(rows),
     ));
 
     if app.security.enroll_tpm2 {

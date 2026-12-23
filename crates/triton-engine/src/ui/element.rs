@@ -388,6 +388,9 @@ pub struct Element<M> {
     pub handlers: Handlers<M>,
     /// Vertical scroll container (`scroll_y()`).
     pub scrollable: bool,
+    /// Optional one-shot vertical scroll offset override applied during paint
+    /// and committed to `InteractionState` (e.g. `virtual_scroll_to_index`).
+    pub scroll_y_override: Option<f32>,
     /// Horizontal scroll container (`scroll_x()`).
     pub scrollable_x: bool,
     /// Scrollbar appearance when [`Self::scrollable`] (see [`ScrollbarStyle`]).
@@ -460,6 +463,7 @@ impl<M> Element<M> {
             children: Vec::new(),
             handlers: Handlers::default(),
             scrollable: false,
+            scroll_y_override: None,
             scrollable_x: false,
             scrollbar: ScrollbarStyle::default(),
             focusable: false,

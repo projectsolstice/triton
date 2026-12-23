@@ -8,7 +8,7 @@ use self::draft::{Details, ProxyDraft};
 use crate::keys::KeyPress;
 use crate::metric::settings as m;
 use crate::settings::blocks::{
-    Elements, Setting, chevron, choice, group, host, placeholder, send, toggle,
+    Elements, Setting, chevron, choice, group, host, placeholder, send, switch_row,
 };
 use crate::settings::{NetField, NetworkMsg, Security, SettingsMsg, State, Subpage};
 use crate::shell::ShellMessage;
@@ -19,7 +19,7 @@ use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, InputEvent, NodeKey, ViewContext, col, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, PasswordField, TextInput, TextInputState, button,
+    Button, ButtonSize, ButtonTone, PasswordField, SwitchRow, TextInput, TextInputState, button,
     password_field, text_input,
 };
 use triton_services::{Family, IpMethod, IpProblem, Link, LinkState, Metered, ProxyMode};
@@ -215,11 +215,13 @@ pub(super) fn body(_settings: &State, state: &ShellState, ctx: &mut ViewContext<
     if net.wired_present {
         let on = net.wired_connected;
         let flip = send(msg(NetworkMsg::Wired(!on)));
-        let wired = Setting::new("Wired")
-            .glyph(Icon::Lan)
-            .subtitle(if on { "Connected" } else { "Unplugged" })
-            .control(toggle("settings-wired", on, flip, state, ctx))
-            .build(state);
+        let wired = triton_kit::switch_row(
+            &state.theme,
+            ctx,
+            SwitchRow::new("settings-wired", "Wired", on, flip)
+                .icon(Icon::Lan)
+                .subtitle(if on { "Connected" } else { "Unplugged" }),
+        );
         page.push(group("", [wired], state));
     }
 
@@ -235,13 +237,11 @@ pub(super) fn body(_settings: &State, state: &ShellState, ctx: &mut ViewContext<
         let Some(key) = VPN_SWITCHES.get(vpns.len()) else {
             break;
         };
-        let mut row = Setting::new(&vpn.name)
-            .glyph(Icon::VpnKey)
-            .control(toggle(key, on, flip, state, ctx));
+        let mut spec = SwitchRow::new(*key, &vpn.name, on, flip).icon(Icon::VpnKey);
         if vpn.state == LinkState::Connecting {
-            row = row.subtitle("Connecting…");
+            spec = spec.subtitle("Connecting…");
         }
-        vpns.push(row.build(state));
+        vpns.push(triton_kit::switch_row(&state.theme, ctx, spec));
     }
     vpns.push(
         Setting::new("Import from file")
@@ -396,12 +396,15 @@ fn ip_group(
             Family::V4 => "settings-dns-auto-4",
             Family::V6 => "settings-dns-auto-6",
         };
-        let flip = send(msg(NetworkMsg::AutoDns(family, !auto)));
-        rows.push(
-            Setting::new("Automatic DNS")
-                .control(toggle(key, auto, flip, state, ctx))
-                .build(state),
-        );
+        rows.push(switch_row(
+            key,
+            "Automatic DNS",
+            None,
+            auto,
+            msg(NetworkMsg::AutoDns(family, !auto)),
+            state,
+            ctx,
+        ));
         rows.push(
             Setting::new("DNS")
                 .below(line(

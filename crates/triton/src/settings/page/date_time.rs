@@ -2,8 +2,7 @@
 
 use super::system::{searched, service};
 use crate::settings::SystemField as Field;
-use crate::settings::blocks::flip;
-use crate::settings::blocks::{Elements, Setting, choice, group};
+use crate::settings::blocks::{Elements, Setting, choice, group, switch_row};
 use crate::settings::{SettingsMsg, State};
 use crate::state::ShellState;
 use triton_engine::ViewContext;
@@ -14,31 +13,25 @@ pub(super) fn body(settings: &State, state: &ShellState, ctx: &mut ViewContext<'
     if let Some(time) = &state.system.time {
         let auto = state.prefs.auto_zone;
         if time.can_ntp {
-            rows.push(
-                Setting::new("Set time automatically")
-                    .subtitle("From the network")
-                    .control(flip(
-                        "settings-ntp",
-                        time.ntp,
-                        service(Command::SetNtp(!time.ntp)),
-                        state,
-                        ctx,
-                    ))
-                    .build(state),
-            );
+            rows.push(switch_row(
+                "settings-ntp",
+                "Set time automatically",
+                Some("From the network"),
+                time.ntp,
+                service(Command::SetNtp(!time.ntp)),
+                state,
+                ctx,
+            ));
         }
-        rows.push(
-            Setting::new("Set time zone automatically")
-                .subtitle("From your location")
-                .control(flip(
-                    "settings-auto-zone",
-                    auto,
-                    SettingsMsg::AutoZone(!auto),
-                    state,
-                    ctx,
-                ))
-                .build(state),
-        );
+        rows.push(switch_row(
+            "settings-auto-zone",
+            "Set time zone automatically",
+            Some("From your location"),
+            auto,
+            SettingsMsg::AutoZone(!auto),
+            state,
+            ctx,
+        ));
         let held = time.zone.replace('_', " ");
         if auto {
             rows.push(Setting::new("Time zone").subtitle(held).build(state));

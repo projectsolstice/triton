@@ -13,8 +13,8 @@ use triton_engine::ViewContext;
 use triton_engine::style::{Edges, FontSpec};
 use triton_engine::ui::{Element, NodeKey, VirtualList, col, row, text, virtual_list};
 use triton_kit::{
-    ButtonSize, ButtonTone, CardGrid, CollectionCard, ConsoleLine, ConsoleView, IconButton,
-    PreferencesPage, ScrollExtent, SortDir, TableColumn, TableDensity, TableRow, Theme, card_grid,
+    ButtonSize, ButtonTone, CardGrid, CollectionCard, ConsoleLine, ConsoleView, Density,
+    IconButton, PreferencesPage, ScrollExtent, SortDir, TableColumn, TableRow, Theme, card_grid,
     chart_card, console_view, icon_button, preferences_page, table_header, table_row,
 };
 
@@ -150,7 +150,7 @@ pub fn view(state: &DemoState, theme: &Theme, ctx: &mut ViewContext<'_>) -> Elem
 
     let tbl_header = table_header(
         theme,
-        TableDensity::Compact,
+        Density::Compact,
         vec![
             TableColumn {
                 label: "Process".to_owned(),
@@ -202,7 +202,7 @@ pub fn view(state: &DemoState, theme: &Theme, ctx: &mut ViewContext<'_>) -> Elem
             table_row(
                 TableRow {
                     key: NodeKey::named(&format!("demo-tbl-{pid}")),
-                    density: TableDensity::Compact,
+                    density: Density::Compact,
                     selected,
                 },
                 theme,

@@ -12,7 +12,7 @@ pub(super) enum Role {
     /// A lock surface and the output it covers.
     Lock(SessionLockSurface, wl_output::WlOutput),
     Window(Window),
-    Popup(Popup),
+    Popup(Popup, wl_surface::WlSurface),
 }
 
 impl Role {
@@ -21,7 +21,7 @@ impl Role {
             Self::Layer(l) => l.wl_surface(),
             Self::Lock(l, _) => l.wl_surface(),
             Self::Window(w) => w.wl_surface(),
-            Self::Popup(p) => p.wl_surface(),
+            Self::Popup(p, _) => p.wl_surface(),
         }
     }
 
@@ -177,13 +177,34 @@ impl<A: ShellApp> Runtime<A> {
             self.sync_lock(true, qh);
         }
 
+        // Sync non-popup surfaces before popups so that if a parent window or
+        // layer surface is recreated in this pass, any child popup immediately
+        // sees the parent's new `wl_surface` identity and recreates cleanly.
+        let (non_popups, popups): (Vec<_>, Vec<_>) = desired
+            .into_iter()
+            .partition(|(_, spec)| !matches!(spec.kind, SurfaceKind::Popup(_)));
+
         // Create missing surfaces or update changed specs.
-        for (id, spec) in desired {
+        for (id, spec) in non_popups.into_iter().chain(popups) {
+            let popup_parent_changed = match &spec.kind {
+                SurfaceKind::Popup(new_p) => self.hosts.get(&id).is_some_and(|host| {
+                    let desired_parent = self
+                        .resolve_popup_parent(&new_p.parent)
+                        .and_then(|pid| self.hosts.get(&pid))
+                        .map(|h| h.wl_surface());
+                    match &host.role {
+                        Role::Popup(_, attached_parent) => desired_parent != Some(attached_parent),
+                        _ => true,
+                    }
+                }),
+                _ => false,
+            };
             let needs_recreate = self.hosts.get(&id).is_some_and(|host| {
                 host.spec.output != spec.output
                     || host.spec.layer != spec.layer
                     || host.spec.namespace != spec.namespace
                     || std::mem::discriminant(&host.spec.kind) != std::mem::discriminant(&spec.kind)
+                    || popup_parent_changed
             });
             if needs_recreate {
                 self.destroy_surface(id);
@@ -208,13 +229,15 @@ impl<A: ShellApp> Runtime<A> {
                                 window.set_min_size(w.min_size);
                             }
                         }
-                        Role::Popup(popup) => {
+                        Role::Popup(popup, _) => {
                             if let SurfaceKind::Popup(p) = &spec.kind
                                 && let Some(xdg) = &self.xdg_shell
                                 && let Ok(positioner) = XdgPositioner::new(xdg)
                             {
                                 configure_positioner(&positioner, p);
-                                popup.reposition(&positioner, 1);
+                                let token = self.next_popup_reposition_token;
+                                self.next_popup_reposition_token = token.wrapping_add(1).max(1);
+                                popup.reposition(&positioner, token);
                             }
                         }
                         Role::Lock(..) => {}
@@ -362,6 +385,18 @@ impl<A: ShellApp> Runtime<A> {
                 window.set_title(w.title.clone());
                 window.set_app_id(w.app_id.clone());
                 window.set_min_size(w.min_size);
+                if !self
+                    .hosts
+                    .values()
+                    .any(|h| matches!(h.role, Role::Window(_)))
+                {
+                    let a11y_name = if !w.app_id.is_empty() {
+                        &w.app_id
+                    } else {
+                        &w.title
+                    };
+                    self.a11y.set_app_name(a11y_name);
+                }
                 Role::Window(window)
             }
             SurfaceKind::Popup(p) => {
@@ -378,6 +413,7 @@ impl<A: ShellApp> Runtime<A> {
                     .hosts
                     .get(&parent_id)
                     .expect("popup parent verified live");
+                let parent_wl = parent_host.wl_surface().clone();
                 let popup = match &parent_host.role {
                     Role::Window(w) => {
                         Popup::from_surface(Some(w.xdg_surface()), &positioner, qh, wl, xdg)
@@ -393,7 +429,7 @@ impl<A: ShellApp> Runtime<A> {
                         l.get_popup(popup.xdg_popup());
                         popup
                     }
-                    Role::Popup(parent_popup) => Popup::from_surface(
+                    Role::Popup(parent_popup, _) => Popup::from_surface(
                         Some(parent_popup.xdg_surface()),
                         &positioner,
                         qh,
@@ -412,7 +448,7 @@ impl<A: ShellApp> Runtime<A> {
                 {
                     popup.xdg_popup().grab(seat, *serial);
                 }
-                Role::Popup(popup)
+                Role::Popup(popup, parent_wl)
             }
         };
 

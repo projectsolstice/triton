@@ -109,11 +109,12 @@ pub struct Switch {
 /// track+border, larger `on_primary` thumb at right with a `check` icon. The
 /// thumb slide/diameter and the M3 hover/press state layer behind the
 /// thumb all animate through `anim` — no per-widget animation state needed.
-pub fn switch<M: 'static>(
+/// Non-interactive visual switch indicator for embedding inside whole-row
+/// controls like [`crate::SwitchRow`], which own keyboard focus and activation.
+pub(crate) fn switch_visual<M>(
     spec: Switch,
     theme: &Theme,
     ctx: triton_engine::WidgetContext<'_>,
-    on_toggle: impl Fn() -> M + 'static,
 ) -> Element<M> {
     let triton_engine::WidgetContext { interaction, anim } = ctx;
     let Switch {
@@ -201,25 +202,45 @@ pub fn switch<M: 'static>(
         ));
     }
 
-    let mut track = box_()
+    box_()
         .id(key)
-        .semantic_role("switch")
-        .semantic_checked(checked)
         .size(track_w, track_h)
         .pill(track_h)
         .bg(track_bg)
         .border(metric::switch::BORDER, border_col)
         .child_opt(state_halo(thumb_cx, thumb_cy, layer_col, halo_a))
-        .child(thumb);
+        .child(thumb)
+}
 
-    if disabled {
+/// Interactive Material 3 Expressive toggle switch with animated thumb,
+/// checkmark morph, hover/press halo, and keyboard Enter/Space toggle.
+pub fn switch<M: 'static>(
+    spec: Switch,
+    theme: &Theme,
+    ctx: triton_engine::WidgetContext<'_>,
+    on_toggle: impl Fn() -> M + 'static,
+) -> Element<M> {
+    let mut track = switch_visual(spec, theme, ctx)
+        .semantic_role("switch")
+        .semantic_checked(spec.checked);
+
+    if spec.disabled {
         track = track.cursor(triton_engine::CursorShape::NotAllowed);
     } else {
+        let on_toggle = std::rc::Rc::new(on_toggle);
+        let on_key_toggle = std::rc::Rc::clone(&on_toggle);
         track = track
             .cursor(triton_engine::CursorShape::Pointer)
             .focusable()
             .focus_ring(2.0, theme.scheme.primary)
-            .on_click(on_toggle);
+            .on_click(move || on_toggle())
+            .on_key(move |ev| match ev {
+                triton_engine::ui::InputEvent::KeyDown {
+                    key: triton_engine::ui::Key::Enter | triton_engine::ui::Key::Space,
+                    ..
+                } => Some(on_key_toggle()),
+                _ => None,
+            });
     }
     track
 }

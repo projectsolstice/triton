@@ -1,5 +1,8 @@
 //! The concentric [`menu`].
 
+use std::fmt;
+use std::rc::Rc;
+
 use crate::Theme;
 use crate::metric;
 use triton_design::color::STATE_LAYER;
@@ -9,8 +12,8 @@ use triton_design::shape::{SIZE, nested};
 use triton_design::typography::TypeStyle;
 use triton_engine::style::Edges;
 use triton_engine::ui::{
-    ClickHandler, Element, InputEvent, Key, NodeKey, OverlayPlacement, OverlaySpec, box_, icon,
-    row, text,
+    ClickHandler, Element, InputEvent, Key, LocalEventCtx, NodeKey, OverlayPlacement, OverlaySpec,
+    box_, icon, row, text,
 };
 
 use crate::surface::{Orientation, divider, panel};
@@ -56,8 +59,12 @@ pub enum MenuEntry<M> {
     Separator,
 }
 
+/// Widget-local click handler for a [`MenuItem`] that needs access to
+/// [`LocalEventCtx`] (widget state, focus, clipboard) and may optionally emit a
+/// message.
+pub type MenuActionHandler<M> = Rc<dyn Fn(&mut LocalEventCtx<'_>) -> Option<M>>;
+
 /// Content and behavior of a single `.mi` menu row.
-#[derive(Debug)]
 pub struct MenuItem<M> {
     /// Hit-test key.
     pub key: NodeKey,
@@ -77,6 +84,26 @@ pub struct MenuItem<M> {
     pub highlighted: bool,
     /// Item activation message; suppressed while `disabled`.
     pub on_click: Option<ClickHandler<M>>,
+    /// Widget-local activation handler (takes precedence over `on_click` when
+    /// set); suppressed while `disabled`.
+    pub on_click_action: Option<MenuActionHandler<M>>,
+}
+
+impl<M> fmt::Debug for MenuItem<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuItem")
+            .field("key", &self.key)
+            .field("icon", &self.icon)
+            .field("label", &self.label)
+            .field("disabled", &self.disabled)
+            .field("danger", &self.danger)
+            .field("leads_on", &self.leads_on)
+            .field("checked", &self.checked)
+            .field("highlighted", &self.highlighted)
+            .field("on_click", &self.on_click.is_some())
+            .field("on_click_action", &self.on_click_action.is_some())
+            .finish()
+    }
 }
 
 impl<M> Default for MenuItem<M> {
@@ -91,6 +118,7 @@ impl<M> Default for MenuItem<M> {
             checked: None,
             highlighted: false,
             on_click: None,
+            on_click_action: None,
         }
     }
 }
@@ -161,6 +189,7 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
         checked,
         highlighted,
         on_click,
+        on_click_action,
     } = item;
     crate::require_key(key, "menu item");
     let s = &theme.scheme;
@@ -215,18 +244,21 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
             .cursor(triton_engine::CursorShape::Pointer)
             .hover_bg(hover)
             .press_bg(s.primary.with_alpha(MENU_PRESS_ALPHA));
-        if let Some(click) = on_click {
-            let on_key_click = click.clone();
+        let action: Option<MenuActionHandler<M>> = on_click_action.or_else(|| {
+            on_click.map(|click| -> MenuActionHandler<M> { Rc::new(move |_cx| Some(click.call())) })
+        });
+        if let Some(action) = action {
+            let on_key_action = Rc::clone(&action);
             el = el
                 .focusable()
                 .focus_ring(2.0, s.primary)
-                .on_click(click)
-                .on_key(move |ev| match ev {
+                .on_click_action(move |cx| action(cx))
+                .on_key_action(move |ev, cx| match ev {
                     InputEvent::KeyDown {
                         key: Key::Enter | Key::Space,
                         ..
-                    } => Some(on_key_click.call()),
-                    _ => None,
+                    } => (true, on_key_action(cx)),
+                    _ => (false, None),
                 });
         }
     }

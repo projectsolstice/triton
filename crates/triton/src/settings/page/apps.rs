@@ -35,16 +35,7 @@ pub(super) fn body(settings: &State, state: &ShellState, ctx: &mut ViewContext<'
                     (app.name.clone(), held(kind) == Some(&app.id), to)
                 })
                 .collect();
-            let which = Picking::Default(kind);
-            Some(picker_or(
-                "Not set",
-                kind.label(),
-                settings.list == Some(OpenList::Pick(which)),
-                SettingsMsg::Toggle(OpenList::Pick(which)),
-                options,
-                state,
-                ctx,
-            ))
+            Some(picker_or("Not set", kind.label(), options, state, ctx))
         })
         .collect();
     let mut page = vec![group("Default apps", rows, state)];

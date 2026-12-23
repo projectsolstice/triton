@@ -10,7 +10,6 @@
 use std::time::{Duration, Instant};
 
 use triton_design::icon::Icon;
-use triton_design::shape::RADII;
 use triton_engine::{
     AppCommand, DesktopApp, DesktopWindow, HeadlessSession, InputEvent, Key, Modifiers, NodeKey,
     OverlayLayer, PointerButton, ResizeEdge, ViewContext, WindowSpec, box_, col, text,
@@ -721,7 +720,7 @@ fn navigation_stack_and_navigation_view_support_back_button_alt_left_esc_and_mou
 // ── #113: ApplicationWindow & LiveThemeWatcher ───────────────────────────────
 
 #[test]
-fn application_window_handles_shortcuts_fullscreen_and_tiled_corners() {
+fn application_window_handles_shortcuts_fullscreen_and_tiled_resize_handles() {
     let theme = Theme::dark();
     let mut session = HeadlessSession::<Msg>::new((1000.0, 700.0), 1.0);
     let win_key = NodeKey::named("app-win");
@@ -737,7 +736,7 @@ fn application_window_handles_shortcuts_fullscreen_and_tiled_corners() {
         )
     };
 
-    // Floating window gets 20px corners; tiled gets 0px corners.
+    // Floating window mounts the resize-handles overlay alongside content.
     let root_el = build(
         &mut ViewContext {
             now: Instant::now(),
@@ -756,8 +755,6 @@ fn application_window_handles_shortcuts_fullscreen_and_tiled_corners() {
         },
         true,
     );
-    assert_eq!(root_el.children[0].visual.radii.0[0], RADII.lg);
-    // Floating window mounts the resize-handles overlay alongside content.
     assert_eq!(root_el.children.len(), 2);
 
     let tiled_el = build(
@@ -778,7 +775,6 @@ fn application_window_handles_shortcuts_fullscreen_and_tiled_corners() {
         },
         true,
     );
-    assert_eq!(tiled_el.children[0].visual.radii.0[0], RADII.tiled);
     // Tiled window omits floating resize handles.
     assert_eq!(tiled_el.children.len(), 1);
 

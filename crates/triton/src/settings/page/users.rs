@@ -4,8 +4,7 @@ use super::system::{Message, initials, line, note, service, system, typed};
 use crate::metric::settings as m;
 use crate::pictures::PictureKey;
 use crate::settings::SystemField as Field;
-use crate::settings::blocks::{Elements, Setting, group, placeholder, send};
-use crate::settings::blocks::{flip, small};
+use crate::settings::blocks::{Elements, Setting, group, placeholder, send, small, switch_row};
 use crate::settings::{State, SystemMsg};
 use crate::state::ShellState;
 use std::path::PathBuf;
@@ -184,16 +183,15 @@ fn sign_in(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> E
     let mut rows = vec![password.build(state)];
     // GNOME's Automatic Login, as greetd's initial session.
     if let Some(on) = state.system.account.as_ref().and_then(|a| a.auto_login) {
-        let row = Setting::new("Automatic login")
-            .subtitle("Sign in at startup without the password")
-            .control(flip(
-                "settings-auto-login",
-                on,
-                service(Command::SetAutoLogin(!on)),
-                state,
-                ctx,
-            ));
-        rows.push(row.build(state));
+        rows.push(switch_row(
+            "settings-auto-login",
+            "Automatic login",
+            Some("Sign in at startup without the password"),
+            on,
+            service(Command::SetAutoLogin(!on)),
+            state,
+            ctx,
+        ));
     }
     rows.extend(fingerprints(state, ctx));
     rows

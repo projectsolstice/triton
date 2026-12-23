@@ -476,12 +476,6 @@ impl LiveThemeWatcher {
 
 // ── TritonApp & ApplicationHost ──────────────────────────────────────────────
 
-/// Timer tag wrapper kept for compatibility with [`ApplicationHost`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HostTimer<T> {
-    App(T),
-}
-
 /// High-level desktop application trait that automatically receives the live
 /// Triton system [`Theme`], `reduce_motion` updates, and [`ApplicationWindow`]
 /// desktop defaults via [`ApplicationHost`].
@@ -597,7 +591,10 @@ impl<A> ApplicationHost<A> {
 
     /// Reload theme and `reduce_motion` from disk (invoked by the inotify
     /// watcher in [`run_triton_app`] or manually in tests).
-    pub fn reload_theme<T>(&mut self) -> Vec<AppCommand<DesktopWindow, HostTimer<T>>> {
+    pub fn reload_theme(&mut self) -> Vec<AppCommand<DesktopWindow, A::Timer>>
+    where
+        A: TritonApp,
+    {
         if self.theme_watcher.poll() {
             vec![
                 AppCommand::SetReduceMotion(self.theme_watcher.reduce_motion()),
@@ -609,40 +606,9 @@ impl<A> ApplicationHost<A> {
     }
 }
 
-fn map_cmd<T>(cmd: AppCommand<DesktopWindow, T>) -> AppCommand<DesktopWindow, HostTimer<T>> {
-    match cmd {
-        AppCommand::Redraw(id) => AppCommand::Redraw(id),
-        AppCommand::RedrawAll => AppCommand::RedrawAll,
-        AppCommand::Focus(id, key) => AppCommand::Focus(id, key),
-        AppCommand::ScrollIntoView(id, key) => AppCommand::ScrollIntoView(id, key),
-        AppCommand::ScrollIntoViewAligned(id, key, align) => {
-            AppCommand::ScrollIntoViewAligned(id, key, align)
-        }
-        AppCommand::ScheduleTimer { tag, delay } => AppCommand::ScheduleTimer {
-            tag: HostTimer::App(tag),
-            delay,
-        },
-        AppCommand::CancelTimer(tag) => AppCommand::CancelTimer(HostTimer::App(tag)),
-        AppCommand::PauseTimer(tag) => AppCommand::PauseTimer(HostTimer::App(tag)),
-        AppCommand::ResumeTimer(tag) => AppCommand::ResumeTimer(HostTimer::App(tag)),
-        AppCommand::SetReduceMotion(rm) => AppCommand::SetReduceMotion(rm),
-        AppCommand::RecordShortcut(id) => AppCommand::RecordShortcut(id),
-        AppCommand::RequestActivation(req) => AppCommand::RequestActivation(req),
-        AppCommand::ActivateSurface { id, token } => AppCommand::ActivateSurface { id, token },
-        AppCommand::CopyClipboard(text) => AppCommand::CopyClipboard(text),
-        AppCommand::RequestClipboardPaste(id) => AppCommand::RequestClipboardPaste(id),
-        AppCommand::SetInputGrab(grab) => AppCommand::SetInputGrab(grab),
-        AppCommand::SetFullscreen(id, fs) => AppCommand::SetFullscreen(id, fs),
-        AppCommand::SetMaximized(id, max) => AppCommand::SetMaximized(id, max),
-        AppCommand::MinimizeWindow(id) => AppCommand::MinimizeWindow(id),
-        AppCommand::StartWindowMove(id) => AppCommand::StartWindowMove(id),
-        AppCommand::Quit => AppCommand::Quit,
-    }
-}
-
 impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
     type Message = A::Message;
-    type Timer = HostTimer<A::Timer>;
+    type Timer = A::Timer;
 
     fn window(&self) -> (WindowSpec, (u32, u32)) {
         self.app.window()
@@ -665,7 +631,7 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
         msg: Self::Message,
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.app.update(msg, now).into_iter().map(map_cmd).collect()
+        self.app.update(msg, now)
     }
 
     fn is_animating(&self, now: Instant) -> bool {
@@ -676,7 +642,7 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
         let mut cmds = vec![AppCommand::SetReduceMotion(
             self.theme_watcher.reduce_motion(),
         )];
-        cmds.extend(self.app.on_start(now).into_iter().map(map_cmd));
+        cmds.extend(self.app.on_start(now));
         cmds
     }
 
@@ -685,22 +651,11 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
         tag: Self::Timer,
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        match tag {
-            HostTimer::App(app_tag) => self
-                .app
-                .on_timer(app_tag, now)
-                .into_iter()
-                .map(map_cmd)
-                .collect(),
-        }
+        self.app.on_timer(tag, now)
     }
 
     fn on_close_requested(&mut self, now: Instant) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.app
-            .on_close_requested(now)
-            .into_iter()
-            .map(map_cmd)
-            .collect()
+        self.app.on_close_requested(now)
     }
 
     fn on_file_drop(
@@ -708,11 +663,7 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
         event: FileDropEvent,
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.app
-            .on_file_drop(event, now)
-            .into_iter()
-            .map(map_cmd)
-            .collect()
+        self.app.on_file_drop(event, now)
     }
 
     fn on_modifiers(
@@ -720,11 +671,7 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
         modifiers: Modifiers,
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.app
-            .on_modifiers(modifiers, now)
-            .into_iter()
-            .map(map_cmd)
-            .collect()
+        self.app.on_modifiers(modifiers, now)
     }
 
     fn on_raw_input(
@@ -732,11 +679,7 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
         event: RawInputEvent,
         now: Instant,
     ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.app
-            .on_raw_input(event, now)
-            .into_iter()
-            .map(map_cmd)
-            .collect()
+        self.app.on_raw_input(event, now)
     }
 
     fn sync_images(&mut self, images: &mut ImageStore) {
@@ -744,6 +687,266 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
     }
 
     fn on_exit(&mut self, metrics: Option<&SurfaceMetrics>) {
+        self.app.on_exit(metrics);
+    }
+}
+
+// ── TritonMultiWindowApp & MultiWindowHost ───────────────────────────────────
+
+/// High-level multi-window desktop application trait receiving live Triton
+/// system [`Theme`] & `reduce_motion` updates across every `xdg_toplevel`
+/// window managed by [`triton_engine::MultiWindowApp`].
+pub trait TritonMultiWindowApp: 'static {
+    type Message: fmt::Debug + 'static;
+    type Timer: Copy + Eq + Hash + fmt::Debug + 'static;
+
+    fn windows(&self) -> Vec<(triton_engine::WindowId, WindowSpec, (u32, u32))>;
+
+    fn view(
+        &self,
+        id: triton_engine::WindowId,
+        theme: &Theme,
+        ctx: &mut ViewContext<'_>,
+    ) -> Element<Self::Message>;
+
+    fn wrap_window(&self, _id: triton_engine::WindowId) -> bool {
+        true
+    }
+
+    fn shortcuts(&self, _id: triton_engine::WindowId) -> WindowShortcuts {
+        WindowShortcuts::default()
+    }
+
+    fn update(
+        &mut self,
+        id: triton_engine::WindowId,
+        msg: Self::Message,
+        now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>>;
+
+    fn is_animating(&self, _id: triton_engine::WindowId, _now: Instant) -> bool {
+        false
+    }
+
+    fn on_start(&mut self, _now: Instant) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        Vec::new()
+    }
+
+    fn on_timer(
+        &mut self,
+        _tag: Self::Timer,
+        _now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        Vec::new()
+    }
+
+    fn on_close_requested(
+        &mut self,
+        _id: triton_engine::WindowId,
+        _now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        if self.windows().len() <= 1 {
+            vec![AppCommand::Quit]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn on_window_closed(
+        &mut self,
+        _id: triton_engine::WindowId,
+        _now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        Vec::new()
+    }
+
+    fn on_file_drop(
+        &mut self,
+        _id: triton_engine::WindowId,
+        _event: FileDropEvent,
+        _now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        Vec::new()
+    }
+
+    fn on_modifiers(
+        &mut self,
+        _id: triton_engine::WindowId,
+        _modifiers: Modifiers,
+        _now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        Vec::new()
+    }
+
+    fn on_raw_input(
+        &mut self,
+        _id: triton_engine::WindowId,
+        _event: RawInputEvent,
+        _now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        Vec::new()
+    }
+
+    fn sync_images(&mut self, _images: &mut ImageStore) {}
+
+    fn on_exit(
+        &mut self,
+        _metrics: &std::collections::HashMap<triton_engine::WindowId, SurfaceMetrics>,
+    ) {
+    }
+}
+
+/// Adapts a [`TritonMultiWindowApp`] into a [`triton_engine::MultiWindowApp`]
+/// with automatic live system [`Theme`] & `reduce_motion` subscription.
+#[derive(Debug)]
+pub struct MultiWindowHost<A> {
+    app: A,
+    theme_watcher: LiveThemeWatcher,
+}
+
+impl<A> MultiWindowHost<A> {
+    pub fn new(app: A) -> Self {
+        Self {
+            app,
+            theme_watcher: LiveThemeWatcher::new(),
+        }
+    }
+
+    pub fn with_watcher(app: A, theme_watcher: LiveThemeWatcher) -> Self {
+        Self { app, theme_watcher }
+    }
+
+    pub fn inner(&self) -> &A {
+        &self.app
+    }
+
+    pub fn inner_mut(&mut self) -> &mut A {
+        &mut self.app
+    }
+
+    pub fn theme(&self) -> &Theme {
+        self.theme_watcher.theme()
+    }
+
+    pub fn reload_theme(&mut self) -> Vec<AppCommand<triton_engine::WindowId, A::Timer>>
+    where
+        A: TritonMultiWindowApp,
+    {
+        if self.theme_watcher.poll() {
+            vec![
+                AppCommand::SetReduceMotion(self.theme_watcher.reduce_motion()),
+                AppCommand::RedrawAll,
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+impl<A: TritonMultiWindowApp> triton_engine::MultiWindowApp for MultiWindowHost<A> {
+    type Message = A::Message;
+    type Timer = A::Timer;
+
+    fn windows(&self) -> Vec<(triton_engine::WindowId, WindowSpec, (u32, u32))> {
+        self.app.windows()
+    }
+
+    fn view(
+        &self,
+        id: triton_engine::WindowId,
+        ctx: &mut ViewContext<'_>,
+    ) -> Element<Self::Message> {
+        let theme = self.theme_watcher.theme();
+        let inner = self.app.view(id, theme, ctx);
+        if self.app.wrap_window(id) {
+            let key = NodeKey::named("triton-app-window").child(id.raw());
+            let win = ApplicationWindow::new(key, inner).shortcuts(self.app.shortcuts(id));
+            application_window(theme, ctx, win)
+        } else {
+            inner
+        }
+    }
+
+    fn update(
+        &mut self,
+        id: triton_engine::WindowId,
+        msg: Self::Message,
+        now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        self.app.update(id, msg, now)
+    }
+
+    fn is_animating(&self, id: triton_engine::WindowId, now: Instant) -> bool {
+        self.app.is_animating(id, now)
+    }
+
+    fn on_start(&mut self, now: Instant) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        let mut cmds = vec![AppCommand::SetReduceMotion(
+            self.theme_watcher.reduce_motion(),
+        )];
+        cmds.extend(self.app.on_start(now));
+        cmds
+    }
+
+    fn on_timer(
+        &mut self,
+        tag: Self::Timer,
+        now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        self.app.on_timer(tag, now)
+    }
+
+    fn on_close_requested(
+        &mut self,
+        id: triton_engine::WindowId,
+        now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        self.app.on_close_requested(id, now)
+    }
+
+    fn on_window_closed(
+        &mut self,
+        id: triton_engine::WindowId,
+        now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        self.app.on_window_closed(id, now)
+    }
+
+    fn on_file_drop(
+        &mut self,
+        id: triton_engine::WindowId,
+        event: FileDropEvent,
+        now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        self.app.on_file_drop(id, event, now)
+    }
+
+    fn on_modifiers(
+        &mut self,
+        id: triton_engine::WindowId,
+        modifiers: Modifiers,
+        now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        self.app.on_modifiers(id, modifiers, now)
+    }
+
+    fn on_raw_input(
+        &mut self,
+        id: triton_engine::WindowId,
+        event: RawInputEvent,
+        now: Instant,
+    ) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
+        self.app.on_raw_input(id, event, now)
+    }
+
+    fn sync_images(&mut self, images: &mut ImageStore) {
+        self.app.sync_images(images);
+    }
+
+    fn on_exit(
+        &mut self,
+        metrics: &std::collections::HashMap<triton_engine::WindowId, SurfaceMetrics>,
+    ) {
         self.app.on_exit(metrics);
     }
 }
@@ -801,4 +1004,13 @@ pub fn run_triton_app<A: TritonApp>(app: A) -> Result<(), EngineError> {
     let (tx, rx) = event_channel::<()>();
     let _ = spawn_theme_inotify(host.theme_watcher.watched_paths(), tx);
     run_desktop_with_events(host, rx, |host, (), _now| host.reload_theme())
+}
+
+/// Run a multi-window [`TritonMultiWindowApp`] with batteries-included,
+/// zero-idle-CPU inotify live system theme & `reduce_motion` watching.
+pub fn run_triton_multi_window<A: TritonMultiWindowApp>(app: A) -> Result<(), EngineError> {
+    let host = MultiWindowHost::new(app);
+    let (tx, rx) = event_channel::<()>();
+    let _ = spawn_theme_inotify(host.theme_watcher.watched_paths(), tx);
+    triton_engine::run_multi_window_with_events(host, rx, |host, (), _now| host.reload_theme())
 }

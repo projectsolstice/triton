@@ -70,8 +70,6 @@ pub fn view(state: &DemoState, theme: &Theme, ctx: &mut ViewContext<'_>) -> Elem
             .subtitle(mode.pick("Optical 3-slot centering", "subtitle-segment-01"))
             .draggable(false)
             .show_window_controls(true)
-            .scrolled(state.toolbar_preview_scrolled)
-            .floating(state.toolbar_preview_style == ToolbarStyle::FloatingHud)
             .start(preview_add),
     );
 
@@ -110,6 +108,13 @@ pub fn view(state: &DemoState, theme: &Theme, ctx: &mut ViewContext<'_>) -> Elem
             .truncate(),
         );
 
+    let effective_toolbar_style =
+        if state.toolbar_preview_style == ToolbarStyle::Flat && state.toolbar_preview_scrolled {
+            ToolbarStyle::Raised
+        } else {
+            state.toolbar_preview_style
+        };
+
     let preview_window = box_()
         .w_full()
         .h(180.0)
@@ -123,7 +128,7 @@ pub fn view(state: &DemoState, theme: &Theme, ctx: &mut ViewContext<'_>) -> Elem
             theme,
             ctx,
             ToolbarView::new("demo-preview-toolbar", preview_body)
-                .style(state.toolbar_preview_style)
+                .style(effective_toolbar_style)
                 .top_bar(preview_hb),
         ));
 

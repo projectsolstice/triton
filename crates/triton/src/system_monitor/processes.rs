@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use triton_engine::ui::ClickHandler;
 use triton_kit::{PillStatus, TagSize};
-use triton_kit::{empty_state, loading_state};
+use triton_kit::{StatusPage, loading_state, status_page};
 
 use crate::metric::system_monitor as m;
 use triton_design::icon::{Icon, IconStyle};
@@ -18,8 +18,8 @@ use triton_engine::{
 };
 use triton_kit::Theme;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, Chip, SearchField, SortDir, TableColumn, TableDensity, button,
-    chip, row_inks, search_field, table_header, table_row,
+    Button, ButtonSize, ButtonTone, Chip, Density, SearchField, SortDir, TableColumn, button, chip,
+    row_inks, search_field, table_header, table_row,
 };
 use triton_services::sysmon::ProcState;
 use triton_services::{Process, ProcessDetail, Signal};
@@ -193,7 +193,7 @@ fn header(
                 .map(|&(column, label, width)| head(column, label, Some(width))),
         )
         .collect();
-    table_header(&state.theme, TableDensity::Compact, columns)
+    table_header(&state.theme, Density::Compact, columns)
 }
 
 fn state_tag(p: &Process) -> Option<&'static str> {
@@ -256,7 +256,7 @@ fn process_row(
     table_row(
         triton_kit::TableRow {
             key: NodeKey::named(&format!("monitor-row-{pid}")),
-            density: TableDensity::Compact,
+            density: Density::Compact,
             selected: picked,
         },
         &state.theme,
@@ -524,7 +524,12 @@ pub(super) fn page(
     let list: Element<ShellMessage> = if state.system.processes.is_none() {
         loading_state("Reading…", theme, ctx.anim)
     } else if shown.is_empty() {
-        empty_state(Some(Icon::Search), "Nothing running matches", None, theme)
+        status_page(
+            theme,
+            StatusPage::new("Nothing running matches")
+                .icon(Icon::Search)
+                .compact(true),
+        )
     } else {
         let row_h = triton_kit::metric::table::ROW_COMPACT;
         virtual_list(

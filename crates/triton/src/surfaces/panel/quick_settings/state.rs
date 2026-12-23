@@ -53,7 +53,7 @@ pub struct State {
     pub tailscale_all: bool,
     /// Second-level exit node picker inside the Tailscale page.
     pub tailscale_exit_picker: bool,
-    /// Tailscale peer ID whose inline action strip is expanded.
+    /// Tailscale peer ID whose overflow popover menu is open.
     pub tailscale_peer_menu: Option<String>,
     /// Last copied string on the Tailscale page (for subtle inline confirmation).
     pub tailscale_copied: Option<String>,
@@ -428,6 +428,7 @@ impl State {
             }
             QsMessage::TailscaleCopy(value) => {
                 self.tailscale_copied = Some(value.clone());
+                self.tailscale_peer_menu = None;
                 vec![service(Command::CopyText(Secret::new(value)))]
             }
             QsMessage::TailscaleLogin => vec![service(Command::TailscaleLogin)],

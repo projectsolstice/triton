@@ -295,6 +295,13 @@ impl InstallerApp {
         self.logs.push_back(line);
     }
 
+    fn scroll_logs_tail_cmd() -> AppCommand<u32, MockTick> {
+        AppCommand::ScrollIntoView(
+            0,
+            triton_kit::ConsoleView::tail_key(NodeKey::named("installer-logs")),
+        )
+    }
+
     fn begin_install(&mut self) -> Commands {
         let Some(disk) = self.selected().cloned() else {
             return Vec::new();
@@ -365,6 +372,7 @@ impl InstallerApp {
     }
 
     pub fn handle_event(&mut self, event: InstallerEvent, _now: Instant) -> Commands {
+        let mut scroll_tail = false;
         match event {
             InstallerEvent::DisksLoaded(Ok(disks)) => {
                 self.loading_disks = false;
@@ -390,10 +398,12 @@ impl InstallerApp {
                     self.stage = stage;
                     self.percent = percent.min(100);
                     self.push_log(format!("[{:3}%] {message}", self.percent));
+                    scroll_tail = self.show_logs;
                     self.status_message = message;
                 }
                 InstallEvent::Log { line } => {
                     self.push_log(line);
+                    scroll_tail = self.show_logs;
                 }
                 InstallEvent::Complete {
                     disk,
@@ -420,7 +430,10 @@ impl InstallerApp {
                 }
                 InstallEvent::Error { stage, message } => {
                     self.installing = false;
-                    self.show_logs = true;
+                    if !self.show_logs {
+                        self.show_logs = true;
+                        scroll_tail = true;
+                    }
                     self.error = Some(format!("{stage}: {message}"));
                 }
             },
@@ -430,12 +443,20 @@ impl InstallerApp {
             InstallerEvent::InstallFinished(Err(err)) => {
                 self.installing = false;
                 if self.error.is_none() {
-                    self.show_logs = true;
+                    if !self.show_logs {
+                        self.show_logs = true;
+                        scroll_tail = true;
+                    }
                     self.error = Some(err);
                 }
             }
         }
-        vec![AppCommand::RedrawAll]
+        let mut cmds = Vec::new();
+        if scroll_tail {
+            cmds.push(Self::scroll_logs_tail_cmd());
+        }
+        cmds.push(AppCommand::RedrawAll);
+        cmds
     }
 }
 
@@ -566,6 +587,9 @@ impl ShellApp for InstallerApp {
             }
             InstallerMsg::ToggleLogs => {
                 self.show_logs = !self.show_logs;
+                if self.show_logs {
+                    extra.push(Self::scroll_logs_tail_cmd());
+                }
             }
             InstallerMsg::CopyRecoveryKey => {
                 if let Step::RecoveryKey { recovery_key, .. } = &self.step {

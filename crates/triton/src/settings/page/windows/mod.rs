@@ -12,8 +12,8 @@ use crate::niri::window_rules::{
     ExternalRule, Opens, RuleWidth, Scope, WindowRule, default_window_rules,
 };
 use crate::settings::blocks::{
-    Elements, Setting, chevron, choice, disclosure_chevron, flip, group, send,
-    subpage_header as sub_head,
+    Elements, Setting, check_row, chevron, choice, disclosure_chevron, group, send,
+    subpage_header as sub_head, switch_row,
 };
 use crate::settings::{SettingsMsg, State, Subpage};
 use crate::shell::ShellMessage;
@@ -270,11 +270,7 @@ pub(super) fn body(
     for ((title, key, on, wide), set_on, set_width) in lines {
         let on = on == Some(true);
         let to = with(layout, |v| set_on(v, !on));
-        let mut rows = vec![
-            Setting::new(title)
-                .control(flip(key, on, to, state, ctx))
-                .build(state),
-        ];
+        let mut rows = vec![switch_row(key, title, None, on, to, state, ctx)];
         if on {
             rows.push(pixels(
                 &format!("{key}-width"),
@@ -746,18 +742,15 @@ fn rule_editor_body(
                 ))
                 .build(state),
         );
-        match_rows.push(
-            Setting::new("Use regular expressions")
-                .subtitle("Off matches exact text automatically")
-                .control(rule_switch(
-                    "rule-field-regex",
-                    editor.regex,
-                    WindowRuleMsg::SetRegex(!editor.regex),
-                    state,
-                    ctx,
-                ))
-                .build(state),
-        );
+        match_rows.push(check_row(
+            "rule-field-regex",
+            "Use regular expressions",
+            Some("Off matches exact text automatically"),
+            editor.regex,
+            SettingsMsg::WindowRule(WindowRuleMsg::SetRegex(!editor.regex)),
+            state,
+            ctx,
+        ));
         let scopes = [
             ("Any", Scope::All),
             ("Tiled", Scope::Tiled),
@@ -908,18 +901,15 @@ fn rule_editor_body(
     }
 
     let unfocused = rule.open_focused == Some(false);
-    behavior_rows.push(
-        Setting::new("Open unfocused")
-            .subtitle("Don't steal focus when new windows appear")
-            .control(rule_switch(
-                "rule-field-unfocused",
-                unfocused,
-                WindowRuleMsg::SetOpenUnfocused(!unfocused),
-                state,
-                ctx,
-            ))
-            .build(state),
-    );
+    behavior_rows.push(check_row(
+        "rule-field-unfocused",
+        "Open unfocused",
+        Some("Don't steal focus when new windows appear"),
+        unfocused,
+        SettingsMsg::WindowRule(WindowRuleMsg::SetOpenUnfocused(!unfocused)),
+        state,
+        ctx,
+    ));
 
     sections.push(group("Behavior", behavior_rows, state));
 
@@ -983,29 +973,24 @@ fn rule_editor_body(
     }
     look_rows.push(opacity_row.build(state));
 
-    look_rows.push(
-        Setting::new("Blur behind")
-            .control(rule_switch(
-                "rule-field-blur",
-                rule.blur,
-                WindowRuleMsg::SetBlur(!rule.blur),
-                state,
-                ctx,
-            ))
-            .build(state),
-    );
-    look_rows.push(
-        Setting::new("Hide from screen sharing")
-            .subtitle("Redacts this window in recordings and screen shares")
-            .control(rule_switch(
-                "rule-field-hidden",
-                rule.hidden,
-                WindowRuleMsg::SetHidden(!rule.hidden),
-                state,
-                ctx,
-            ))
-            .build(state),
-    );
+    look_rows.push(check_row(
+        "rule-field-blur",
+        "Blur behind",
+        None,
+        rule.blur,
+        SettingsMsg::WindowRule(WindowRuleMsg::SetBlur(!rule.blur)),
+        state,
+        ctx,
+    ));
+    look_rows.push(check_row(
+        "rule-field-hidden",
+        "Hide from screen sharing",
+        Some("Redacts this window in recordings and screen shares"),
+        rule.hidden,
+        SettingsMsg::WindowRule(WindowRuleMsg::SetHidden(!rule.hidden)),
+        state,
+        ctx,
+    ));
 
     sections.push(group("Appearance & privacy", look_rows, state));
 
@@ -1036,11 +1021,8 @@ fn rule_editor_body(
 
 pub(super) fn modal(
     settings: &State,
-    state: &ShellState,
-    _width: f32,
-    _height: f32,
-    ctx: &mut ViewContext<'_>,
-) -> Option<Message> {
+    _state: &ShellState,
+) -> Option<triton_kit::AlertDialog<ShellMessage>> {
     if !matches!(
         settings.window_rules.modal,
         Some(WindowRulesModal::ConfirmReset)
@@ -1056,7 +1038,5 @@ pub(super) fn modal(
             cancel: SettingsMsg::WindowRule(WindowRuleMsg::Dismiss),
             accept: SettingsMsg::WindowRule(WindowRuleMsg::ConfirmReset),
         },
-        state,
-        ctx,
     ))
 }

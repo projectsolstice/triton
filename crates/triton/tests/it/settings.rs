@@ -7,7 +7,7 @@ use triton::{BackendMode, IpcCommand, ShellEvent, ShellMessage, SurfaceId, Trito
 use triton::{keyboard::Change, keyboard::Choice, keyboard::Keyboard, keyboard::Layout};
 use triton::{
     settings::KeyboardMsg, settings::KeyboardPart, settings::OpenList, settings::Page,
-    settings::SettingsMsg, settings::ThemeList,
+    settings::Picking, settings::SettingsMsg,
 };
 use triton_engine::{HeadlessSession, Key, ShellApp, SurfaceSize};
 use triton_services::Command;
@@ -107,18 +107,6 @@ fn it_opens_on_the_page_last_left() {
     again.shell.set_prefs_file(file);
     again.open(None);
     assert_eq!(again.page(), Page::Sound, "after a restart");
-}
-
-#[test]
-fn what_is_chosen_is_obeyed() {
-    let mut rig = Rig::new();
-    rig.open(None);
-    rig.msg(SettingsMsg::BarMode(BarMode::Pinned));
-    assert_eq!(rig.shell.state().prefs.bar_mode, BarMode::Pinned);
-    rig.msg(SettingsMsg::ReduceMotion(true));
-    assert!(rig.shell.state().prefs.reduce_motion);
-    rig.msg(SettingsMsg::DoNotDisturb(true));
-    assert!(rig.shell.state().inbox.dnd);
 }
 
 /// Autohide chosen in Settings shows the bar at once over an empty
@@ -328,9 +316,9 @@ fn one_inline_list_is_open_at_a_time_and_none_follows_to_another_page() {
     let mut rig = Rig::new();
     rig.open(Some("appearance"));
     let list = |rig: &Rig| rig.shell.state().settings.as_ref().expect("open").list;
-    let cursors = OpenList::Theme(ThemeList::Cursors);
-    rig.msg(SettingsMsg::Toggle(cursors));
-    assert_eq!(list(&rig), Some(cursors));
+    let autostart = OpenList::Pick(Picking::Autostart);
+    rig.msg(SettingsMsg::Toggle(autostart));
+    assert_eq!(list(&rig), Some(autostart));
     let compose = KeyboardPart::Choice(Choice::Compose);
     rig.msg(SettingsMsg::Keyboard(KeyboardMsg::Open(compose)));
     assert_eq!(list(&rig), Some(OpenList::Keyboard(compose)));

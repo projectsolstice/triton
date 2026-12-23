@@ -257,15 +257,12 @@ pub(super) fn scroll_suffix(settings: &State) -> &'static str {
 pub(super) fn modal(
     settings: &State,
     state: &ShellState,
-    width: f32,
-    height: f32,
-    ctx: &mut ViewContext<'_>,
-) -> Option<Element<ShellMessage>> {
+) -> Option<triton_kit::AlertDialog<ShellMessage>> {
     match settings.page {
         Page::Keyboard if settings.subpage == Some(Subpage::Shortcuts) => {
-            shortcuts::modal(settings, state, width, height, ctx)
+            shortcuts::modal(settings, state)
         }
-        Page::Windows => windows::modal(settings, state, width, height, ctx),
+        Page::Windows => windows::modal(settings, state),
         _ => None,
     }
 }

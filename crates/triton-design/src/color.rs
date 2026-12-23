@@ -44,6 +44,48 @@ impl Color {
         }
     }
 
+    /// Parse `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA` (leading/trailing whitespace trimmed).
+    pub fn from_hex(s: &str) -> Option<Self> {
+        let hex = s.trim().strip_prefix('#')?;
+        let bytes = hex.as_bytes();
+        let nibble = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        };
+        let byte_from_nibble = |b: u8| nibble(b).map(|n| n * 17);
+        let byte_from_pair = |hi: u8, lo: u8| Some(nibble(hi)? * 16 + nibble(lo)?);
+        let (r, g, b, a) = match *bytes {
+            [r, g, b] => (
+                byte_from_nibble(r)?,
+                byte_from_nibble(g)?,
+                byte_from_nibble(b)?,
+                255,
+            ),
+            [r, g, b, a] => (
+                byte_from_nibble(r)?,
+                byte_from_nibble(g)?,
+                byte_from_nibble(b)?,
+                byte_from_nibble(a)?,
+            ),
+            [r1, r2, g1, g2, b1, b2] => (
+                byte_from_pair(r1, r2)?,
+                byte_from_pair(g1, g2)?,
+                byte_from_pair(b1, b2)?,
+                255,
+            ),
+            [r1, r2, g1, g2, b1, b2, a1, a2] => (
+                byte_from_pair(r1, r2)?,
+                byte_from_pair(g1, g2)?,
+                byte_from_pair(b1, b2)?,
+                byte_from_pair(a1, a2)?,
+            ),
+            _ => return None,
+        };
+        Some(Self::from_rgba8(r, g, b, f32::from(a) / 255.0))
+    }
+
     pub const fn to_array(self) -> [f32; 4] {
         [self.r, self.g, self.b, self.a]
     }
@@ -145,6 +187,13 @@ pub struct StateLayer {
 
 pub const STATE_LAYER: StateLayer = tokens::STATE_LAYER;
 
+/// Scrim behind the always-dark power menu.
+pub const POWER_SCRIM: Color = Color::from_rgba(0.0, 0.0392, 0.1176, 0.6);
+
+/// Flat backdrops behind headless `--snap` PNGs.
+pub const SNAPSHOT_BACKDROP_DARK: Color = Color::from_rgba(0.11, 0.12, 0.15, 1.0);
+pub const SNAPSHOT_BACKDROP_LIGHT: Color = Color::from_rgba(0.84, 0.86, 0.90, 1.0);
+
 /// `color` over `base` at `opacity`, as a state layer is composited
 /// (straight alpha, source over). Over an opaque base this tints the base;
 /// over a see-through one it adds the layer's own colour, so a hover on a
@@ -192,4 +241,44 @@ pub fn contrast(a: Color, b: Color) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Color;
+
+    #[test]
+    fn from_hex_parses_all_supported_lengths() {
+        assert_eq!(Color::from_hex("#fff"), Some(Color::WHITE));
+        assert_eq!(Color::from_hex("  #000  "), Some(Color::BLACK));
+        assert_eq!(
+            Color::from_hex("#f0a8"),
+            Some(Color::from_rgba8(0xff, 0x00, 0xaa, 0x88 as f32 / 255.0))
+        );
+        assert_eq!(
+            Color::from_hex("#112233"),
+            Some(Color::from_rgb8(0x11, 0x22, 0x33))
+        );
+        assert_eq!(
+            Color::from_hex("#1A2b3C80"),
+            Some(Color::from_rgba8(0x1a, 0x2b, 0x3c, 0x80 as f32 / 255.0))
+        );
+    }
+
+    #[test]
+    fn from_hex_rejects_invalid_inputs() {
+        for bad in [
+            "",
+            "#",
+            "fff",
+            "#1",
+            "#12",
+            "#12345",
+            "#1234567",
+            "#123456789",
+            "#ggg",
+        ] {
+            assert_eq!(Color::from_hex(bad), None, "{bad:?}");
+        }
+    }
 }

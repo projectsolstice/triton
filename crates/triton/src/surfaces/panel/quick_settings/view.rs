@@ -233,11 +233,12 @@ fn edit_page(
     let active_ids = draft.shown();
     let active_len = active_ids.len();
     let active_grid = if active_ids.is_empty() {
-        empty_state(
-            Some(Icon::GridView),
-            "No tiles",
-            Some("Tap a tile below to add it"),
+        triton_kit::status_page(
             theme,
+            triton_kit::StatusPage::new("No tiles")
+                .icon(Icon::GridView)
+                .description("Tap a tile below to add it")
+                .compact(true),
         )
     } else {
         let cells: Vec<Element<ShellMessage>> = active_ids

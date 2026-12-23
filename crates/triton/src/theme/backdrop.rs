@@ -122,7 +122,7 @@ pub(crate) fn dimmed_image_scaled<M>(
         pic = pic.transform(SubtreeTransform::scaling(scale));
     }
     root.child(layer().clip().child(pic))
-        .child(layer().bg(Rgba::from_rgba(0.0, 0.0, 0.0, dim)))
+        .child(layer().bg(NIGHT.with_alpha(dim)))
         .child(layer().bg_gradient(fade(0.0, 0.3, 0.35)))
         .child(layer().bg_gradient(fade(std::f32::consts::FRAC_PI_2, 0.25, 0.12)))
 }

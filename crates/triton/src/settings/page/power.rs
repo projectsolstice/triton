@@ -4,7 +4,7 @@
 use crate::niri::input::PowerKey;
 use crate::prefs::{BLANK_CHOICES, DIM_CHOICES, LOCKED_OFF_CHOICES, SUSPEND_CHOICES, SuspendAfter};
 use crate::settings::SettingsMsg;
-use crate::settings::blocks::{Elements, Setting, choice, group, send, toggle};
+use crate::settings::blocks::{Elements, Setting, choice, group, switch_row};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use triton_design::icon::Icon;
@@ -90,17 +90,20 @@ fn combo_options<T: Copy + PartialEq + 'static>(
 
 fn low_battery_saver(state: &ShellState, ctx: &mut ViewContext<'_>) -> Message {
     let on = state.prefs.low_battery_saver;
-    let mut row = Setting::new("Automatic power saver").control(toggle(
+    let subtitle = state
+        .system
+        .power
+        .saver_held
+        .then_some("Active on low battery");
+    switch_row(
         "settings-low-battery-saver",
+        "Automatic power saver",
+        subtitle,
         on,
-        send(SettingsMsg::LowBatterySaver(!on)),
+        SettingsMsg::LowBatterySaver(!on),
         state,
         ctx,
-    ));
-    if state.system.power.saver_held {
-        row = row.subtitle("Active on low battery");
-    }
-    row.build(state)
+    )
 }
 
 fn critical_action(action: &str, state: &ShellState) -> Message {

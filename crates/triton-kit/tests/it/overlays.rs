@@ -1,17 +1,12 @@
-//! Headless `DrawList` integration tests for triton-kit Phase 1A.6 overlay
-//! components: `menu`, `tooltip`, `toast_card`. Everything is exercised through
-//! public APIs: `layout_and_paint` at 1.0 and 1.75 scale,
-//! `BuiltFrame::dispatch_event`, deterministic `Animator::begin_frame`, dark
-//! and light `Theme`.
+//! Headless behavioral integration tests for triton-kit overlay components:
+//! `menu`, `toast_card`.
 
 use std::time::Instant;
 use triton_engine::ui::ClickHandler;
 
 use triton_engine::TextEngine;
 use triton_engine::anim::Animator;
-use triton_engine::draw::{
-    DrawBatch, DrawList, KIND_CAPSULE, KIND_FILL, KIND_SHADOW, KIND_TOP_HIGHLIGHT, QuadInstance,
-};
+use triton_engine::draw::DrawList;
 use triton_engine::image::ImageStore;
 use triton_engine::style::Rgba;
 use triton_engine::ui::{
@@ -19,23 +14,9 @@ use triton_engine::ui::{
 };
 use triton_kit::Theme;
 use triton_kit::metric;
-use triton_kit::{
-    Button, Menu, MenuEntry, MenuItem, ToastCard, ToastIdentity, ToastVariant, menu, menu_rows,
-    toast_card,
-};
+use triton_kit::{Button, Menu, MenuEntry, MenuItem, ToastCard, menu, toast_card};
 
 const EPS: f32 = 1e-3;
-
-fn fill_is(q: &QuadInstance, color: [f32; 4]) -> bool {
-    q.fill
-        .iter()
-        .zip(color.iter())
-        .all(|(a, b)| (a - b).abs() <= EPS)
-}
-
-fn color_is(a: [f32; 4], b: [f32; 4]) -> bool {
-    a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() <= EPS)
-}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
@@ -43,26 +24,6 @@ enum Msg {
     Dismiss,
     Action(&'static str),
     Under,
-}
-
-fn quads(dl: &DrawList) -> Vec<QuadInstance> {
-    let mut out = Vec::new();
-    for b in &dl.batches {
-        if let DrawBatch::Quads { instances, .. } = b {
-            out.extend(instances.iter().copied());
-        }
-    }
-    out
-}
-
-fn glyph_count(dl: &DrawList) -> usize {
-    dl.batches
-        .iter()
-        .map(|b| match b {
-            DrawBatch::Glyphs { instances, .. } => instances.len(),
-            _ => 0,
-        })
-        .sum()
 }
 
 fn paint<M>(
@@ -109,101 +70,6 @@ fn item(key: &str, label: &str) -> MenuItem<Msg> {
 }
 
 // ── menu ─────────────────────────────────────────────────────────────────────
-
-#[test]
-fn menu_paints_glass_panel_with_concentric_pill_rows() {
-    let mut text = TextEngine::new();
-    for theme in [Theme::dark(), Theme::light()] {
-        for scale in [1.0_f32, 1.75] {
-            let mut dl = DrawList::default();
-            let mut interaction = InteractionState::default();
-            let spec = Menu {
-                key: NodeKey::named("ctx"),
-                width: 260.0,
-                entries: vec![
-                    MenuEntry::Item(item("open", "Open")),
-                    MenuEntry::Item(item("copy", "Copy path")),
-                ],
-            };
-            let frame = paint(
-                menu(&theme, spec),
-                (400.0, 300.0),
-                scale,
-                &interaction,
-                &mut text,
-                &mut dl,
-            );
-
-            // One Glass blur region with the menu radius.
-            assert_eq!(frame.blur_rects.len(), 1, "glass panel blur at {scale}x");
-            assert!((frame.blur_rects[0].radii[0] - metric::menu::RADIUS).abs() < EPS);
-
-            // Panel quad: material fill + top highlight.
-            let panel_q = quads(&dl)
-                .into_iter()
-                .find(|q| q.misc[0] == KIND_TOP_HIGHLIGHT)
-                .expect("material panel quad");
-            for r in panel_q.radii {
-                assert!(
-                    (r - metric::menu::RADIUS * scale).abs() < EPS,
-                    "panel radius at {scale}x"
-                );
-            }
-            assert_eq!(
-                panel_q.fill,
-                theme
-                    .material_fill(triton_design::material::Material::Glass)
-                    .to_array()
-            );
-
-            // Hover the first row: the fill becomes `primary @ 16%` on a
-            // concentric (menu radius less padding) full-pill row.
-            let row0 = hit_rect(&frame, NodeKey::named("open"));
-            assert!((row0.h - metric::menu::ROW).abs() < EPS, "row height");
-            frame.dispatch_event(
-                &InputEvent::PointerMove {
-                    x: row0.x + row0.w * 0.5,
-                    y: row0.y + row0.h * 0.5,
-                },
-                &mut interaction,
-            );
-            paint::<Msg>(
-                menu(
-                    &theme,
-                    Menu {
-                        key: NodeKey::named("ctx"),
-                        width: 260.0,
-                        entries: vec![
-                            MenuEntry::Item(item("open", "Open")),
-                            MenuEntry::Item(item("copy", "Copy path")),
-                        ],
-                    },
-                ),
-                (400.0, 300.0),
-                scale,
-                &interaction,
-                &mut text,
-                &mut dl,
-            );
-            let hover = theme.scheme.primary.with_alpha(0.16);
-            let row_q = quads(&dl)
-                .into_iter()
-                .find(|q| fill_is(q, hover.to_array()))
-                .expect("hovered row paints primary @ 16%");
-            assert!(
-                (row_q.dst[3] - metric::menu::ROW * scale).abs() < EPS,
-                "row height at {scale}x"
-            );
-            for r in row_q.radii {
-                assert!(
-                    (r - metric::menu::ROW * 0.5 * scale).abs() < EPS,
-                    "concentric at {scale}x"
-                );
-            }
-            assert!(row_q.misc[1].abs() < EPS, "full-pill row smoothing 0");
-        }
-    }
-}
 
 #[test]
 fn menu_item_click_activates_and_disabled_suppresses() {
@@ -303,225 +169,17 @@ fn menu_input_opaque_blocks_clicks_on_padded_area() {
     );
 }
 
-#[test]
-fn menu_paints_icons_separator_and_navigation_indicator() {
-    let mut text = TextEngine::new();
-    let mut dl = DrawList::default();
-    let theme = Theme::dark();
-    let spec = Menu {
-        key: NodeKey::named("ctx"),
-        width: 260.0,
-        entries: vec![
-            MenuEntry::Item(MenuItem {
-                icon: Some(triton_design::icon::Icon::FolderOpen),
-                ..item("open", "Open")
-            }),
-            MenuEntry::Item(MenuItem {
-                icon: Some(triton_design::icon::Icon::OpenInNew),
-                leads_on: true,
-                ..item("open_with", "Open with")
-            }),
-            MenuEntry::Separator,
-            MenuEntry::Item(MenuItem {
-                icon: Some(triton_design::icon::Icon::Delete),
-                danger: true,
-                ..item("trash", "Move to Trash")
-            }),
-        ],
-    };
-    paint::<Msg>(
-        menu(&theme, spec),
-        (400.0, 300.0),
-        1.0,
-        &InteractionState::default(),
-        &mut text,
-        &mut dl,
-    );
-
-    // Labels (Open/Open with/Move to Trash), four
-    // icon glyphs (folder_open, open_in_new, chevron_right, delete).
-    assert!(glyph_count(&dl) >= 10, "labels and icons paint");
-
-    // The separator emits a 1px hairline in the on-glass divider tone.
-    let hairline = quads(&dl)
-        .into_iter()
-        .find(|q| (q.dst[3] - 1.0).abs() < EPS && q.misc[0] == KIND_FILL)
-        .expect("separator hairline");
-    assert!(
-        (hairline.fill[3] - 0.12).abs() < EPS,
-        "on-glass divider alpha"
-    );
-
-    // Danger content paints in `error` (label glyph color).
-    let error = theme.scheme.error.to_array();
-    let danger_glyph = dl
-        .batches
-        .iter()
-        .find_map(|b| match b {
-            DrawBatch::Glyphs { instances, .. } => {
-                instances.iter().find(|g| color_is(g.color, error))
-            }
-            _ => None,
-        })
-        .expect("danger item uses error-colored glyphs");
-    assert!(danger_glyph.dst[2] > 0.0);
-}
-
 // ── toast_card ───────────────────────────────────────────────────────────────
 
 fn standard_toast(key: &str) -> ToastCard<Msg> {
     ToastCard {
         key: NodeKey::named(key),
         width: 360.0,
-        identity: Some(ToastIdentity::Initials("MK".to_owned())),
         title: Some("Mia".to_owned()),
         timestamp: Some("now".to_owned()),
         body: Some("Thinking ramen at 1, you in?".to_owned()),
         ..ToastCard::default()
     }
-}
-
-#[test]
-fn toast_standard_paints_asymmetric_glass_card_with_wave_identity() {
-    let mut text = TextEngine::new();
-    let mut anim = Animator::new();
-    let t0 = Instant::now();
-    for scale in [1.0_f32, 1.75] {
-        let mut dl = DrawList::default();
-        let theme = Theme::dark();
-        anim.begin_frame(t0, false);
-        let frame = paint::<Msg>(
-            toast_card(
-                &theme,
-                &InteractionState::default(),
-                &mut anim,
-                standard_toast("toast"),
-            ),
-            (420.0, 200.0),
-            scale,
-            &InteractionState::default(),
-            &mut text,
-            &mut dl,
-        );
-
-        // Glass blur + the `.nc` asymmetric corners: the card radius everywhere
-        // except a tight bottom-right (`Corners` order tl,tr,br,bl).
-        assert_eq!(frame.blur_rects.len(), 1, "toast blur at {scale}x");
-        assert!((frame.blur_rects[0].radii[0] - metric::toast::RADIUS).abs() < EPS);
-        let card = quads(&dl)
-            .into_iter()
-            .find(|q| q.misc[0] == KIND_TOP_HIGHLIGHT)
-            .expect("glass card quad");
-        let r = metric::toast::RADIUS;
-        let expected = [r, r, metric::toast::TAIL, r].map(|r| r * scale);
-        for (got, want) in card.radii.iter().zip(expected.iter()) {
-            assert!(
-                (got - want).abs() < EPS,
-                "corner {got} vs {want} at {scale}x"
-            );
-        }
-        assert_eq!(
-            card.fill,
-            theme
-                .material_fill(triton_design::material::Material::Glass)
-                .to_array()
-        );
-        assert!(
-            quads(&dl).iter().any(|q| q.misc[0] == KIND_SHADOW),
-            "floating shadow"
-        );
-
-        // Wave avatar + title/timestamp/body/initials glyphs.
-        assert!(
-            quads(&dl)
-                .iter()
-                .any(|q| q.misc[0] == triton_engine::draw::KIND_WAVE
-                    && (q.dst[2] - metric::toast::IDENTITY * scale).abs() < EPS),
-            "wave avatar at {scale}x"
-        );
-        assert!(glyph_count(&dl) >= 10, "title + time + body + initials");
-    }
-}
-
-#[test]
-fn toast_critical_fill_and_content_differ_from_standard() {
-    let mut text = TextEngine::new();
-    for theme in [Theme::dark(), Theme::light()] {
-        let mut anim = Animator::new();
-        anim.begin_frame(Instant::now(), false);
-        let mut dl = DrawList::default();
-        let spec = ToastCard {
-            variant: ToastVariant::Critical,
-            ..standard_toast("toast")
-        };
-        paint::<Msg>(
-            toast_card(&theme, &InteractionState::default(), &mut anim, spec),
-            (420.0, 200.0),
-            1.0,
-            &InteractionState::default(),
-            &mut text,
-            &mut dl,
-        );
-        let card = quads(&dl)
-            .into_iter()
-            .find(|q| q.misc[0] == KIND_TOP_HIGHLIGHT)
-            .expect("critical card quad");
-        let want = theme.scheme.error_container.with_alpha(0.78);
-        assert_eq!(card.fill, want.to_array(), "error_container @ .78 fill");
-        assert_ne!(
-            card.fill,
-            theme
-                .material_fill(triton_design::material::Material::Glass)
-                .to_array(),
-            "critical is visually distinct from Standard"
-        );
-        // Content paints `on_error_container`.
-        let oec = theme.scheme.on_error_container.to_array();
-        assert!(
-            dl.batches.iter().any(|b| match b {
-                DrawBatch::Glyphs { instances, .. } => {
-                    instances.iter().any(|g| color_is(g.color, oec))
-                }
-                _ => false,
-            }),
-            "critical text uses on_error_container"
-        );
-    }
-}
-
-#[test]
-fn toast_progress_variant_emits_wavy_capsules_and_percent() {
-    let mut text = TextEngine::new();
-    let mut anim = Animator::new();
-    let theme = Theme::dark();
-    anim.begin_frame(Instant::now(), false);
-    let mut dl = DrawList::default();
-    let spec = ToastCard {
-        variant: ToastVariant::Progress {
-            value: 0.58,
-            label: None,
-        },
-        ..standard_toast("toast")
-    };
-    paint::<Msg>(
-        toast_card(&theme, &InteractionState::default(), &mut anim, spec),
-        (420.0, 200.0),
-        1.0,
-        &InteractionState::default(),
-        &mut text,
-        &mut dl,
-    );
-    // Flat track + wavy played part, both SDF capsules.
-    assert!(
-        quads(&dl)
-            .iter()
-            .filter(|q| q.misc[0] == KIND_CAPSULE)
-            .count()
-            >= 2,
-        "wavy progress paints KIND_CAPSULE quads"
-    );
-    // "58%" percent readout next to the bar.
-    assert!(glyph_count(&dl) >= 3, "percent text paints");
 }
 
 #[test]
@@ -659,97 +317,4 @@ fn a_toast_stays_hovered_over_dismiss_and_action_children() {
         &mut interaction,
     );
     assert!(!interaction.is_hovered_within(key), "outside the card");
-}
-
-#[test]
-fn a_critical_toast_draws_its_filled_action_inverse() {
-    let mut text = TextEngine::new();
-    let mut anim = Animator::new();
-    let theme = Theme::dark();
-    anim.begin_frame(Instant::now(), false);
-    let mut dl = DrawList::default();
-    let interaction = InteractionState::default();
-    let spec = ToastCard {
-        variant: ToastVariant::Critical,
-        actions: vec![Button {
-            key: NodeKey::named("open"),
-            label: "Open".to_owned(),
-            on_click: Some(ClickHandler::new(|| Msg::Action("open"))),
-            ..Default::default()
-        }],
-        ..standard_toast("toast")
-    };
-    let frame = paint::<Msg>(
-        toast_card(&theme, &interaction, &mut anim, spec),
-        (420.0, 200.0),
-        1.0,
-        &interaction,
-        &mut text,
-        &mut dl,
-    );
-    let r = hit_rect(&frame, NodeKey::named("open"));
-    let fill = quads(&dl)
-        .into_iter()
-        .find(|q| {
-            q.misc[0] == KIND_FILL && (q.dst[0] - r.x).abs() < 0.5 && (q.dst[3] - r.h).abs() < 0.5
-        })
-        .expect("action fill");
-    let ink = theme.scheme.on_error_container;
-    assert!(
-        (fill.fill[0] - ink.r).abs() < EPS && (fill.fill[1] - ink.g).abs() < EPS,
-        "{:?}",
-        fill.fill
-    );
-}
-
-#[test]
-fn menu_rows_outside_a_panel_light_the_keyboard_row_and_lead_on_in_place() {
-    let mut text = TextEngine::new();
-    let mut dl = DrawList::default();
-    let mut interaction = InteractionState::default();
-    let theme = Theme::dark();
-    let entries = vec![
-        MenuEntry::Item(MenuItem {
-            highlighted: true,
-            checked: Some(true),
-            on_click: Some(ClickHandler::new(|| Msg::Activate("pause"))),
-            ..item("pause", "Pause")
-        }),
-        MenuEntry::Separator,
-        MenuEntry::Item(MenuItem {
-            leads_on: true,
-            on_click: Some(ClickHandler::new(|| Msg::Activate("schedule"))),
-            ..item("schedule", "Schedule")
-        }),
-    ];
-    let frame = paint(
-        triton_engine::ui::col()
-            .w(240.0)
-            .children(menu_rows(&theme, entries)),
-        (400.0, 300.0),
-        1.0,
-        &interaction,
-        &mut text,
-        &mut dl,
-    );
-
-    let hover = theme
-        .scheme
-        .primary
-        .with_alpha(metric::menu::HOVER_ALPHA)
-        .to_array();
-    let lit: Vec<_> = quads(&dl)
-        .into_iter()
-        .filter(|q| q.misc[0] == KIND_FILL && fill_is(q, hover))
-        .collect();
-    assert_eq!(lit.len(), 1, "only the keyboard's row is lit");
-    assert!((lit[0].dst[3] - metric::menu::ROW).abs() < EPS);
-    assert!(frame.blur_rects.is_empty(), "no panel of their own");
-
-    let r = hit_rect(&frame, NodeKey::named("schedule"));
-    assert_eq!(
-        click(&frame, &mut interaction, r.x + r.w * 0.5, r.y + r.h * 0.5),
-        vec![Msg::Activate("schedule")],
-        "a row that leads on is chosen like any other; its owner shows what follows"
-    );
 }

@@ -5,7 +5,7 @@ use crate::pictures::PictureKey;
 use crate::prefs::{ACCENTS, Accent, seed_color};
 use crate::schedule::Schedule;
 use crate::settings::blocks::{Elements, Setting, choice, group, picker, send, time_of_day};
-use crate::settings::{OpenList, SettingsMsg, State, ThemeList};
+use crate::settings::{SettingsMsg, State};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use triton_design::color::{Color, Variant, luminance};
@@ -104,7 +104,7 @@ fn schedule(state: &ShellState, width: f32, ctx: &mut ViewContext<'_>) -> Elemen
 
 /// The cursor and icon themes.
 fn themes(
-    settings: &State,
+    _settings: &State,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
@@ -122,20 +122,9 @@ fn themes(
         let msg = SettingsMsg::IconTheme(name.clone());
         (name.clone(), Some(name) == state.icon_theme.as_ref(), msg)
     });
-    let list = |which, title, options, ctx: &mut ViewContext<'_>| {
-        let toggle = SettingsMsg::Toggle(OpenList::Theme(which));
-        picker(
-            title,
-            settings.list == Some(OpenList::Theme(which)),
-            toggle,
-            options,
-            state,
-            ctx,
-        )
-    };
     let rows = [
-        list(ThemeList::Cursors, "Cursor theme", cursors.collect(), ctx),
-        list(ThemeList::Icons, "Icon theme", icons.collect(), ctx),
+        picker("Cursor theme", cursors.collect(), state, ctx),
+        picker("Icon theme", icons.collect(), state, ctx),
     ];
     group("Cursor and icons", rows, state)
 }

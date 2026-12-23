@@ -190,95 +190,6 @@ pub fn dialog_card<M: 'static>(theme: &Theme, spec: DialogCard<M>) -> Element<M>
         .child_opt(actions)
 }
 
-/// Full-surface modal [`scrim`] with a centered dialog on top.
-///
-/// Clicking the scrim outside the dialog fires `on_dismiss` when provided;
-/// the dialog card itself is `input_opaque` so clicks inside it never dismiss.
-pub(crate) fn modal_overlay<M: 'static>(
-    scrim_key: NodeKey,
-    on_dismiss: Option<ClickHandler<M>>,
-    dialog: Element<M>,
-) -> Element<M> {
-    let mut backdrop = scrim()
-        .id(scrim_key)
-        .overlay()
-        .items_center()
-        .justify_center()
-        .child(dialog);
-    if let Some(dismiss) = on_dismiss {
-        backdrop = backdrop.on_click(dismiss);
-    }
-    backdrop
-}
-
-/// Content and behavior of a reusable [`confirm_dialog`].
-#[derive(Debug)]
-pub struct ConfirmDialog<M> {
-    pub key: NodeKey,
-    pub icon: Option<Icon>,
-    pub title: String,
-    pub body: String,
-    pub cancel_label: String,
-    pub confirm_label: String,
-    /// Uses [`crate::ButtonTone::Destructive`] when `true`, [`crate::ButtonTone::Filled`] otherwise.
-    pub destructive: bool,
-    pub on_cancel: ClickHandler<M>,
-    /// Optional scrim-click dismiss handler (usually the same message as `on_cancel`).
-    pub on_dismiss: Option<ClickHandler<M>>,
-    pub on_confirm: ClickHandler<M>,
-}
-
-/// A modal confirmation dialog over a [`scrim`]: cancel button (tonal) +
-/// confirm button (destructive or filled), with optional scrim-click dismiss.
-pub fn confirm_dialog<M: 'static>(
-    theme: &Theme,
-    ctx: triton_engine::WidgetContext<'_>,
-    spec: ConfirmDialog<M>,
-) -> Element<M> {
-    let triton_engine::WidgetContext { interaction, anim } = ctx;
-    crate::require_key(spec.key, "confirm_dialog");
-    let actions = vec![
-        crate::button(
-            theme,
-            triton_engine::WidgetContext { interaction, anim },
-            crate::Button {
-                key: spec.key.child("cancel"),
-                label: spec.cancel_label,
-                tone: crate::ButtonTone::Tonal,
-                on_click: Some(spec.on_cancel),
-                ..crate::Button::default()
-            },
-        ),
-        crate::button(
-            theme,
-            triton_engine::WidgetContext { interaction, anim },
-            crate::Button {
-                key: spec.key.child("confirm"),
-                label: spec.confirm_label,
-                tone: if spec.destructive {
-                    crate::ButtonTone::Destructive
-                } else {
-                    crate::ButtonTone::Filled
-                },
-                on_click: Some(spec.on_confirm),
-                ..crate::Button::default()
-            },
-        ),
-    ];
-    let card = dialog_card(
-        theme,
-        DialogCard {
-            key: spec.key,
-            icon: spec.icon,
-            title: spec.title,
-            body: Some(spec.body),
-            actions,
-            ..DialogCard::default()
-        },
-    );
-    modal_overlay(spec.key.child("scrim"), spec.on_dismiss, card)
-}
-
 // ── Dividers ─────────────────────────────────────────────────────────────────
 
 /// Hairline axis for a [`divider`].
@@ -303,39 +214,9 @@ pub fn divider<M>(orientation: Orientation, theme: &Theme) -> Element<M> {
     el.bg(color)
 }
 
-// ── Empty state ──────────────────────────────────────────────────────────────
+// ── Loading state ────────────────────────────────────────────────────────────
 
-/// Centered "nothing here" placeholder: optional icon, title, and subtitle in
-/// `on_surface_variant`. Fills its flex parent and centers within it.
-pub fn empty_state<M>(
-    glyph: Option<Icon>,
-    title: &str,
-    subtitle: Option<&str>,
-    theme: &Theme,
-) -> Element<M> {
-    let onv = theme.scheme.on_surface_variant;
-    col()
-        .flex_1()
-        .min_h(metric::empty::MIN_HEIGHT)
-        .items_center()
-        .justify_center()
-        .gap(metric::empty::GAP)
-        .child_opt(glyph.map(|g| {
-            icon(
-                g,
-                IconStyle::Outlined,
-                metric::empty::ICON,
-                onv.with_alpha(metric::ink::SECONDARY),
-            )
-        }))
-        .child(text(title, TypeStyle::TITLE_M, onv))
-        .child_opt(
-            subtitle.map(|s| text(s, TypeStyle::BODY_S, onv.with_alpha(metric::ink::SECONDARY))),
-        )
-}
-
-/// [`empty_state`]'s look for something still on its way: a turning ring
-/// over `label`.
+/// Centered loading placeholder: a turning ring over `label`.
 pub fn loading_state<M>(label: &str, theme: &Theme, anim: &mut Animator) -> Element<M> {
     col()
         .flex_1()

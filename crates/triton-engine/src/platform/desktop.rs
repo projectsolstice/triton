@@ -143,155 +143,174 @@ pub trait DesktopApp: 'static {
     fn on_exit(&mut self, _metrics: Option<&SurfaceMetrics>) {}
 }
 
+/// Shared boilerplate for `DesktopShell` and `MultiWindowShell`.
+macro_rules! impl_shell_wrapper {
+    (
+        $wrapper:ident,
+        $trait_bound:ident,
+        $surface_id:ty,
+        surfaces($self_s:ident) => $surfaces:expr,
+        on_surface_removed($self_sr:ident, $id_sr:ident, $now_sr:ident) => $on_sr:expr,
+        on_exit($self_ex:ident, $metrics_ex:ident) => $on_ex:expr,
+        pass_id: $pass_id:tt
+    ) => {
+        impl<A: $trait_bound> $wrapper<A> {
+            /// Borrow the inner application.
+            pub fn inner(&self) -> &A {
+                &self.0
+            }
+
+            /// Mutably borrow the inner application.
+            pub fn inner_mut(&mut self) -> &mut A {
+                &mut self.0
+            }
+
+            /// Consume the adapter and return the inner application.
+            pub fn into_inner(self) -> A {
+                self.0
+            }
+        }
+
+        impl<A: $trait_bound> ShellApp for $wrapper<A> {
+            type SurfaceId = $surface_id;
+            type Message = A::Message;
+            type Timer = A::Timer;
+
+            fn surfaces(&$self_s) -> Vec<($surface_id, SurfaceSpec)> {
+                $surfaces
+            }
+
+            impl_shell_wrapper!(@per_surface $pass_id, $surface_id);
+
+            fn on_start(&mut self, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+                self.0.on_start(now)
+            }
+
+            fn on_timer(
+                &mut self,
+                tag: Self::Timer,
+                now: Instant,
+            ) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+                self.0.on_timer(tag, now)
+            }
+
+            fn on_surface_removed(
+                &mut $self_sr,
+                $id_sr: $surface_id,
+                $now_sr: Instant,
+            ) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+                $on_sr
+            }
+
+            fn on_activation_token(
+                &mut self,
+                request: u64,
+                token: Option<String>,
+                now: Instant,
+            ) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+                self.0.on_activation_token(request, token, now)
+            }
+
+            fn sync_images(&mut self, images: &mut ImageStore) {
+                self.0.sync_images(images);
+            }
+
+            fn on_exit(&mut $self_ex, $metrics_ex: &HashMap<$surface_id, SurfaceMetrics>) {
+                $on_ex
+            }
+        }
+    };
+
+    (@per_surface false, $surface_id:ty) => {
+        fn view(&self, _id: $surface_id, ctx: &mut ViewContext<'_>) -> Element<Self::Message> {
+            self.0.view(ctx)
+        }
+        fn update(&mut self, _id: $surface_id, msg: Self::Message, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.update(msg, now)
+        }
+        fn is_animating(&self, _id: $surface_id, now: Instant) -> bool {
+            self.0.is_animating(now)
+        }
+        fn on_close_requested(&mut self, _id: $surface_id, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_close_requested(now)
+        }
+        fn on_file_drop(&mut self, _id: $surface_id, event: FileDropEvent, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_file_drop(event, now)
+        }
+        fn on_pointer_enter(&mut self, _id: $surface_id, pos: (f32, f32), now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_pointer_enter(pos, now)
+        }
+        fn on_pointer_leave(&mut self, _id: $surface_id, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_pointer_leave(now)
+        }
+        fn on_modifiers(&mut self, _id: $surface_id, modifiers: Modifiers, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_modifiers(modifiers, now)
+        }
+        fn on_chord(&mut self, _id: $surface_id, chord: &Chord, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_chord(chord, now)
+        }
+        fn on_raw_input(&mut self, _id: $surface_id, event: RawInputEvent, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_raw_input(event, now)
+        }
+        fn on_layout(&mut self, _id: $surface_id, frame: &BuiltFrame<Self::Message>, scale: f32, now: Instant) {
+            self.0.on_layout(frame, scale, now);
+        }
+    };
+
+    (@per_surface true, $surface_id:ty) => {
+        fn view(&self, id: $surface_id, ctx: &mut ViewContext<'_>) -> Element<Self::Message> {
+            self.0.view(id, ctx)
+        }
+        fn update(&mut self, id: $surface_id, msg: Self::Message, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.update(id, msg, now)
+        }
+        fn is_animating(&self, id: $surface_id, now: Instant) -> bool {
+            self.0.is_animating(id, now)
+        }
+        fn on_close_requested(&mut self, id: $surface_id, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_close_requested(id, now)
+        }
+        fn on_file_drop(&mut self, id: $surface_id, event: FileDropEvent, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_file_drop(id, event, now)
+        }
+        fn on_pointer_enter(&mut self, id: $surface_id, pos: (f32, f32), now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_pointer_enter(id, pos, now)
+        }
+        fn on_pointer_leave(&mut self, id: $surface_id, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_pointer_leave(id, now)
+        }
+        fn on_modifiers(&mut self, id: $surface_id, modifiers: Modifiers, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_modifiers(id, modifiers, now)
+        }
+        fn on_chord(&mut self, id: $surface_id, chord: &Chord, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_chord(id, chord, now)
+        }
+        fn on_raw_input(&mut self, id: $surface_id, event: RawInputEvent, now: Instant) -> Vec<AppCommand<$surface_id, Self::Timer>> {
+            self.0.on_raw_input(id, event, now)
+        }
+        fn on_layout(&mut self, id: $surface_id, frame: &BuiltFrame<Self::Message>, scale: f32, now: Instant) {
+            self.0.on_layout(id, frame, scale, now);
+        }
+    };
+}
+
 /// Adapts a [`DesktopApp`] into a [`ShellApp`] so it can be run on the Wayland
 /// runtime or driven deterministically in [`crate::HeadlessSession`].
 #[derive(Debug)]
 pub struct DesktopShell<A>(pub A);
 
-impl<A: DesktopApp> DesktopShell<A> {
-    /// Borrow the inner [`DesktopApp`].
-    pub fn inner(&self) -> &A {
-        &self.0
-    }
-
-    /// Mutably borrow the inner [`DesktopApp`].
-    pub fn inner_mut(&mut self) -> &mut A {
-        &mut self.0
-    }
-
-    /// Consume the adapter and return the inner [`DesktopApp`].
-    pub fn into_inner(self) -> A {
-        self.0
-    }
-}
-
-impl<A: DesktopApp> ShellApp for DesktopShell<A> {
-    type SurfaceId = DesktopWindow;
-    type Message = A::Message;
-    type Timer = A::Timer;
-
-    fn surfaces(&self) -> Vec<(DesktopWindow, SurfaceSpec)> {
+impl_shell_wrapper!(
+    DesktopShell,
+    DesktopApp,
+    DesktopWindow,
+    surfaces(self) => {
         let (spec, size) = self.0.window();
         vec![(DesktopWindow, SurfaceSpec::window(spec, size))]
-    }
-
-    fn view(&self, _id: DesktopWindow, ctx: &mut ViewContext<'_>) -> Element<Self::Message> {
-        self.0.view(ctx)
-    }
-
-    fn update(
-        &mut self,
-        _id: DesktopWindow,
-        msg: Self::Message,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.update(msg, now)
-    }
-
-    fn is_animating(&self, _id: DesktopWindow, now: Instant) -> bool {
-        self.0.is_animating(now)
-    }
-
-    fn on_start(&mut self, now: Instant) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_start(now)
-    }
-
-    fn on_timer(
-        &mut self,
-        tag: Self::Timer,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_timer(tag, now)
-    }
-
-    fn on_close_requested(
-        &mut self,
-        _id: DesktopWindow,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_close_requested(now)
-    }
-
-    fn on_file_drop(
-        &mut self,
-        _id: DesktopWindow,
-        event: FileDropEvent,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_file_drop(event, now)
-    }
-
-    fn on_pointer_enter(
-        &mut self,
-        _id: DesktopWindow,
-        pos: (f32, f32),
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_pointer_enter(pos, now)
-    }
-
-    fn on_pointer_leave(
-        &mut self,
-        _id: DesktopWindow,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_pointer_leave(now)
-    }
-
-    fn on_modifiers(
-        &mut self,
-        _id: DesktopWindow,
-        modifiers: Modifiers,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_modifiers(modifiers, now)
-    }
-
-    fn on_activation_token(
-        &mut self,
-        request: u64,
-        token: Option<String>,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_activation_token(request, token, now)
-    }
-
-    fn on_chord(
-        &mut self,
-        _id: DesktopWindow,
-        chord: &Chord,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_chord(chord, now)
-    }
-
-    fn on_raw_input(
-        &mut self,
-        _id: DesktopWindow,
-        event: RawInputEvent,
-        now: Instant,
-    ) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
-        self.0.on_raw_input(event, now)
-    }
-
-    fn on_layout(
-        &mut self,
-        _id: DesktopWindow,
-        frame: &BuiltFrame<Self::Message>,
-        scale: f32,
-        now: Instant,
-    ) {
-        self.0.on_layout(frame, scale, now);
-    }
-
-    fn sync_images(&mut self, images: &mut ImageStore) {
-        self.0.sync_images(images);
-    }
-
-    fn on_exit(&mut self, metrics: &HashMap<DesktopWindow, SurfaceMetrics>) {
-        self.0.on_exit(metrics.get(&DesktopWindow));
-    }
-}
+    },
+    on_surface_removed(self, _id, _now) => Vec::new(),
+    on_exit(self, metrics) => self.0.on_exit(metrics.get(&DesktopWindow)),
+    pass_id: false
+);
 
 /// Run a standalone [`DesktopApp`] on the Wayland + calloop + EGL/GLES3 runtime.
 pub fn run_desktop<A: DesktopApp>(app: A) -> Result<(), EngineError> {
@@ -497,158 +516,20 @@ pub trait MultiWindowApp: 'static {
 #[derive(Debug)]
 pub struct MultiWindowShell<A>(pub A);
 
-impl<A: MultiWindowApp> MultiWindowShell<A> {
-    pub fn inner(&self) -> &A {
-        &self.0
-    }
-
-    pub fn inner_mut(&mut self) -> &mut A {
-        &mut self.0
-    }
-
-    pub fn into_inner(self) -> A {
-        self.0
-    }
-}
-
-impl<A: MultiWindowApp> ShellApp for MultiWindowShell<A> {
-    type SurfaceId = WindowId;
-    type Message = A::Message;
-    type Timer = A::Timer;
-
-    fn surfaces(&self) -> Vec<(WindowId, SurfaceSpec)> {
-        self.0
-            .windows()
-            .into_iter()
-            .map(|(id, spec, size)| (id, SurfaceSpec::window(spec, size)))
-            .collect()
-    }
-
-    fn view(&self, id: WindowId, ctx: &mut ViewContext<'_>) -> Element<Self::Message> {
-        self.0.view(id, ctx)
-    }
-
-    fn update(
-        &mut self,
-        id: WindowId,
-        msg: Self::Message,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.update(id, msg, now)
-    }
-
-    fn is_animating(&self, id: WindowId, now: Instant) -> bool {
-        self.0.is_animating(id, now)
-    }
-
-    fn on_start(&mut self, now: Instant) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_start(now)
-    }
-
-    fn on_timer(
-        &mut self,
-        tag: Self::Timer,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_timer(tag, now)
-    }
-
-    fn on_close_requested(
-        &mut self,
-        id: WindowId,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_close_requested(id, now)
-    }
-
-    fn on_surface_removed(
-        &mut self,
-        id: WindowId,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_window_closed(id, now)
-    }
-
-    fn on_file_drop(
-        &mut self,
-        id: WindowId,
-        event: FileDropEvent,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_file_drop(id, event, now)
-    }
-
-    fn on_pointer_enter(
-        &mut self,
-        id: WindowId,
-        pos: (f32, f32),
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_pointer_enter(id, pos, now)
-    }
-
-    fn on_pointer_leave(
-        &mut self,
-        id: WindowId,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_pointer_leave(id, now)
-    }
-
-    fn on_modifiers(
-        &mut self,
-        id: WindowId,
-        modifiers: Modifiers,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_modifiers(id, modifiers, now)
-    }
-
-    fn on_activation_token(
-        &mut self,
-        request: u64,
-        token: Option<String>,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_activation_token(request, token, now)
-    }
-
-    fn on_chord(
-        &mut self,
-        id: WindowId,
-        chord: &Chord,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_chord(id, chord, now)
-    }
-
-    fn on_raw_input(
-        &mut self,
-        id: WindowId,
-        event: RawInputEvent,
-        now: Instant,
-    ) -> Vec<AppCommand<WindowId, Self::Timer>> {
-        self.0.on_raw_input(id, event, now)
-    }
-
-    fn on_layout(
-        &mut self,
-        id: WindowId,
-        frame: &BuiltFrame<Self::Message>,
-        scale: f32,
-        now: Instant,
-    ) {
-        self.0.on_layout(id, frame, scale, now);
-    }
-
-    fn sync_images(&mut self, images: &mut ImageStore) {
-        self.0.sync_images(images);
-    }
-
-    fn on_exit(&mut self, metrics: &HashMap<WindowId, SurfaceMetrics>) {
-        self.0.on_exit(metrics);
-    }
-}
+impl_shell_wrapper!(
+    MultiWindowShell,
+    MultiWindowApp,
+    WindowId,
+    surfaces(self) => self
+        .0
+        .windows()
+        .into_iter()
+        .map(|(id, spec, size)| (id, SurfaceSpec::window(spec, size)))
+        .collect(),
+    on_surface_removed(self, id, now) => self.0.on_window_closed(id, now),
+    on_exit(self, metrics) => self.0.on_exit(metrics),
+    pass_id: true
+);
 
 /// Run a [`MultiWindowApp`] on the Wayland + calloop + EGL/GLES3 runtime.
 pub fn run_multi_window<A: MultiWindowApp>(app: A) -> Result<(), EngineError> {

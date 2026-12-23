@@ -3,7 +3,7 @@
 use crate::metric::settings as m;
 use crate::pointer::{CLICK_METHODS, Change, Device, Hit, Pointer, SCROLL_MAX, SCROLL_MIN};
 use crate::settings::SettingsMsg;
-use crate::settings::blocks::{Elements, Setting, choice, group, send, switch_row, toggle};
+use crate::settings::blocks::{Elements, Setting, choice, group, switch_row};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use triton_design::{Material, TypeStyle};
@@ -99,22 +99,20 @@ pub(super) fn body(state: &ShellState, width: f32, ctx: &mut ViewContext<'_>) ->
         let pick = SettingsMsg::PrimaryButton(left_handed);
         (label.to_owned(), mouse.left_handed == left_handed, pick)
     });
-    let paste = send(SettingsMsg::MiddlePaste(!state.middle_paste));
     let general = [
         Setting::new("Primary button")
             .subtitle("Order of physical buttons on mice and touchpads")
             .below(choice("settings-primary-button", buttons, state))
             .build(state),
-        Setting::new("Middle-click paste")
-            .subtitle("Paste what is selected with the middle button")
-            .control(toggle(
-                "settings-middle-paste",
-                state.middle_paste,
-                paste,
-                state,
-                ctx,
-            ))
-            .build(state),
+        switch_row(
+            "settings-middle-paste",
+            "Middle-click paste",
+            Some("Paste what is selected with the middle button"),
+            state.middle_paste,
+            SettingsMsg::MiddlePaste(!state.middle_paste),
+            state,
+            ctx,
+        ),
     ];
 
     let mouse_rows = [

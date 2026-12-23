@@ -11,7 +11,7 @@ use triton_design::typography::TypeStyle;
 use triton_engine::{
     Corners, Element, FontSpec, Gradient, Rgba, ViewContext, box_, col, icon, row, text,
 };
-use triton_kit::{Button, ButtonSize, ButtonTone, Theme, button, empty_state};
+use triton_kit::{Button, ButtonSize, ButtonTone, StatusPage, Theme, button, status_page};
 use triton_services::{DayWeather, Weather};
 
 use super::centre::CentreMsg;
@@ -345,11 +345,12 @@ pub(super) fn empty(state: &ShellState, ctx: &mut ViewContext<'_>) -> Element<Sh
     col()
         .items_center()
         .gap(m::GAP)
-        .child(empty_state(
-            Some(Icon::Cloud),
-            "No weather yet",
-            Some("Choose a city or turn on automatic location in Settings"),
+        .child(status_page(
             theme,
+            StatusPage::new("No weather yet")
+                .icon(Icon::Cloud)
+                .description("Choose a city or turn on automatic location in Settings")
+                .compact(true),
         ))
         .child(setup)
 }
@@ -362,7 +363,12 @@ pub(super) fn view(
 ) -> (Element<ShellMessage>, Element<ShellMessage>) {
     let theme = &state.theme;
     let Some(weather) = &state.system.weather else {
-        let nothing = empty_state(Some(Icon::Cloud), "No weather yet", None, theme);
+        let nothing = status_page(
+            theme,
+            StatusPage::new("No weather yet")
+                .icon(Icon::Cloud)
+                .compact(true),
+        );
         return (box_(), col().h_full().child(nothing));
     };
     let far = imperial(state.weather.units, state.imperial);

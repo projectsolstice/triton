@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::theme::{MaterialExt, StateLayerExt};
 use crate::{ButtonSize, ButtonTone, IconButton, Theme, icon_button};
-use triton_design::color::{Color, STATE_LAYER};
+use triton_design::color::Color;
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::material::{self, Material, ShadowToken};
 use triton_design::motion::{PRESS_SCALE, Spring};
@@ -105,10 +105,6 @@ pub struct HeaderBar<M> {
     pub show_window_controls: bool,
     /// Enable CSD empty-space drag-to-move and double-click maximize/restore.
     pub draggable: bool,
-    /// Whether content is currently scrolled underneath (activates frosted Glass + hairline).
-    pub scrolled: bool,
-    /// Render as a floating translucent Glass pill bar (for full-bleed HUD mode).
-    pub floating: bool,
 }
 
 impl<M> Default for HeaderBar<M> {
@@ -123,8 +119,6 @@ impl<M> Default for HeaderBar<M> {
             end: Vec::new(),
             show_window_controls: true,
             draggable: true,
-            scrolled: false,
-            floating: false,
         }
     }
 }
@@ -184,21 +178,12 @@ impl<M> HeaderBar<M> {
         self.draggable = draggable;
         self
     }
-
-    #[must_use]
-    pub fn scrolled(mut self, scrolled: bool) -> Self {
-        self.scrolled = scrolled;
-        self
-    }
-
-    #[must_use]
-    pub fn floating(mut self, floating: bool) -> Self {
-        self.floating = floating;
-        self
-    }
 }
 
 /// Build a true-centered 3-slot desktop [`HeaderBar`].
+///
+/// Scroll-under frosting and floating HUD chrome are owned exclusively by
+/// [`ToolbarView`] so Glass-on-Glass stacking cannot occur.
 pub fn header_bar<M: 'static>(
     theme: &Theme,
     ctx: &mut ViewContext<'_>,
@@ -212,17 +197,6 @@ pub fn header_bar<M: 'static>(
     let focused = ctx.window_focused;
     let maximized = ctx.window_maximized;
     let s = &theme.scheme;
-
-    // Smoothly animate scroll-under frost progress (0 = flat, 1 = frosted Glass + hairline).
-    let frost_target = if spec.floating || spec.scrolled {
-        1.0
-    } else {
-        0.0
-    };
-    let frost = ctx
-        .anim
-        .spring(key.child("frost"), frost_target, Spring::EFFECTS_FAST)
-        .clamp(0.0, 1.0);
 
     // Unfocused settling: dim title ink slightly so the active window leads visually.
     let title_ink = if focused {
@@ -367,32 +341,6 @@ pub fn header_bar<M: 'static>(
 
     let mut surface = col().id(key).w_full().flex_shrink(0.0).child(inner);
 
-    if spec.floating {
-        surface = surface
-            .material(Material::Glass, theme)
-            .rounded(RADII.full)
-            .smoothing(0.0)
-            .shadow(ShadowToken::FLOATING);
-    } else {
-        if frost > 0.01 {
-            let glass_fill = theme.material_fill(Material::Glass);
-            let bg = glass_fill.with_alpha(glass_fill.a * frost);
-            surface = surface.bg(bg).blur_behind();
-            if let Some(hl) = theme.material_highlight(Material::Glass) {
-                surface = surface.top_highlight(hl.with_alpha(hl.a * frost));
-            }
-        }
-        // Always reserve the 1px hairline slot so scroll-under frosting never
-        // shifts layout height.
-        let hairline_base = material::border(theme.variant);
-        let hairline = if frost > 0.01 {
-            hairline_base.with_alpha(hairline_base.a * frost)
-        } else {
-            Color::TRANSPARENT
-        };
-        surface = surface.child(box_().w_full().h(1.0).bg(hairline));
-    }
-
     if spec.draggable {
         surface = surface
             .input_opaque()
@@ -523,7 +471,6 @@ pub fn toolbar_view<M: 'static>(
 ) -> Element<M> {
     crate::require_key(spec.key, "toolbar_view");
     let key = spec.key;
-    let s = &theme.scheme;
 
     let scrolled_top = spec.scroll_key.is_some_and(|sk| !ctx.is_scrolled_top(sk));
     let scrolled_bottom = spec
@@ -582,9 +529,9 @@ pub fn toolbar_view<M: 'static>(
     );
 
     let wrap_bar = |bar: Element<M>, frost: f32, bottom: bool| -> Element<M> {
+        let hairline_base = material::border(theme.variant);
         let hairline_color = if frost > 0.01 {
-            s.on_surface
-                .with_alpha(STATE_LAYER.disabled_container * frost)
+            hairline_base.with_alpha(hairline_base.a * frost)
         } else {
             Color::TRANSPARENT
         };
@@ -634,17 +581,18 @@ pub fn toolbar_view<M: 'static>(
                 if let Some(top) = spec.top_bar {
                     let hud_top = wrap_floating_hud(attach_auto_hide_leave(top), "hud-top");
                     root = root.child(
-                        box_()
+                        col()
                             .absolute()
-                            .inset_xy(SPACE[3], SPACE[2])
+                            .inset_xy(0.0, SPACE[2])
                             .w_full()
+                            .px(SPACE[3])
                             .child(hud_top),
                     );
                 }
                 if let Some(bottom) = spec.bottom_bar {
                     let hud_bottom = wrap_floating_hud(bottom, "hud-bottom");
                     root = root.child(
-                        box_()
+                        col()
                             .absolute()
                             .inset_all(0.0)
                             .p(Edges::new(0.0, SPACE[3], SPACE[2], SPACE[3]))

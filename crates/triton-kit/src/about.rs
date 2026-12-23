@@ -23,7 +23,9 @@ use triton_design::shape::{CORNER_SMOOTHING, RADII, SPACE};
 use triton_design::typography::TypeStyle;
 use triton_engine::ViewContext;
 use triton_engine::style::Edges;
-use triton_engine::ui::{ClickHandler, CursorShape, Element, NodeKey, box_, col, icon, row, text};
+use triton_engine::ui::{
+    ClickHandler, CursorShape, Element, InputEvent, Key, NodeKey, box_, col, icon, row, text,
+};
 
 /// An external link row in [`AboutDialog`] (website, issue tracker, docs).
 pub struct AboutLink<M> {
@@ -257,6 +259,7 @@ pub fn about_dialog<M: 'static>(
         Spring::SPATIAL_FAST,
     );
     let copy_version_text = format!("{} {}", spec.app_name, spec.version);
+    let copy_version_key = copy_version_text.clone();
     let version_label = if copied_version {
         format!("{} · Copied", spec.version)
     } else {
@@ -282,6 +285,20 @@ pub fn about_dialog<M: 'static>(
                 .get_or_default::<AboutDialogState>(key)
                 .copied_version = true;
             cx.mark_dirty();
+        })
+        .on_key_local(move |ev, cx| match ev {
+            InputEvent::KeyDown {
+                key: Key::Enter | Key::Space,
+                ..
+            } => {
+                cx.copy_clipboard(copy_version_key.clone());
+                cx.state
+                    .get_or_default::<AboutDialogState>(key)
+                    .copied_version = true;
+                cx.mark_dirty();
+                true
+            }
+            _ => false,
         })
         .child(text(
             version_label,
@@ -427,6 +444,7 @@ pub fn about_dialog<M: 'static>(
             ctx,
             ExpanderRow::new(key.child("troubleshooting"), "Troubleshooting")
                 .subtitle("System & environment details")
+                .fill(ListFill::Veil)
                 .child(detail_row),
         );
 
@@ -461,6 +479,7 @@ pub fn about_dialog<M: 'static>(
         .material(Material::Thick, theme)
         .shadow(ShadowToken::FLOATING_LARGE)
         .clip()
+        .input_opaque()
         .semantic_role("dialog")
         .semantic_label(format!("About {}", spec.app_name))
         .child(header)

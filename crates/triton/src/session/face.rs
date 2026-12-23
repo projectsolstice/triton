@@ -12,12 +12,12 @@ use triton_design::icon::{Icon, IconStyle};
 use triton_design::motion::Easing;
 use triton_design::swatch;
 use triton_design::typography::{TypeStyle, Weight};
-use triton_engine::ui::ClickHandler;
+use triton_engine::ui::{ClickHandler, OverlayPlacement};
 use triton_engine::{
     Element, FontSpec, NodeKey, Path, Rgba, SubtreeTransform, Transition, ViewContext, box_, icon,
     path, row, text,
 };
-use triton_kit::{Menu, MenuEntry, MenuItem, Theme, caps_lock_chip, menu};
+use triton_kit::{Menu, MenuEntry, MenuItem, Theme, caps_lock_chip, with_popover_menu};
 
 use crate::clock::Clock;
 use crate::presence;
@@ -297,16 +297,7 @@ pub(crate) fn power<M: Clone + 'static>(
         choices,
     } = menu_cfg;
     let top = height - m::EDGE - m::POWER;
-    let button = arrive(
-        power_button(theme, key, open, toggle),
-        enter,
-        (0.14, 0.94),
-        8.0,
-    );
-    let root = root.child(at(button, m::EDGE, top));
-    if !open {
-        return root;
-    }
+    let dismiss_msg = toggle.clone();
     let entries = choices
         .into_iter()
         .map(|(which, label, msg)| {
@@ -319,23 +310,20 @@ pub(crate) fn power<M: Clone + 'static>(
             })
         })
         .collect();
-    let list = menu(
-        theme,
+    let trigger = with_popover_menu(
+        power_button(theme, key, open, toggle),
+        open,
+        OverlayPlacement::TopStart,
         Menu {
             key: NodeKey::named(&format!("{key}-menu")),
             width: m::MENU,
             entries,
         },
+        move || dismiss_msg.clone(),
+        theme,
     );
-    // Standing on the button, however tall it is.
-    root.child(at(
-        triton_engine::col()
-            .h(top - m::MENU_GAP)
-            .justify_end()
-            .child(list),
-        m::EDGE,
-        0.0,
-    ))
+    let button = arrive(trigger, enter, (0.14, 0.94), 8.0);
+    root.child(at(button, m::EDGE, top))
 }
 
 #[cfg(test)]

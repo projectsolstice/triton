@@ -5,7 +5,7 @@ pub(crate) mod draft;
 use crate::keyboard::{Change, Choice, DELAY_RANGE, Keyboard, MAX_LAYOUTS, RATE_RANGE, Rules};
 use crate::keys::KeyPress;
 use crate::metric::settings as m;
-use crate::settings::blocks::{Elements, Setting, chevron, group, picker, send, toggle};
+use crate::settings::blocks::{Elements, Setting, chevron, group, picker, send, switch_row};
 use crate::settings::{KeyboardMsg, KeyboardPart, OpenList, SettingsMsg, State, Subpage};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
@@ -157,12 +157,11 @@ fn add(
 fn choose(
     title: &str,
     choice: Choice,
-    settings: &State,
+    _settings: &State,
     keyboard: &Keyboard,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
 ) -> Message {
-    let part = KeyboardPart::Choice(choice);
     let held = keyboard.chosen(choice);
     let options = choice
         .offered()
@@ -172,14 +171,7 @@ fn choose(
             (label.to_owned(), option == held, msg)
         })
         .collect();
-    picker(
-        title,
-        settings.list == Some(OpenList::Keyboard(part)),
-        msg(KeyboardMsg::Open(part)),
-        options,
-        state,
-        ctx,
-    )
+    picker(title, options, state, ctx)
 }
 
 /// A slider over `range` (first, last, step).
@@ -270,10 +262,15 @@ pub(super) fn body(
         crate::settings::blocks::PageCtx { width, state, ctx },
     );
     let on = keyboard.numlock;
-    let numlock = send(change(Change::NumLock(!on)));
-    let numlock = Setting::new("Num Lock on startup")
-        .control(toggle("settings-numlock", on, numlock, state, ctx))
-        .build(state);
+    let numlock = switch_row(
+        "settings-numlock",
+        "Num Lock on startup",
+        None,
+        on,
+        change(Change::NumLock(!on)),
+        state,
+        ctx,
+    );
     page.push(group("Typing", [delay, rate, numlock], state));
     let shortcuts = Setting::new("Keyboard shortcuts")
         .glyph(Icon::Keyboard)

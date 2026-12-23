@@ -7,10 +7,10 @@ use crate::metric::settings as m;
 use crate::prefs::NIGHT_KELVIN;
 use crate::schedule::Schedule;
 use crate::settings::blocks::{
-    Elements, Setting, choice, group, level, picker, picker_or, placeholder, send, time_of_day,
-    toggle,
+    Elements, Setting, choice, group, level, picker, picker_or, placeholder, send, switch_row,
+    time_of_day,
 };
-use crate::settings::{DisplayMsg, Draft, Fit, OpenList, Picker, Picking, SettingsMsg, State};
+use crate::settings::{DisplayMsg, Draft, Fit, OpenList, Picker, SettingsMsg, State};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
 use crate::surfaces::panel::quick_settings::QsMessage;
@@ -19,7 +19,8 @@ use triton_design::typography::TypeStyle;
 
 use triton_engine::{DragEvent, DragPhase, Element, NodeKey, ViewContext, box_, col, row, text};
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, SegmentedItem, SegmentedStyle, button, segmented, slider,
+    Button, ButtonSize, ButtonTone, SegmentedItem, SegmentedStyle, SwitchRow, button, segmented,
+    slider,
 };
 
 pub(super) fn body(
@@ -83,7 +84,7 @@ pub(super) fn body(
 /// GNOME's Color page, for the screen chosen: which profile it uses. Only a
 /// profile's calibration reaches the screen; niri does no more.
 fn color_profile(
-    settings: &State,
+    _settings: &State,
     display: &Display,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
@@ -99,16 +100,7 @@ fn color_profile(
         let pick = SettingsMsg::ColorProfile(screen.clone(), Some(path.clone()));
         options.push((name.clone(), held == Some(path), pick));
     }
-    let which = Picking::ColorProfile;
-    let control = picker_or(
-        "Not installed",
-        "Color profile",
-        settings.list == Some(OpenList::Pick(which)),
-        SettingsMsg::Toggle(OpenList::Pick(which)),
-        options,
-        state,
-        ctx,
-    );
+    let control = picker_or("Not installed", "Color profile", options, state, ctx);
     let calibrated = held.map(|path| {
         state
             .catalog
@@ -179,13 +171,13 @@ fn night_light(
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     let msg = || ShellMessage::QuickSettings(QsMessage::ToggleNightLight);
-    let mut rows = vec![
-        Setting::new("Night light")
-            .glyph(Icon::Nightlight)
-            .subtitle("Warmer screen colors")
-            .control(toggle("settings-night", on, msg, state, ctx))
-            .build(state),
-    ];
+    let mut rows = vec![triton_kit::switch_row(
+        &state.theme,
+        ctx,
+        SwitchRow::new("settings-night", "Night light", on, msg)
+            .icon(Icon::Nightlight)
+            .subtitle("Warmer screen colors"),
+    )];
     if !on {
         return group("", rows, state);
     }
@@ -389,8 +381,8 @@ fn arrangement(
 
 fn display_picker(
     title: &str,
-    which: Picker,
-    open: Option<Picker>,
+    _which: Picker,
+    _open: Option<Picker>,
     options: Vec<(String, bool, DisplayMsg)>,
     state: &ShellState,
     ctx: &mut ViewContext<'_>,
@@ -399,8 +391,7 @@ fn display_picker(
         .into_iter()
         .map(|(label, held, msg)| (label, held, SettingsMsg::Display(msg)))
         .collect();
-    let toggle = SettingsMsg::Display(DisplayMsg::Open(which));
-    picker(title, open == Some(which), toggle, options, state, ctx)
+    picker(title, options, state, ctx)
 }
 
 /// What can be chosen for the selected screen.
@@ -416,12 +407,15 @@ fn screen(
     let only = setup.on && shown.iter().filter(|d| d.setup.on).count() == 1;
     if shown.len() > 1 && !only {
         let on = setup.on;
-        let msg = display_msg(DisplayMsg::Enable(!on));
-        rows.push(
-            Setting::new("Use this display")
-                .control(toggle("settings-screen-on", on, msg, state, ctx))
-                .build(state),
-        );
+        rows.push(switch_row(
+            "settings-screen-on",
+            "Use this display",
+            None,
+            on,
+            SettingsMsg::Display(DisplayMsg::Enable(!on)),
+            state,
+            ctx,
+        ));
     }
     if setup.on && display.is_built_in() && state.auto_rotating() {
         // Turned by the sensor (GNOME's `cc-display-settings.c`, which makes
@@ -501,12 +495,15 @@ fn screen(
             ctx,
         ));
         if display.vrr_supported {
-            let msg = display_msg(DisplayMsg::Vrr(!setup.vrr));
-            rows.push(
-                Setting::new("Variable refresh rate")
-                    .control(toggle("settings-vrr", setup.vrr, msg, state, ctx))
-                    .build(state),
-            );
+            rows.push(switch_row(
+                "settings-vrr",
+                "Variable refresh rate",
+                None,
+                setup.vrr,
+                SettingsMsg::Display(DisplayMsg::Vrr(!setup.vrr)),
+                state,
+                ctx,
+            ));
         }
         let scales = display
             .scales()

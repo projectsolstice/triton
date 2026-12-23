@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use triton_engine::ui::ClickHandler;
 
 use crate::metric::{self, power as m};
+use triton_design::color::POWER_SCRIM;
 use triton_design::icon::{Icon, IconStyle};
 use triton_design::motion::{Easing, Motion};
 use triton_design::shape::{RADII, SIZE};
@@ -336,7 +337,7 @@ fn send(message: PowerMsg) -> ClickHandler<ShellMessage> {
 }
 
 pub(crate) fn scrim() -> Rgba {
-    Rgba::from_rgba(m::SCRIM_RED, m::SCRIM_GREEN, m::SCRIM_BLUE, m::SCRIM_ALPHA)
+    POWER_SCRIM
 }
 
 /// One part's entrance: from `offset` below and `scale`, over its own slice

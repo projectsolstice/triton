@@ -440,6 +440,11 @@ impl A11yTree {
     /// only genuine focus, state, or structure changes.
     pub fn diff(&self, prev: &Self) -> A11yTreeDiff {
         let focus_changed = (self.focused != prev.focused).then_some(self.focused);
+        let prev_focused = if focus_changed.is_some() {
+            prev.focused
+        } else {
+            None
+        };
         let mut checked_changed = Vec::new();
         let mut expanded_changed = Vec::new();
         let mut name_changed = Vec::new();
@@ -460,6 +465,33 @@ impl A11yTree {
                 }
             }
         }
+        let mut children_changed = Vec::new();
+        for (parent_id, new_node) in &self.nodes {
+            if let Some(old_node) = prev.nodes.get(parent_id)
+                && old_node.children != new_node.children
+            {
+                for (index, &child) in old_node.children.iter().enumerate() {
+                    if new_node.children.get(index) != Some(&child) {
+                        children_changed.push(A11yChildChange {
+                            parent: *parent_id,
+                            kind: A11yChildChangeKind::Removed,
+                            index,
+                            child,
+                        });
+                    }
+                }
+                for (index, &child) in new_node.children.iter().enumerate() {
+                    if old_node.children.get(index) != Some(&child) {
+                        children_changed.push(A11yChildChange {
+                            parent: *parent_id,
+                            kind: A11yChildChangeKind::Added,
+                            index,
+                            child,
+                        });
+                    }
+                }
+            }
+        }
         let added: Vec<A11yNodeId> = self
             .nodes
             .keys()
@@ -472,17 +504,36 @@ impl A11yTree {
             .copied()
             .filter(|k| !self.nodes.contains_key(k))
             .collect();
-        let structure_changed = !added.is_empty() || !removed.is_empty();
+        let structure_changed =
+            !added.is_empty() || !removed.is_empty() || !children_changed.is_empty();
         A11yTreeDiff {
             focus_changed,
+            prev_focused,
             checked_changed,
             expanded_changed,
             name_changed,
             added,
             removed,
+            children_changed,
             structure_changed,
         }
     }
+}
+
+/// Whether a child was added to or removed from a parent's child list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum A11yChildChangeKind {
+    Added,
+    Removed,
+}
+
+/// Per-parent structural child mutation used to emit AT-SPI `ChildrenChanged`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct A11yChildChange {
+    pub parent: A11yNodeId,
+    pub kind: A11yChildChangeKind,
+    pub index: usize,
+    pub child: A11yNodeId,
 }
 
 /// Minimal semantic diff between two consecutive [`A11yTree`] snapshots.
@@ -490,6 +541,8 @@ impl A11yTree {
 pub struct A11yTreeDiff {
     /// `Some(new_focused)` when keyboard focus moved.
     pub focus_changed: Option<Option<A11yNodeId>>,
+    /// The previously focused node when `focus_changed` is `Some`.
+    pub prev_focused: Option<A11yNodeId>,
     /// Nodes whose `checked` boolean toggled.
     pub checked_changed: Vec<(A11yNodeId, bool)>,
     /// Nodes whose `expanded` boolean toggled.
@@ -500,7 +553,9 @@ pub struct A11yTreeDiff {
     pub added: Vec<A11yNodeId>,
     /// Unmounted semantic node IDs.
     pub removed: Vec<A11yNodeId>,
-    /// Whether nodes were added or removed.
+    /// Per-parent child additions, removals, reparentings, and reorders.
+    pub children_changed: Vec<A11yChildChange>,
+    /// Whether nodes were added, removed, reparented, or reordered.
     pub structure_changed: bool,
 }
 
@@ -591,6 +646,22 @@ impl A11yBridge {
         self.active.load(Ordering::Relaxed)
     }
 
+    /// Update the application name exposed on the AT-SPI root node when `name`
+    /// is non-empty.
+    pub fn set_app_name(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        if name.is_empty() {
+            return;
+        }
+        self.app_name = name.clone();
+        if let Ok(mut guard) = self.tree.write() {
+            guard.app_name = name.clone();
+            if let Some(root) = guard.nodes.get_mut(&A11yNodeId::ROOT) {
+                root.name = name;
+            }
+        }
+    }
+
     /// Force-enable or disable the bridge (primarily for tests).
     pub fn set_active(&self, active: bool) {
         self.active.store(active, Ordering::Release);
@@ -647,6 +718,7 @@ impl A11yBridge {
             Some(prev) => next.diff(prev),
             None => A11yTreeDiff {
                 focus_changed: Some(next.focused),
+                prev_focused: None,
                 added: next.nodes.keys().copied().collect(),
                 structure_changed: true,
                 ..A11yTreeDiff::default()
@@ -907,15 +979,53 @@ async fn sync_and_emit_atspi(
             .await;
     }
 
-    // Emit AT-SPI Event.Object signals for focus, checked, and expanded changes.
-    if let Some(Some(focused_id)) = diff.focus_changed {
-        emit_state_changed(conn, &bus_name, focused_id, "focused", true).await;
+    // Emit AT-SPI Event.Object signals for focus, checked, expanded, and structure changes.
+    if let Some(new_focused) = diff.focus_changed {
+        if let Some(prev_id) = diff.prev_focused {
+            emit_state_changed(conn, &bus_name, prev_id, "focused", false).await;
+        }
+        if let Some(focused_id) = new_focused {
+            emit_state_changed(conn, &bus_name, focused_id, "focused", true).await;
+        }
     }
     for &(id, val) in &diff.checked_changed {
         emit_state_changed(conn, &bus_name, id, "checked", val).await;
     }
     for &(id, val) in &diff.expanded_changed {
         emit_state_changed(conn, &bus_name, id, "expanded", val).await;
+    }
+    if diff.structure_changed {
+        emit_children_changed(conn, &bus_name, diff).await;
+    }
+}
+
+#[cfg(feature = "portal")]
+async fn emit_children_changed(conn: &zbus::Connection, bus_name: &str, diff: &A11yTreeDiff) {
+    let props: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
+    for change in &diff.children_changed {
+        let parent_path_str = change.parent.object_path();
+        let child_path_str = change.child.object_path();
+        let Ok(parent_path) = zbus::ObjectPath::try_from(parent_path_str.as_str()) else {
+            continue;
+        };
+        let Ok(child_path) = zbus::ObjectPath::try_from(child_path_str.as_str()) else {
+            continue;
+        };
+        let kind = match change.kind {
+            A11yChildChangeKind::Added => "add",
+            A11yChildChangeKind::Removed => "remove",
+        };
+        let index = i32::try_from(change.index).unwrap_or(-1);
+        let child_ref = zbus::Variant::from((bus_name, child_path));
+        let _ = conn
+            .emit_signal(
+                None::<&str>,
+                &parent_path,
+                "org.a11y.atspi.Event.Object",
+                "ChildrenChanged",
+                &(kind, index, 0i32, child_ref, &props),
+            )
+            .await;
     }
 }
 
@@ -1237,9 +1347,71 @@ mod tests {
             .publish_surface(1, "Main", &frame2, interaction.focused)
             .expect("changed frame emits diff");
         assert!(diff2.focus_changed.is_some());
+        assert!(diff2.prev_focused.is_some());
         assert_eq!(diff2.checked_changed.len(), 1);
         assert!(diff2.checked_changed[0].1);
         assert_eq!(diff2.expanded_changed.len(), 1);
         assert!(diff2.expanded_changed[0].1);
+
+        // Verify per-parent ChildrenChanged tracking for nested add, remove, and reorder.
+        let mut prev_tree = A11yTree::default();
+        let p1 = A11yNodeId(10);
+        let p2 = A11yNodeId(20);
+        let c1 = A11yNodeId(101);
+        let c2 = A11yNodeId(102);
+        let c3 = A11yNodeId(103);
+        let mk = |id, parent, children: Vec<A11yNodeId>| A11yNode {
+            id,
+            key: None,
+            parent,
+            children,
+            role: A11yRole::Panel,
+            name: String::new(),
+            bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+            states: A11yStates::default(),
+            checked: None,
+            expanded: None,
+        };
+        prev_tree
+            .nodes
+            .insert(p1, mk(p1, Some(A11yNodeId::ROOT), vec![c1, c2]));
+        prev_tree
+            .nodes
+            .insert(p2, mk(p2, Some(A11yNodeId::ROOT), vec![]));
+        prev_tree.nodes.insert(c1, mk(c1, Some(p1), vec![]));
+        prev_tree.nodes.insert(c2, mk(c2, Some(p1), vec![]));
+
+        // Move c2 from p1 to p2, add c3 to p1, and reorder p1.
+        let mut next_tree = A11yTree::default();
+        next_tree
+            .nodes
+            .insert(p1, mk(p1, Some(A11yNodeId::ROOT), vec![c3, c1]));
+        next_tree
+            .nodes
+            .insert(p2, mk(p2, Some(A11yNodeId::ROOT), vec![c2]));
+        next_tree.nodes.insert(c1, mk(c1, Some(p1), vec![]));
+        next_tree.nodes.insert(c2, mk(c2, Some(p2), vec![]));
+        next_tree.nodes.insert(c3, mk(c3, Some(p1), vec![]));
+
+        let diff3 = next_tree.diff(&prev_tree);
+        assert!(diff3.structure_changed);
+        assert!(diff3.children_changed.contains(&A11yChildChange {
+            parent: p1,
+            kind: A11yChildChangeKind::Removed,
+            index: 1,
+            child: c2,
+        }));
+        assert!(diff3.children_changed.contains(&A11yChildChange {
+            parent: p2,
+            kind: A11yChildChangeKind::Added,
+            index: 0,
+            child: c2,
+        }));
+        assert!(diff3.children_changed.contains(&A11yChildChange {
+            parent: p1,
+            kind: A11yChildChangeKind::Added,
+            index: 0,
+            child: c3,
+        }));
     }
 }

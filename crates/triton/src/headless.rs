@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
-use triton_design::color::Variant;
+use triton_design::color::{SNAPSHOT_BACKDROP_DARK, SNAPSHOT_BACKDROP_LIGHT, Variant};
 use triton_engine::{
     AppCommand, CompositeLayer, EngineError, HeadlessRenderer, HeadlessSession, OutputInfo, Rgba,
     Script, ScriptOutcome, ShellApp, SurfaceAnchor, SurfaceSize, SurfaceSpec, composite_surfaces,
@@ -48,8 +48,8 @@ pub const DEFAULT_SETTLE_MS: u64 = 800;
 const SNAPSHOT_UNIX_SECS: i64 = 1_760_521_260;
 
 /// Flat backdrops behind `--snap` PNGs.
-const BACKDROP_DARK: Rgba = Rgba::from_rgba(0.11, 0.12, 0.15, 1.0);
-const BACKDROP_LIGHT: Rgba = Rgba::from_rgba(0.84, 0.86, 0.90, 1.0);
+const BACKDROP_DARK: Rgba = SNAPSHOT_BACKDROP_DARK;
+const BACKDROP_LIGHT: Rgba = SNAPSHOT_BACKDROP_LIGHT;
 
 /// Offscreen dev loop: the fake backend, no Wayland.
 #[derive(Debug, Clone, PartialEq, clap::Args)]

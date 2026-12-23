@@ -44,7 +44,6 @@ use std::time::Duration;
 use triton_design::color::Variant;
 use triton_engine::{Key, NodeKey, SurfaceSpec, WindowSpec};
 use triton_kit::TextInputState;
-use triton_services::defaults::Kind;
 use triton_services::{Command, PowerProfile};
 
 /// Desktop-file id of the window, for window rules.
@@ -61,13 +60,6 @@ pub(crate) fn surface_spec() -> SurfaceSpec {
         },
         SIZE,
     )
-}
-
-/// A list on the Appearance page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemeList {
-    Cursors,
-    Icons,
 }
 
 /// A drill-in sub-page inside a top-level Settings page.
@@ -232,8 +224,6 @@ pub enum SettingsMsg {
 /// showing another page closes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenList {
-    /// Cursors or icons, on Appearance.
-    Theme(ThemeList),
     Pick(Picking),
     Display(Picker),
     Keyboard(KeyboardPart),
@@ -250,17 +240,10 @@ impl OpenList {
     }
 }
 
-/// A picker on the Windows or Apps page.
+/// A picker on the Apps page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Picking {
-    /// A new window rule's application.
-    Rule,
-    /// The window rule being changed.
-    EditRule(usize),
-    Default(Kind),
     Autostart,
-    /// A screen's colour profile.
-    ColorProfile,
 }
 
 /// Active drag-to-reorder gesture for a bar widget row in Settings.
