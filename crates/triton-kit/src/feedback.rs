@@ -720,8 +720,11 @@ impl<M> ToastQueue<M> {
         }
     }
 
-    /// Enqueue a toast and return its assigned ID.
+    /// Enqueue a toast and return its assigned ID, pruning any already-expired
+    /// front toasts first so long-running sessions never accumulate stale items.
     pub fn push(&mut self, mut toast: Toast<M>) -> u64 {
+        let now = toast.created_at;
+        self.tick(now);
         let id = self.next_id;
         self.next_id += 1;
         toast.id = id;
@@ -751,9 +754,11 @@ impl<M> ToastQueue<M> {
         self.dismiss_at(id, Instant::now())
     }
 
-    /// Dismiss the currently visible (front) toast, initializing its successor
-    /// at `now`.
+    /// Dismiss the currently visible (front) toast, first draining any
+    /// already-expired front toasts at `now` so manual dismissal always removes
+    /// the visible toast rather than a stale expired entry.
     pub fn dismiss_current_at(&mut self, now: Instant) -> bool {
+        self.tick(now);
         if self.items.pop_front().is_some() {
             if let Some(next) = self.items.front_mut() {
                 next.created_at = now;
@@ -802,17 +807,27 @@ impl<M> ToastQueue<M> {
         }
     }
 
-    /// Advance timers and expire the front toast if its deadline has passed.
-    /// Returns `true` if a toast was removed.
+    /// Advance timers and drain all expired front toasts whose deadlines have
+    /// passed. Returns `true` if at least one toast was removed.
     pub fn tick(&mut self, now: Instant) -> bool {
-        let expired = self.items.front().is_some_and(|front| {
-            !front.paused && now.saturating_duration_since(front.created_at) >= front.remaining
-        });
-        if expired {
-            self.dismiss_current_at(now)
-        } else {
-            false
+        let mut removed = false;
+        while let Some(front) = self.items.front() {
+            if front.paused {
+                break;
+            }
+            let elapsed = now.saturating_duration_since(front.created_at);
+            if elapsed < front.remaining {
+                break;
+            }
+            let expire_at = front.created_at + front.remaining;
+            self.items.pop_front();
+            removed = true;
+            if let Some(next) = self.items.front_mut() {
+                next.created_at = expire_at;
+                next.paused = false;
+            }
         }
+        removed
     }
 
     /// Remaining duration until the active toast expires (for scheduling an `AppCommand::ScheduleTimer`).
@@ -1193,10 +1208,18 @@ pub fn with_alert_dialog<M: 'static>(
         .collect();
 
     let dialog_key = spec.key;
-    let host_key = dialog_key.child("alert-host");
-    let host = box_().id(host_key).w_full().h_full().flex_1().child(host);
+    let mut host = host;
+    let host_key = match host.key {
+        Some(existing) => existing,
+        None => {
+            let k = dialog_key.child("alert-host");
+            host = host.id(k);
+            k
+        }
+    };
+    let state_key = host_key.child(dialog_key);
     let locally_dismissed =
-        spec.on_dismiss.is_none() && ctx.state::<AlertDialogLocalState>(host_key).dismissed;
+        spec.on_dismiss.is_none() && ctx.state::<AlertDialogLocalState>(state_key).dismissed;
     if locally_dismissed {
         return host;
     }
@@ -1223,7 +1246,7 @@ pub fn with_alert_dialog<M: 'static>(
     } else {
         modal = modal.on_dismiss_local(move |cx| {
             cx.state
-                .get_or_default::<AlertDialogLocalState>(host_key)
+                .get_or_default::<AlertDialogLocalState>(state_key)
                 .dismissed = true;
             cx.mark_dirty();
         });

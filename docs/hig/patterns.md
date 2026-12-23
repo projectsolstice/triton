@@ -44,7 +44,7 @@ Choose components by **user intent**, not by habit. Every row maps to `triton-ki
 | Low-emphasis inline / hover-revealed action (Resync, Inspect, Forget) | `button` (`ButtonTone::Text`) | Right-aligned inside rows, detail panels, or dialogs. |
 | Irreversible / destructive (Delete, Reset, Format, Power Off) | `button` (`ButtonTone::Destructive`) | Uses `error_container` / `on_error_container` — never `Filled`. Confirm only genuinely irreversible actions. |
 | Icon-only toolbar or row action | `icon_button` | `ButtonTone::Veil` on `Glass`/`Thick`; `ButtonTone::Text` on solid surfaces. Pair with `Tooltip`. |
-| Context / overflow menu | `menu` (via engine overlay portal) | Anchored `Material::Glass` popover; keyboard arrow/`Esc` nav; shortcut hints in `Google Sans Flex` (no monospace). |
+| Context / overflow menu | `with_popover_menu` + `menu` | Anchors a concentric `Material::Glass` menu directly to a trigger via `OverlaySpec::popover` with automatic viewport flip/clamp, keyboard `Enter`/`Space`/`Esc` nav, and shortcut hints in `Google Sans Flex` (no monospace). Distinct from `ComboRow` (inline value selection inside preferences). |
 | Quick-toggle hardware tile (Quick Settings shell panel) | `toggle_tile` | Shell-only; pair icon + label + optional live sublabel in balanced grids. |
 
 ---

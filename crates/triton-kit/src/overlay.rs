@@ -9,7 +9,8 @@ use triton_design::shape::{SIZE, nested};
 use triton_design::typography::TypeStyle;
 use triton_engine::style::Edges;
 use triton_engine::ui::{
-    ClickHandler, Element, NodeKey, OverlayPlacement, OverlaySpec, box_, icon, row, text,
+    ClickHandler, Element, InputEvent, Key, NodeKey, OverlayPlacement, OverlaySpec, box_, icon,
+    row, text,
 };
 
 use crate::surface::{Orientation, divider, panel};
@@ -215,7 +216,18 @@ fn menu_row<M: 'static>(item: MenuItem<M>, row_radius: f32, theme: &Theme) -> El
             .hover_bg(hover)
             .press_bg(s.primary.with_alpha(MENU_PRESS_ALPHA));
         if let Some(click) = on_click {
-            el = el.on_click(click);
+            let on_key_click = click.clone();
+            el = el
+                .focusable()
+                .focus_ring(2.0, s.primary)
+                .on_click(click)
+                .on_key(move |ev| match ev {
+                    InputEvent::KeyDown {
+                        key: Key::Enter | Key::Space,
+                        ..
+                    } => Some(on_key_click.call()),
+                    _ => None,
+                });
         }
     }
 
