@@ -1479,3 +1479,31 @@ fn adler32(bytes: &[u8]) -> u32 {
     }
     (b << 16) | a
 }
+
+/// Exercise every nonempty action trace through `depth`, shortest first.
+/// The callback resets its fixture and checks its model against the rendered
+/// state after each action. Include the trace in assertions for exact replay.
+/// Use small alphabets: the number of traces grows exponentially.
+pub fn explore_gestures<A: Copy>(actions: &[A], depth: usize, mut run: impl FnMut(&[A])) {
+    fn visit<A: Copy>(
+        actions: &[A],
+        length: usize,
+        trace: &mut Vec<A>,
+        run: &mut impl FnMut(&[A]),
+    ) {
+        if trace.len() == length {
+            run(trace);
+            return;
+        }
+        for &action in actions {
+            trace.push(action);
+            visit(actions, length, trace, run);
+            trace.pop();
+        }
+    }
+
+    let mut trace = Vec::new();
+    for length in 1..=depth {
+        visit(actions, length, &mut trace, &mut run);
+    }
+}

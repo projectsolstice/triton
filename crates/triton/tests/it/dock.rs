@@ -61,6 +61,41 @@ fn bell_curve_magnifies_hovered_icon_and_neighbors_then_settles_to_zero_fps() {
         "expected bell curve: center={center_w} > neighbor={neighbor_w} > outer={outer_w} > rest={rest_w}"
     );
 
+    // Exercise the real press -> reorder capture -> release path over several frames.
+    let icon = "dock-item-eDP-1-org.gnome.Nautilus";
+    let rect = session.hit_rect(icon).unwrap();
+    let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    for event in [
+        triton_engine::InputEvent::PointerDown { x, y, button: 272 },
+        triton_engine::InputEvent::PointerUp { x, y, button: 272 },
+    ] {
+        for msg in session.dispatch(&event) {
+            app.update(id, msg, session.now());
+        }
+        for _ in 0..6 {
+            session.advance(Duration::from_millis(40));
+            session.render_surface(&mut app, id, spec.sizing);
+            assert!(session.hit_rect(icon).unwrap().w > center_w * 0.95);
+        }
+    }
+    for msg in session.click_key(icon, PointerButton::Secondary).unwrap() {
+        app.update(id, msg, session.now());
+    }
+    session.render_surface(&mut app, id, spec.sizing);
+    session.hover_key("dock-menu-unpin").unwrap();
+    for _ in 0..10 {
+        session.advance(Duration::from_millis(50));
+        session.render_surface(&mut app, id, spec.sizing);
+    }
+    assert!(session.hit_rect(icon).unwrap().w > center_w * 0.95);
+    for msg in session.dispatch(&triton_engine::InputEvent::KeyDown {
+        key: triton_engine::Key::Escape,
+        utf8: None,
+        modifiers: Default::default(),
+    }) {
+        app.update(id, msg, session.now());
+    }
+
     // Leave the surface: icons spring back to 1.0x and settle at 0fps.
     session.pointer_leave(&mut app, id);
     for _ in 0..12 {

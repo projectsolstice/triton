@@ -178,17 +178,19 @@ impl DockController {
         let fit = FitMetrics::for_count(entries.len(), has_separator, surface_w);
         let pill_key = NodeKey::named(&format!("dock-pill-{output_name}"));
         let pointer_over_pill = ctx.interaction.is_hovered_within(pill_key);
-        let pointer_x = ctx.interaction.pointer_pos.map(|(x, _)| x);
-        let mag_on = state.prefs.dock_magnification
-            && !state.prefs.reduce_motion
-            && menu_here.is_none()
-            && self.dragging.is_none();
+        // A pinned icon starts tracking reorder on pointer-down, even for
+        // ordinary clicks. Keep magnification independent of that capture.
+        let pointer_x = menu_here
+            .map(|menu| menu.anchor_x)
+            .or_else(|| ctx.interaction.pointer_pos.map(|(x, _)| x));
+        let mag_on = state.prefs.dock_magnification && !state.prefs.reduce_motion;
 
-        let hover_target = if mag_on && pointer_over_pill && pointer_x.is_some() {
-            1.0_f32
-        } else {
-            0.0_f32
-        };
+        let hover_target =
+            if mag_on && (menu_here.is_some() || pointer_over_pill) && pointer_x.is_some() {
+                1.0_f32
+            } else {
+                0.0_f32
+            };
         let hover_env = ctx.anim.animate(
             NodeKey::named(&format!("dock-mag-{output_name}")),
             hover_target,
@@ -403,6 +405,15 @@ fn dock_slot(
     let app_id_menu = entry.id.clone();
     let out_menu = output_name.to_owned();
 
+    // Move only the artwork so pressing never moves the hit target.
+    let dipping = ctx.interaction.is_pressed(key)
+        && ctx.interaction.pressed_button == Some(triton_engine::PointerButton::Primary)
+        && !state.prefs.reduce_motion;
+    let dip = ctx.anim.animate(
+        key.child("dock dip"),
+        if dipping { 2.0 } else { 0.0 },
+        Spring::SPATIAL_FAST,
+    );
     let mut button_box = box_()
         .id(key)
         .w(slot_sz)
@@ -411,7 +422,6 @@ fn dock_slot(
         .items_center()
         .justify_center()
         .transform(SubtreeTransform::translation(0.0, -lift))
-        .press_scale(triton_design::motion::PRESS_SCALE)
         .on_click(move || ShellMessage::Dock(DockMsg::Activate(app_id_click.clone())))
         .on_middle_click(move || ShellMessage::Dock(DockMsg::LaunchNew(app_id_mid.clone())))
         .on_secondary_click(move || {
@@ -421,7 +431,7 @@ fn dock_slot(
                 anchor_x: center_x,
             }))
         })
-        .child(glyph);
+        .child(glyph.transform(SubtreeTransform::translation(0.0, dip)));
 
     if let Some(pin_idx) = entry.pin_index {
         let app_id_drag = entry.id.clone();

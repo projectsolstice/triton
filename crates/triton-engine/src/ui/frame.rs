@@ -721,13 +721,12 @@ impl<M> BuiltFrame<M> {
             }
             InputEvent::PointerLeave => {
                 let last = interaction.pointer_pos.take();
+                dirty |= interaction.pressed.take().is_some();
+                interaction.pressed_button = None;
                 if interaction.scrollbar_dragging.take().is_some() {
-                    interaction.pressed_button = None;
                     dirty = true;
                 }
                 if let Some(drag_key) = interaction.dragging.take() {
-                    interaction.pressed = None;
-                    interaction.pressed_button = None;
                     let origin = interaction.drag_origin.take();
                     if let Some(entry) = self.drag_entry(drag_key) {
                         let origin = origin.or(last).unwrap_or_default();
@@ -940,8 +939,9 @@ impl<M> BuiltFrame<M> {
             InputEvent::PointerUp { x, y, button } => {
                 let button = PointerButton::from_code(button);
                 let pressed_button = interaction.pressed_button.take();
-                if pressed_button.is_some_and(|b| b != button) {
-                    // Another button let go mid-press: keep the press alive.
+                if pressed_button != Some(button) {
+                    // Only the button that acquired a press can complete it.
+                    // A dismissing press may already have removed its overlay.
                     interaction.pressed_button = pressed_button;
                     return DispatchResult {
                         messages: msgs,
@@ -1007,7 +1007,7 @@ impl<M> BuiltFrame<M> {
                     };
                 }
                 if let Some(entry) = self.top_handler_at(x, y, button)
-                    && (was_pressed.is_none() || entry.key == was_pressed)
+                    && entry.key == was_pressed
                 {
                     if button == PointerButton::Primary {
                         let mut cx = LocalEventCtx {
