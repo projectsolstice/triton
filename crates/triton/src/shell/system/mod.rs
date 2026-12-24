@@ -552,6 +552,13 @@ impl TritonShell {
             has_network.then(|| joined(&self.state.system).map(|w| w.map(str::to_owned)));
 
         let before_prompt = self.state.system.prompt().map(|r| r.id);
+        let before_gs_prompt = self
+            .state
+            .system
+            .global_shortcuts
+            .prompt
+            .as_ref()
+            .map(|p| p.token);
         let had_time = self.state.system.time.is_some();
         let before_orientation = self.state.system.orientation;
         let before_battery = self.state.system.power.battery;
@@ -625,6 +632,17 @@ impl TritonShell {
         // Only a new or ended prompt moves the card; the rest just redraws.
         if before_prompt != self.state.system.prompt().map(|r| r.id) {
             cmds.extend(self.auth_changed(now));
+        }
+        if before_gs_prompt
+            != self
+                .state
+                .system
+                .global_shortcuts
+                .prompt
+                .as_ref()
+                .map(|p| p.token)
+        {
+            cmds.extend(self.global_shortcuts_changed(now));
         }
         // The first reading: the zone may be out of date since last time.
         if !had_time && self.state.system.time.is_some() && self.state.prefs.auto_zone {

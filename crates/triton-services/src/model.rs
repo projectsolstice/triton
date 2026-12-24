@@ -948,6 +948,57 @@ system_state! {
     places: Option<Places> => Places,
     /// `None` when `tailscaled` is not running or unreachable.
     tailscale: Option<Box<Tailscale>> => Tailscale,
+    /// Global shortcuts portal provider state (apps and any active prompt).
+    global_shortcuts: GlobalShortcutsState => GlobalShortcuts,
+}
+
+/// One global shortcut registered by an application via the GlobalShortcuts portal.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GlobalShortcut {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Active key triggers in Triton/niri syntax, e.g. `Super+Shift+A`.
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    /// The app's preferred triggers as requested at bind time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preferred: Vec<String>,
+}
+
+/// All global shortcuts saved for one application.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GlobalShortcutApp {
+    pub app_id: String,
+    #[serde(default)]
+    pub shortcuts: Vec<GlobalShortcut>,
+}
+
+/// Whether the portal is asking to bind new shortcuts or configure existing ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalShortcutPromptKind {
+    Bind,
+    Configure,
+}
+
+/// A pending GlobalShortcuts portal prompt waiting for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalShortcutPrompt {
+    pub token: u64,
+    pub kind: GlobalShortcutPromptKind,
+    pub app_id: String,
+    pub shortcuts: Vec<GlobalShortcut>,
+}
+
+/// Snapshot of the GlobalShortcuts portal provider.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GlobalShortcutsState {
+    /// True when the compositor exposes `org.gnome.Shell.GrabAccelerators`.
+    pub available: bool,
+    /// Applications with saved global shortcuts.
+    pub apps: Vec<GlobalShortcutApp>,
+    /// Active portal prompt at the front of the queue, if any.
+    pub prompt: Option<GlobalShortcutPrompt>,
 }
 
 /// Who is asking.
@@ -1409,6 +1460,21 @@ pub enum Command {
     TailscaleLogin,
     /// Sign out of the current tailnet.
     TailscaleLogout,
+    /// Approve a pending GlobalShortcuts portal prompt with edited triggers.
+    GlobalShortcutsSubmit {
+        token: u64,
+        edits: Vec<(String, Vec<String>)>,
+    },
+    /// Deny/cancel a pending GlobalShortcuts portal prompt.
+    GlobalShortcutsCancel(u64),
+    /// Update triggers for one saved global shortcut and notify the portal.
+    GlobalShortcutsSetTriggers {
+        app_id: String,
+        shortcut_id: String,
+        triggers: Vec<String>,
+    },
+    /// Remove all saved global shortcuts for an app and notify the portal.
+    GlobalShortcutsRemoveApp(String),
 }
 
 /// What did not happen.

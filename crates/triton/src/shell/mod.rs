@@ -76,8 +76,9 @@ use crate::surfaces::panel::keep_display::TrialMsg;
 use crate::surfaces::panel::rename::RenameMsg;
 use crate::surfaces::panel::stats::StatsMsg;
 use crate::surfaces::panel::{
-    self, PanelKind, auth::AuthMsg, clipboard::ClipMsg, launcher::LauncherMsg, power::PowerMsg,
-    quick_settings::QsMessage, tray::TrayMsg, wallpapers::WallpaperMsg,
+    self, PanelKind, auth::AuthMsg, clipboard::ClipMsg, global_shortcuts::GlobalShortcutsMsg,
+    launcher::LauncherMsg, power::PowerMsg, quick_settings::QsMessage, tray::TrayMsg,
+    wallpapers::WallpaperMsg,
 };
 use crate::surfaces::preview::{self as peek, PreviewMsg};
 use crate::surfaces::screenshot::{self as shot, ShotMsg};
@@ -102,6 +103,7 @@ pub enum ShellMessage {
     None,
     /// User clicked a workspace pill in the Bar.
     FocusWorkspace(u64),
+    RenameWorkspace(u64),
     /// The wheel over the Bar's workspaces, down being positive.
     ScrollWorkspaces(f32),
     /// The wheel over the Bar status pill, down being positive.
@@ -129,6 +131,8 @@ pub enum ShellMessage {
     NextLayout,
     /// Interaction with the password prompt.
     Auth(AuthMsg),
+    /// Interaction with the GlobalShortcuts portal prompt.
+    GlobalShortcuts(GlobalShortcutsMsg),
     Trial(TrialMsg),
     Rename(RenameMsg),
     /// Interaction inside the System Monitor window.
@@ -693,6 +697,13 @@ impl TritonShell {
                 cmds.extend(self.focus_workspace(ws_id));
                 cmds
             }
+            ShellMessage::RenameWorkspace(ws_id) => {
+                let mut cmds = self.close_preview(now);
+                cmds.extend(self.focus_workspace(ws_id));
+                let output = self.output_name(id.output).map(str::to_owned);
+                cmds.extend(self.open_panel(PanelKind::Rename, output, now));
+                cmds
+            }
             ShellMessage::Preview(msg) => self.update_preview(id, msg, now),
             ShellMessage::Switcher(msg) => self.update_switcher(msg, now),
             ShellMessage::ScrollWorkspaces(dy) => {
@@ -727,6 +738,7 @@ impl TritonShell {
             ShellMessage::Wallpapers(msg) => self.update_wallpapers(msg, now),
             ShellMessage::Screenshot(msg) => self.update_screenshot(msg),
             ShellMessage::Auth(msg) => self.update_auth(msg, now),
+            ShellMessage::GlobalShortcuts(msg) => self.update_global_shortcuts(msg, now),
             ShellMessage::Trial(msg) => self.update_trial(msg, now),
             ShellMessage::Rename(msg) => self.update_rename(msg, now),
             ShellMessage::Monitor(msg) => self.update_monitor(msg, now),
@@ -906,7 +918,10 @@ impl ShellApp for TritonShell {
         if let Some(open) = self.state.panel.as_ref().filter(|p| p.is_open())
             && let Some(id) = self.surface_id(open.kind().role(), &open.output)
         {
-            specs.push((id, panel::surface_spec(open, self.state.prefs.bar_mode)));
+            specs.push((
+                id,
+                panel::surface_spec(open, self.state.prefs.bar_mode, self.state.prefs.dock_mode),
+            ));
         }
 
         if let Some(open) = self.state.switcher.as_ref().filter(|s| s.open)
@@ -1000,7 +1015,14 @@ impl ShellApp for TritonShell {
             },
             SurfaceRole::Panel(_) | SurfaceRole::Popout => match &self.state.panel {
                 Some(open) if open.kind().role() == id.role && here(&open.output) => {
-                    panel::view(open, &self.state, ctx)
+                    let cutout = self.dock.interactive_cutout(
+                        id.output,
+                        &self.state,
+                        ctx.logical_size.0 as f32,
+                        ctx.logical_size.1 as f32,
+                        ctx.now,
+                    );
+                    panel::view(open, &self.state, cutout, ctx)
                 }
                 _ => box_(),
             },
@@ -1150,10 +1172,13 @@ impl ShellApp for TritonShell {
         &mut self,
         id: Self::SurfaceId,
         chord: &Chord,
-        _now: Instant,
+        now: Instant,
     ) -> Vec<AppCommand<Self::SurfaceId, Self::Timer>> {
         if id.role == SurfaceRole::Settings {
-            return self.shortcut_chord(chord);
+            return self.shortcut_chord(chord, now);
+        }
+        if id.role == SurfaceRole::Panel(PanelKind::GlobalShortcuts) {
+            return self.global_shortcuts_chord(chord, now);
         }
         Vec::new()
     }

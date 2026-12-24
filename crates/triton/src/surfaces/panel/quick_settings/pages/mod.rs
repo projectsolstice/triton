@@ -9,10 +9,10 @@ use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, NodeKey, SubtreeTransform, ViewContext, col, icon, row, text};
 use triton_kit::Theme;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, IconButton, ListFill, PasswordField, ScrollAreaOptions,
-    ScrollExtent, SegmentedItem, SegmentedStyle, SliderSurface, StatusPage, TextInput, button,
-    icon_button, list_group, list_row, list_row_text, password_field, scroll_area, segmented,
-    slider, switch, text_input,
+    Button, ButtonSize, ButtonTone, IconButton, ListFill, MenuEntry, MenuItem, PasswordField,
+    ScrollAreaOptions, ScrollExtent, SegmentedItem, SegmentedStyle, SliderSurface, StatusPage,
+    TextInput, button, icon_button, list_group, list_row, list_row_text, password_field,
+    scroll_area, segmented, slider, switch, text_input, with_context_menu,
 };
 use triton_kit::{SectionStyle, section_header};
 use triton_services::{

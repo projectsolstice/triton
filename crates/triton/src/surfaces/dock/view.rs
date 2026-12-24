@@ -70,6 +70,47 @@ pub(crate) fn clamp_scales_to_fit(scales: &mut [f32], has_separator: bool, fit: 
 }
 
 impl DockController {
+    /// Interactive dock region in output logical coordinates `(x, y, w, h)` so
+    /// lightweight panel overlays cut out only the dock's real interactive area
+    /// (the centered pill when visible, or the 8 px bottom reveal strip when
+    /// Autohide is hidden) — never exposing underlying application windows.
+    pub fn interactive_cutout(
+        &self,
+        output: crate::state::OutputKey,
+        state: &ShellState,
+        screen_w: f32,
+        screen_h: f32,
+        now: std::time::Instant,
+    ) -> Option<triton_engine::Rect> {
+        let mode = state.prefs.dock_mode;
+        if mode == DockMode::Hidden {
+            return None;
+        }
+        let (entries, has_separator) = build_entries(state);
+        if entries.is_empty() {
+            return None;
+        }
+        let progress = match mode {
+            DockMode::Pinned => 1.0,
+            DockMode::Autohide => self
+                .outputs
+                .get(&output)
+                .map_or(0.0, |out| out.reveal_anim.sample(now).value),
+            DockMode::Hidden => 0.0,
+        };
+        if mode == DockMode::Autohide && progress <= REVEAL_EPSILON {
+            let h = m::REVEAL_ZONE.min(screen_h);
+            return Some(triton_engine::Rect::new(0.0, screen_h - h, screen_w, h));
+        }
+        let fit = FitMetrics::for_count(entries.len(), has_separator, screen_w);
+        let scales = vec![1.0_f32; entries.len()];
+        let pill_w = (live_content_width(&entries, &scales, has_separator, fit) + m::PAD_X * 2.0)
+            .min(screen_w);
+        let pill_x = ((screen_w - pill_w) * 0.5).max(0.0);
+        let h = (m::PINNED_EXCLUSIVE as f32).min(screen_h);
+        Some(triton_engine::Rect::new(pill_x, screen_h - h, pill_w, h))
+    }
+
     /// Build the Dock's declarative `triton-kit` view for `output_name`.
     pub fn view(
         &self,

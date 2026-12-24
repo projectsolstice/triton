@@ -182,7 +182,15 @@ pub(super) fn spawn_mock_backend(tx: EventSender<OobeEvent>) -> TaskDispatch {
                 } else {
                     Vec::new()
                 },
-                secure_boot_enrolled: req.enroll_secure_boot,
+                secure_boot_enrolled: false,
+                secure_boot_status: Some(
+                    if req.enroll_secure_boot {
+                        "pending_reboot"
+                    } else {
+                        "skipped"
+                    }
+                    .to_owned(),
+                ),
             })));
         }
         OobeTask::SetLocale(_)

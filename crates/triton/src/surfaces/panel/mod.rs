@@ -10,6 +10,7 @@ pub mod auth;
 pub mod centre;
 pub mod cheatsheet;
 pub mod clipboard;
+pub mod global_shortcuts;
 pub mod keep_display;
 pub mod launcher;
 pub mod media;
@@ -43,7 +44,7 @@ use crate::keys::KeyPress;
 use crate::niri::ipc::NiriAction;
 use crate::presence;
 use crate::shell::ShellMessage;
-use crate::state::{BarMode, ShellState, SurfaceRole};
+use crate::state::{BarMode, DockMode, ShellState, SurfaceRole};
 use crate::surfaces::notifications::card::NotifyMsg;
 use crate::theme::wallpaper_library::Choice;
 
@@ -77,6 +78,8 @@ pub enum PanelKind {
     Wallpapers,
     /// A password prompt from polkit.
     Auth,
+    /// GlobalShortcuts portal bind/configure prompt.
+    GlobalShortcuts,
     /// "Keep these display settings?", after a display change.
     KeepDisplay,
     /// A name for the focused workspace.
@@ -90,7 +93,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::QuickSettings,
         Self::Launcher,
         Self::PowerMenu,
@@ -100,6 +103,7 @@ impl PanelKind {
         Self::Tray,
         Self::Wallpapers,
         Self::Auth,
+        Self::GlobalShortcuts,
         Self::KeepDisplay,
         Self::Rename,
         Self::Stats,
@@ -117,6 +121,7 @@ impl PanelKind {
             Self::Tray => "tray",
             Self::Wallpapers => "wallpapers",
             Self::Auth => "auth",
+            Self::GlobalShortcuts => "global-shortcuts",
             Self::KeepDisplay => "keep-display",
             Self::Rename => "rename",
             Self::Stats => "stats",
@@ -134,6 +139,7 @@ impl PanelKind {
             Self::Clipboard => "triton-clipboard",
             Self::Wallpapers => "triton-wallpapers",
             Self::Auth => "triton-auth",
+            Self::GlobalShortcuts => "triton-global-shortcuts",
             Self::KeepDisplay => "triton-keep-display",
             Self::Rename => "triton-rename",
             Self::Cheatsheet => "triton-shortcuts",
@@ -163,9 +169,12 @@ impl PanelKind {
             Self::QuickSettings | Self::Notifications | Self::Centre | Self::Tray | Self::Stats => {
                 Material::Glass
             }
-            Self::Launcher | Self::Clipboard | Self::Auth | Self::Rename | Self::Cheatsheet => {
-                Material::Thick
-            }
+            Self::Launcher
+            | Self::Clipboard
+            | Self::Auth
+            | Self::GlobalShortcuts
+            | Self::Rename
+            | Self::Cheatsheet => Material::Thick,
             // Full screen: no corners or shadow; they ask for their own blur.
             Self::PowerMenu | Self::Wallpapers | Self::KeepDisplay => Material::Solid,
         }
@@ -190,6 +199,7 @@ pub enum PanelView {
     Tray(tray::State),
     Wallpapers(wallpapers::State),
     Auth(auth::State),
+    GlobalShortcuts(global_shortcuts::State),
     KeepDisplay,
     Rename(rename::State),
     Stats(stats::State),
@@ -216,10 +226,16 @@ pub(crate) enum Effect {
     Service(Command),
     /// Give this node of the panel the keyboard.
     Focus(NodeKey),
+    /// Inhibit or release compositor shortcuts while recording a keybind on the panel.
+    RecordShortcut(bool),
     Close,
     Niri(NiriAction),
     /// An application was launched, for ranking.
     Launched(String),
+    /// Pin an application to the dock.
+    PinToDock(String),
+    /// Unpin an application from the dock.
+    UnpinFromDock(String),
     ToggleTheme,
     SetBarMode(BarMode),
     /// Open Settings, on this page if one is given.
@@ -282,6 +298,16 @@ impl PanelView {
                 view.prompt = state.system.prompt().map(|r| r.id);
                 Self::Auth(view)
             }
+            PanelKind::GlobalShortcuts => {
+                let mut view = global_shortcuts::State::default();
+                view.token = state
+                    .system
+                    .global_shortcuts
+                    .prompt
+                    .as_ref()
+                    .map(|p| p.token);
+                Self::GlobalShortcuts(view)
+            }
             PanelKind::KeepDisplay => Self::KeepDisplay,
             PanelKind::Rename => {
                 let mut view = rename::State::default();
@@ -319,6 +345,7 @@ impl Panel {
             PanelView::Tray(_) => PanelKind::Tray,
             PanelView::Wallpapers(_) => PanelKind::Wallpapers,
             PanelView::Auth(_) => PanelKind::Auth,
+            PanelView::GlobalShortcuts(_) => PanelKind::GlobalShortcuts,
             PanelView::KeepDisplay => PanelKind::KeepDisplay,
             PanelView::Rename(_) => PanelKind::Rename,
             PanelView::Stats(_) => PanelKind::Stats,
@@ -352,6 +379,7 @@ impl Panel {
             PanelView::Centre(_)
             | PanelView::Tray(_)
             | PanelView::Stats(_)
+            | PanelView::GlobalShortcuts(_)
             | PanelView::KeepDisplay => Vec::new(),
         }
     }
@@ -368,6 +396,7 @@ impl Panel {
             PanelView::Notifications(view) => view.back(),
             PanelView::PowerMenu(view) => view.back(),
             PanelView::Cheatsheet(view) => view.back(),
+            PanelView::GlobalShortcuts(view) => view.back(),
             // Refusing is what leaving does.
             PanelView::Auth(_)
             | PanelView::Centre(_)
@@ -395,20 +424,43 @@ impl Panel {
             PanelView::Tray(view) => view.leave(),
             PanelView::Wallpapers(view) => view.leave(),
             PanelView::Auth(view) => view.leave(),
+            PanelView::GlobalShortcuts(view) => view.leave(),
         }
     }
+}
+
+/// Lightweight popouts and launchers (as opposed to blocking full-screen or
+/// security modals) leave the Bar and Dock interactive underneath.
+fn allows_chrome_passthrough(panel: &Panel) -> bool {
+    matches!(
+        panel.kind(),
+        PanelKind::QuickSettings
+            | PanelKind::Notifications
+            | PanelKind::Centre
+            | PanelKind::Tray
+            | PanelKind::Stats
+            | PanelKind::Launcher
+            | PanelKind::Clipboard
+            | PanelKind::Cheatsheet
+    )
 }
 
 /// Whether the bar takes its own clicks while `panel` is open, so that another
 /// of its islands switches to that one instead of only dismissing.
 fn leaves_the_bar(panel: &Panel, mode: BarMode) -> bool {
-    panel.kind().hangs() && mode != BarMode::Hidden
+    allows_chrome_passthrough(panel) && mode != BarMode::Hidden
+}
+
+/// Whether the dock takes its own pointer events while `panel` is open, so the
+/// user can still hover, reveal, click, or right-click dock items.
+fn leaves_the_dock(panel: &Panel, mode: DockMode) -> bool {
+    allows_chrome_passthrough(panel) && mode != DockMode::Hidden
 }
 
 /// Full-output overlay for `panel`.
-pub(crate) fn surface_spec(panel: &Panel, bar: BarMode) -> SurfaceSpec {
+pub(crate) fn surface_spec(panel: &Panel, bar: BarMode, dock: DockMode) -> SurfaceSpec {
     SurfaceSpec {
-        shaped_input: leaves_the_bar(panel, bar),
+        shaped_input: leaves_the_bar(panel, bar) || leaves_the_dock(panel, dock),
         ..SurfaceSpec::fullscreen_overlay(panel.kind().namespace(), &panel.output).lingering()
     }
 }
@@ -447,6 +499,7 @@ pub(crate) struct Card {
 pub(crate) fn view(
     panel: &Panel,
     state: &ShellState,
+    dock_cutout: Option<triton_engine::Rect>,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     let card = match &panel.view {
@@ -459,12 +512,13 @@ pub(crate) fn view(
         PanelView::Tray(view) => tray::card(view, state, ctx),
         PanelView::Wallpapers(view) => wallpapers::card(view, state, ctx),
         PanelView::Auth(view) => auth::card(view, state, ctx),
+        PanelView::GlobalShortcuts(view) => global_shortcuts::card(view, state, ctx),
         PanelView::KeepDisplay => keep_display::card(state, ctx),
         PanelView::Rename(view) => rename::card(view, state, ctx),
         PanelView::Stats(view) => stats::card(view, state, ctx),
         PanelView::Cheatsheet(view) => cheatsheet::card(view, state, ctx),
     };
-    frame(panel, card, state, ctx)
+    frame(panel, card, state, dock_cutout, ctx)
 }
 
 /// How far in a full-screen panel is when the blur behind it switches on.
@@ -475,6 +529,7 @@ fn frame(
     panel: &Panel,
     card: Card,
     state: &ShellState,
+    dock_cutout: Option<triton_engine::Rect>,
     ctx: &mut ViewContext<'_>,
 ) -> Element<ShellMessage> {
     // What a key brings up, and search and history, are quicker still.
@@ -546,16 +601,50 @@ fn frame(
             .bg(power::scrim().with_alpha(power::scrim().a * opacity)),
         Placement::Fill => root.bg(power::scrim().with_alpha(power::scrim().a * opacity)),
     };
-    let root = if leaves_the_bar(panel, state.prefs.bar_mode) {
-        let (width, height) = ctx.logical_size;
-        let strip = metric::bar::TOP + SIZE.bar_height;
-        root.child(
+    let top_strip = if leaves_the_bar(panel, state.prefs.bar_mode) {
+        metric::bar::TOP + SIZE.bar_height
+    } else {
+        0.0
+    };
+    let cutout = leaves_the_dock(panel, state.prefs.dock_mode)
+        .then_some(dock_cutout)
+        .flatten();
+    let root = if top_strip > 0.0 || cutout.is_some() {
+        let (width, height) = (ctx.logical_size.0 as f32, ctx.logical_size.1 as f32);
+        let dismiss = |x: f32, y: f32, w: f32, h: f32| {
+            let msg = backdrop.clone();
             box_()
                 .absolute()
-                .inset_xy(0.0, strip)
-                .size(width as f32, height as f32 - strip)
-                .on_click(move || backdrop.clone()),
-        )
+                .inset_xy(x, y)
+                .size(w, h)
+                .on_click(move || msg.clone())
+        };
+        let mut r = root;
+        match cutout {
+            Some(c) => {
+                let main_h = (c.y - top_strip).max(0.0);
+                if main_h > 0.0 {
+                    r = r.child(dismiss(0.0, top_strip, width, main_h));
+                }
+                let band_h = (height - c.y).max(0.0);
+                if band_h > 0.0 {
+                    if c.x > 0.5 {
+                        r = r.child(dismiss(0.0, c.y, c.x, band_h));
+                    }
+                    let right_x = c.x + c.w;
+                    if right_x + 0.5 < width {
+                        r = r.child(dismiss(right_x, c.y, width - right_x, band_h));
+                    }
+                }
+            }
+            None => {
+                let main_h = (height - top_strip).max(0.0);
+                if main_h > 0.0 {
+                    r = r.child(dismiss(0.0, top_strip, width, main_h));
+                }
+            }
+        }
+        r
     } else {
         root.on_click(move || backdrop.clone())
     };

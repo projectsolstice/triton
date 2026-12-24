@@ -3,7 +3,7 @@
 
 pub(crate) mod draft;
 
-use self::draft::{ActionKind, Form};
+use self::draft::{ActionKind, Form, GlobalShortcutKey};
 use crate::keys::KeyPress;
 use crate::metric::settings as m;
 use crate::niri::binds::default_binds;
@@ -18,6 +18,7 @@ use crate::settings::blocks::{
 use crate::settings::{Field, SettingsMsg, ShortcutMsg, State, Target};
 use crate::shell::ShellMessage;
 use crate::state::ShellState;
+use crate::surfaces::panel::global_shortcuts::{app_display_name, first_conflict};
 use crate::util::fuzzy;
 use triton_design::icon::Icon;
 
@@ -25,8 +26,9 @@ use triton_design::typography::TypeStyle;
 use triton_engine::ui::ClickHandler;
 use triton_engine::{Element, InputEvent, NodeKey, ViewContext, col, row, text};
 use triton_kit::{
-    ButtonTone, ListFill, SearchField, SegmentedItem, SegmentedStyle, TextInputState, keycap,
-    list_group, list_row, list_row_text, search_field, segmented,
+    ButtonTone, ListFill, SearchField, SegmentedItem, SegmentedStyle, ShortcutTriggerControls,
+    TextInputState, keycap, list_group, list_row, list_row_text, search_field, segmented,
+    shortcut_trigger_controls,
 };
 
 type Message = Element<ShellMessage>;
@@ -244,6 +246,16 @@ pub(super) fn subpage_header(
             ctx,
         ));
     }
+    if draft.global_apps_open {
+        return Some(sub_head(
+            "settings-shortcut-apps-back",
+            "App shortcuts",
+            SettingsMsg::Shortcut(ShortcutMsg::OpenGlobalApps(false)),
+            None,
+            state,
+            ctx,
+        ));
+    }
     if let Some(cat) = draft.category {
         let add = action_btn(
             "settings-shortcut-cat-add",
@@ -270,6 +282,8 @@ pub(super) fn scroll_suffix(settings: &State) -> &'static str {
     let draft = &settings.shortcuts;
     if draft.form.is_some() {
         "-edit"
+    } else if draft.global_apps_open {
+        "-apps"
     } else if draft.category.is_some() {
         "-cat"
     } else {
@@ -288,6 +302,9 @@ pub(super) fn body(
     let draft = &settings.shortcuts;
     if let Some(form) = &draft.form {
         return editor_body(settings, form, state, ctx);
+    }
+    if draft.global_apps_open {
+        return global_apps_body(settings, state, ctx);
     }
     if let Some(category) = draft.category {
         return category_body(settings, category, state, ctx);
@@ -384,6 +401,34 @@ fn overview_body(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>
     }
     if !cat_rows.is_empty() {
         sections.push(group("", cat_rows, state));
+    }
+
+    // Global shortcuts registered by applications via the GlobalShortcuts portal.
+    let gs = &state.system.global_shortcuts;
+    if gs.available || !gs.apps.is_empty() {
+        let app_count = gs.apps.len();
+        let shortcut_count: usize = gs.apps.iter().map(|a| a.shortcuts.len()).sum();
+        let subtitle = if app_count == 0 {
+            "No app shortcuts registered yet".to_owned()
+        } else {
+            let apps_word = if app_count == 1 { "app" } else { "apps" };
+            let shortcuts_word = if shortcut_count == 1 {
+                "shortcut"
+            } else {
+                "shortcuts"
+            };
+            format!("{app_count} {apps_word} · {shortcut_count} {shortcuts_word}")
+        };
+        let apps_row = Setting::new("App shortcuts")
+            .glyph(Icon::Apps)
+            .subtitle(subtitle)
+            .control(chevron(state))
+            .on_click(
+                NodeKey::named("settings-shortcut-global-apps"),
+                SettingsMsg::Shortcut(ShortcutMsg::OpenGlobalApps(true)),
+            )
+            .build(state);
+        sections.push(group("", [apps_row], state));
     }
 
     // Add & Reset tucked calmly at the bottom.
@@ -884,12 +929,171 @@ fn editor_body(
     sections
 }
 
-// ── Destructive confirmation modal (Reset All only) ──────────────────────────
+// ── Destructive confirmation modals ──────────────────────────────────────────
+
+fn global_apps_body(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>) -> Elements {
+    let apps = &state.system.global_shortcuts.apps;
+    if apps.is_empty() {
+        return placeholder(
+            Icon::Keyboard,
+            "Apps that register global shortcuts appear here",
+            state,
+        );
+    }
+
+    let draft = &settings.shortcuts;
+    let mut sections = Elements::new();
+
+    for app in apps {
+        let app_name = app_display_name(state, &app.app_id);
+        let peers: Vec<(&str, &str, &[String])> = app
+            .shortcuts
+            .iter()
+            .map(|s| (s.id.as_str(), s.description.as_str(), s.triggers.as_slice()))
+            .collect();
+
+        let mut rows = Vec::with_capacity(app.shortcuts.len() + 2);
+        for shortcut in &app.shortcuts {
+            let key = GlobalShortcutKey {
+                app_id: app.app_id.clone(),
+                shortcut_id: shortcut.id.clone(),
+            };
+            let recording =
+                matches!(&draft.recording, Some(Target::GlobalShortcut(cur)) if cur == &key);
+            let title = if shortcut.description.is_empty() {
+                shortcut.id.clone()
+            } else {
+                shortcut.description.clone()
+            };
+            let conflict =
+                first_conflict(&shortcut.triggers, &app.app_id, &shortcut.id, state, &peers);
+            let trigger_labels: Vec<Vec<String>> =
+                shortcut.triggers.iter().map(|t| key_labels(t)).collect();
+
+            let control = shortcut_trigger_controls(
+                ShortcutTriggerControls {
+                    key: NodeKey::named(&format!("settings-gs-{}-{}", app.app_id, shortcut.id)),
+                    triggers: trigger_labels,
+                    recording,
+                    icon_tone: ButtonTone::Text,
+                    on_record: ClickHandler::new(msg(ShortcutMsg::RecordGlobal(key.clone()))),
+                    on_stop: ClickHandler::new(msg(ShortcutMsg::StopRecording)),
+                    on_clear: (!shortcut.triggers.is_empty()).then(|| {
+                        ClickHandler::new(msg(ShortcutMsg::SetGlobalTriggers {
+                            key: key.clone(),
+                            triggers: Vec::new(),
+                        }))
+                    }),
+                    on_reset: (!shortcut.preferred.is_empty()
+                        && shortcut.triggers != shortcut.preferred)
+                        .then(|| {
+                            ClickHandler::new(msg(ShortcutMsg::SetGlobalTriggers {
+                                key: key.clone(),
+                                triggers: shortcut.preferred.clone(),
+                            }))
+                        }),
+                },
+                &state.theme,
+                ctx,
+            );
+
+            let mut row_builder = Setting::new(title).control(control);
+            if recording {
+                row_builder = row_builder.subtitle("Press the new shortcut, or Esc to cancel");
+            } else if let Some(warn) = conflict {
+                row_builder = row_builder.subtitle(warn);
+            }
+            rows.push(row_builder.build(state));
+
+            if let Some(pending) = draft
+                .pending_global_conflict
+                .as_ref()
+                .filter(|p| p.key == key)
+            {
+                let keys = key_labels(&pending.trigger).join(" + ");
+                let actions = row()
+                    .items_center()
+                    .gap(m::ROW_GAP)
+                    .child(action_btn(
+                        &format!("settings-gs-conflict-cancel-{}-{}", app.app_id, shortcut.id),
+                        ("Cancel", None),
+                        ButtonTone::Tonal,
+                        false,
+                        ShortcutMsg::CancelGlobalConflict,
+                        state,
+                        ctx,
+                    ))
+                    .child(action_btn(
+                        &format!(
+                            "settings-gs-conflict-confirm-{}-{}",
+                            app.app_id, shortcut.id
+                        ),
+                        ("Save anyway", None),
+                        ButtonTone::Filled,
+                        false,
+                        ShortcutMsg::ConfirmGlobalConflict,
+                        state,
+                        ctx,
+                    ));
+                rows.push(
+                    Setting::new(format!("{keys} — {}", pending.conflict))
+                        .glyph(Icon::Warning)
+                        .subtitle("Saving will keep both bindings; the conflicting shortcut may take priority.")
+                        .control(actions)
+                        .build(state),
+                );
+            }
+        }
+
+        rows.push(
+            Setting::new("Remove all shortcuts")
+                .glyph(Icon::Delete)
+                .control(action_btn(
+                    &format!("settings-gs-remove-{}", app.app_id),
+                    ("Remove", None),
+                    ButtonTone::Destructive,
+                    false,
+                    ShortcutMsg::RequestRemoveGlobalApp(app.app_id.clone()),
+                    state,
+                    ctx,
+                ))
+                .build(state),
+        );
+
+        sections.push(group(&app_name, rows, state));
+    }
+
+    sections
+}
 
 pub(super) fn modal(
     settings: &State,
-    _state: &ShellState,
+    state: &ShellState,
 ) -> Option<triton_kit::AlertDialog<ShellMessage>> {
+    if let Some(app_id) = &settings.shortcuts.confirm_remove_app {
+        let app_name = app_display_name(state, app_id);
+        let key = NodeKey::named("settings-shortcuts-remove-app-dialog");
+        return Some(
+            triton_kit::AlertDialog::new(key, "Remove all shortcuts?")
+                .icon(Icon::Delete)
+                .body(format!(
+                    "Remove every global shortcut registered by {app_name}?"
+                ))
+                .action(triton_kit::AlertAction::cancel(
+                    key.child("cancel"),
+                    "Cancel",
+                    send(SettingsMsg::Shortcut(ShortcutMsg::CancelRemoveGlobalApp)),
+                ))
+                .action(triton_kit::AlertAction::destructive(
+                    key.child("confirm"),
+                    "Remove",
+                    send(SettingsMsg::Shortcut(ShortcutMsg::ConfirmRemoveGlobalApp)),
+                ))
+                .on_dismiss(send(SettingsMsg::Shortcut(
+                    ShortcutMsg::CancelRemoveGlobalApp,
+                ))),
+        );
+    }
     if !settings.shortcuts.confirm_reset_all {
         return None;
     }

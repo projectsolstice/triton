@@ -19,8 +19,9 @@ use triton_engine::ui::{ClickHandler, DragPhase};
 use triton_engine::{Edges, Element, NodeKey, ViewContext, box_, col, icon, row, text};
 use triton_kit::Theme;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, IconButton, SliderSurface, StateLayerExt, TextInputAction,
-    TextInputState, ToggleTile, button, icon_button, slider, toggle_tile,
+    Button, ButtonSize, ButtonTone, IconButton, MenuEntry, MenuItem, SliderSurface, StateLayerExt,
+    TextInputAction, TextInputState, ToggleTile, button, icon_button, slider, toggle_tile,
+    with_context_menu,
 };
 use triton_services::{Command, LinkState, PowerProfile, Secret, SystemState, WifiSecurity};
 

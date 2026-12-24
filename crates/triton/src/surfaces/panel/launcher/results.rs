@@ -16,7 +16,7 @@ const QUICK_ACTIONS: [&str; 2] = ["new-window", "new-private-window"];
 
 /// A shell action offered in the launcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ShellCommand {
+pub enum ShellCommand {
     Session(SessionAction),
     NightLight(bool),
     ToggleTheme,
@@ -28,11 +28,14 @@ pub(crate) enum ShellCommand {
 
 /// What choosing an action does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Run {
+pub enum Run {
     FocusWindow(u64),
     CloseWindow(u64),
     /// Launch an app, or one of its desktop actions.
     App(String, Option<String>),
+    /// Pin or unpin an application on the dock.
+    PinToDock(String),
+    UnpinFromDock(String),
     Command(ShellCommand),
     /// A line to hand to the user's shell.
     Shell(String),
@@ -80,6 +83,20 @@ pub(crate) struct Row {
     pub quick: Option<usize>,
 }
 
+impl Row {
+    /// Stable identity for widget-local state (e.g. context menus) so open
+    /// menus follow the same app/window/command even if results reorder.
+    pub(crate) fn stable_id(&self) -> String {
+        match self.actions.first().map(|a| &a.run) {
+            Some(Run::App(id, _)) => format!("app-{id}"),
+            Some(Run::FocusWindow(id) | Run::CloseWindow(id)) => format!("win-{id}"),
+            Some(Run::PinToDock(id) | Run::UnpinFromDock(id)) => format!("dock-{id}"),
+            Some(Run::Shell(line)) => format!("sh-{line}"),
+            _ => format!("cmd-{}", self.title),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Apps,
@@ -123,13 +140,22 @@ fn action(label: &str, run: Run) -> Action {
     }
 }
 
-fn app_row(app: &App) -> Row {
+fn dock_pin_action(app_id: &str, state: &ShellState) -> Action {
+    if state.dock_pins.is_pinned(app_id) {
+        action("Unpin from Dock", Run::UnpinFromDock(app_id.to_owned()))
+    } else {
+        action("Pin to Dock", Run::PinToDock(app_id.to_owned()))
+    }
+}
+
+fn app_row(app: &App, state: &ShellState) -> Row {
     let mut actions = vec![action("Open", Run::App(app.id.clone(), None))];
     actions.extend(
         app.actions
             .iter()
             .map(|a| action(&a.name, Run::App(app.id.clone(), Some(a.id.clone())))),
     );
+    actions.push(dock_pin_action(&app.id, state));
     let quick = app
         .actions
         .iter()
@@ -171,18 +197,28 @@ fn app_rows(query: &str, state: &ShellState) -> Vec<Row> {
         .collect();
     // Stable, and apps arrive sorted by name.
     found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    found.into_iter().map(|(_, app)| app_row(app)).collect()
+    found
+        .into_iter()
+        .map(|(_, app)| app_row(app, state))
+        .collect()
 }
 
-fn window_row(window: &WindowInfo, all_apps: &[App]) -> Row {
+fn window_row(window: &WindowInfo, state: &ShellState) -> Row {
     let app = window
         .app_id
         .as_deref()
-        .and_then(|id| apps::find_by_app_id(all_apps, id));
+        .and_then(|id| apps::find_by_app_id(&state.apps, id));
     let app_name = app.map_or_else(
         || window.app_id.clone().unwrap_or_default(),
         |a| a.name.clone(),
     );
+    let mut actions = vec![
+        action("Switch to", Run::FocusWindow(window.id)),
+        action("Close", Run::CloseWindow(window.id)),
+    ];
+    if let Some(app) = app {
+        actions.push(dock_pin_action(&app.id, state));
+    }
     Row {
         section: Section::Windows,
         title: if window.title.is_empty() {
@@ -192,10 +228,7 @@ fn window_row(window: &WindowInfo, all_apps: &[App]) -> Row {
         },
         subtitle: app_name,
         icon: RowIcon::App(app.and_then(|a| a.icon.clone())),
-        actions: vec![
-            action("Switch to", Run::FocusWindow(window.id)),
-            action("Close", Run::CloseWindow(window.id)),
-        ],
+        actions,
         quick: Some(1),
     }
 }
@@ -208,7 +241,7 @@ fn window_rows(query: &str, state: &ShellState) -> Vec<Row> {
             let app_id = w.app_id.as_deref().unwrap_or_default();
             fuzzy::score(query, &w.title, app_id).is_some()
         })
-        .map(|w| window_row(w, &state.apps))
+        .map(|w| window_row(w, state))
         .collect()
 }
 
@@ -434,9 +467,20 @@ mod tests {
         let state = ShellState::fake_dev();
         let firefox = &rows("firefox", Scope::Apps, &state)[0];
         let labels: Vec<&str> = firefox.actions.iter().map(|a| a.label.as_str()).collect();
-        assert_eq!(labels, ["Open", "New Window", "New Private Window"]);
+        assert_eq!(
+            labels,
+            [
+                "Open",
+                "New Window",
+                "New Private Window",
+                "Unpin from Dock"
+            ]
+        );
         assert_eq!(firefox.quick, Some(1));
-        assert_eq!(rows("htop", Scope::Apps, &state)[0].quick, None);
+        let htop = &rows("htop", Scope::Apps, &state)[0];
+        assert_eq!(htop.quick, None);
+        let htop_labels: Vec<&str> = htop.actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(htop_labels, ["Open", "Pin to Dock"]);
     }
 
     #[test]

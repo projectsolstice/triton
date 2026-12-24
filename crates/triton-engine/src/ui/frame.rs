@@ -7,9 +7,10 @@ use super::{
     ActiveOverlay, BlurRect, ClickActionHandler, ClickHandler, CursorShape, DispatchResult,
     DragEvent, DragGestureHandler, DragPhase, EngineAction, FocusNode, HoverHandler, InputEvent,
     InteractionState, Key, KeyActionHandler, KeyHandler, LocalClickHandler, LocalDragHandler,
-    LocalEventCtx, LocalHoverHandler, LocalKeyHandler, LocalPointerDownHandler, NodeKey,
-    OverlayLayer, PointerButton, PointerDownLocal, PopupPromotion, ScrollDelta, ScrollHandler,
-    ScrollMetrics, ScrollbarStyle, ShortcutBinding, WidgetStateStore,
+    LocalEventCtx, LocalHoverHandler, LocalKeyHandler, LocalPointerDownHandler,
+    LocalSecondaryClickHandler, NodeKey, OverlayLayer, PointerButton, PointerDownLocal,
+    PopupPromotion, ScrollDelta, ScrollHandler, ScrollMetrics, ScrollbarStyle, ShortcutBinding,
+    WidgetStateStore,
 };
 use crate::style::Rect;
 
@@ -53,6 +54,7 @@ pub struct HitEntry<M> {
     pub on_click_action: Option<ClickActionHandler<M>>,
     pub on_pointer_down_local: Option<LocalPointerDownHandler>,
     pub on_secondary_click: Option<ClickHandler<M>>,
+    pub on_secondary_click_local: Option<LocalSecondaryClickHandler>,
     pub on_middle_click: Option<ClickHandler<M>>,
     pub on_back_click: Option<ClickHandler<M>>,
     pub on_drag_gesture: Option<DragGestureHandler<M>>,
@@ -102,6 +104,7 @@ impl<M> HitEntry<M> {
             || self.on_click_action.is_some()
             || self.on_pointer_down_local.is_some()
             || self.on_secondary_click.is_some()
+            || self.on_secondary_click_local.is_some()
             || self.on_middle_click.is_some()
             || self.on_back_click.is_some()
             || self.is_draggable()
@@ -120,7 +123,9 @@ impl<M> HitEntry<M> {
                     || self.on_click_action.is_some()
                     || self.is_draggable()
             }
-            PointerButton::Secondary => self.on_secondary_click.is_some(),
+            PointerButton::Secondary => {
+                self.on_secondary_click.is_some() || self.on_secondary_click_local.is_some()
+            }
             PointerButton::Middle => self.on_middle_click.is_some(),
             PointerButton::Back => self.on_back_click.is_some(),
             PointerButton::Forward | PointerButton::Other(_) => false,
@@ -784,7 +789,12 @@ impl<M> BuiltFrame<M> {
                     };
                     ov.dismiss.fire(&mut cx, &mut msgs);
                     dirty |= cx.dirty;
-                    if ov.layer == OverlayLayer::Modal || ov.focus_trap {
+                    // For a Popover (e.g. context menu), a secondary click outside
+                    // dismisses the current menu AND falls through so right-clicking
+                    // another item switches context menus in one click.
+                    let switch_context_menu =
+                        ov.layer == OverlayLayer::Popover && button == PointerButton::Secondary;
+                    if (ov.layer == OverlayLayer::Modal || ov.focus_trap) && !switch_context_menu {
                         return DispatchResult {
                             messages: msgs,
                             dirty,
@@ -848,6 +858,18 @@ impl<M> BuiltFrame<M> {
                     interaction.click_count = 1;
                     1
                 };
+                if button == PointerButton::Secondary
+                    && let Some(on_sec) = &entry.on_secondary_click_local
+                {
+                    let mut cx = LocalEventCtx {
+                        state,
+                        interaction,
+                        actions: &mut actions,
+                        dirty: false,
+                        now,
+                    };
+                    on_sec((x, y), &mut cx);
+                }
                 if let Some(on_down) = &entry.on_pointer_down_local {
                     let modifiers = interaction.modifiers;
                     let mut cx = LocalEventCtx {

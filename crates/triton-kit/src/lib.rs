@@ -74,8 +74,9 @@ pub use button::{
 pub use card_grid::{CardGrid, CollectionCard, card_grid, collection_card};
 pub use chart::{area_chart, chart_card};
 pub use chrome::{
-    Badge, CapPart, KeyHint, PillStatus, StatusPill, TagSize, badge, badged, hint_strip, keycap,
-    overflow_pill, status_pill, tag, wave_avatar, wave_avatar_image,
+    Badge, CapPart, KeyHint, PillStatus, ShortcutTriggerControls, StatusPill, TagSize, badge,
+    badged, hint_strip, keycap, overflow_pill, shortcut_trigger_controls, status_pill, tag,
+    wave_avatar, wave_avatar_image,
 };
 pub use console::{ConsoleLevel, ConsoleLine, ConsoleView, console_view};
 pub use control::{Slider, SliderMode, SliderOptions, SliderSurface, Switch, slider, switch};
@@ -95,7 +96,9 @@ pub use navigation::{
     SplitSidebarEntry, SplitView, navigation_view, split_nav_item, split_section_header,
     split_view, split_view_show_sidebar,
 };
-pub use overlay::{Menu, MenuEntry, MenuItem, menu, menu_rows, with_popover_menu};
+pub use overlay::{
+    Menu, MenuEntry, MenuItem, menu, menu_rows, with_context_menu, with_popover_menu,
+};
 pub use picker::{PickerRow, picker_disc, picker_row};
 pub use power_menu::{PowerCellTone, PowerItem, power_menu};
 pub use preferences::{

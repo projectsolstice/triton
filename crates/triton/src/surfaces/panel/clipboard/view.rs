@@ -15,9 +15,10 @@ use triton_engine::{
 };
 use triton_kit::Theme;
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, CapPart, IconButton, KeyHint, PickerRow, ScrollAreaOptions,
-    ScrollExtent, SearchField, SegmentedItem, SegmentedStyle, button, icon_button, panel,
-    picker_disc, picker_row, row_inks, scroll_area, search_field, wavy_ring,
+    Button, ButtonSize, ButtonTone, CapPart, IconButton, KeyHint, MenuEntry, MenuItem, PickerRow,
+    ScrollAreaOptions, ScrollExtent, SearchField, SegmentedItem, SegmentedStyle, button,
+    icon_button, panel, picker_disc, picker_row, row_inks, scroll_area, search_field, wavy_ring,
+    with_context_menu,
 };
 use triton_services::{ClipContent, ClipEntry, SECRET_TTL};
 
@@ -208,10 +209,12 @@ fn entry_row(
         clip.pinned
             .then(|| icon(Icon::PushPin, IconStyle::Filled, SIZE.icon_s, ink))
     };
-    picker_row(
+    let id = clip.id;
+    let pinned = clip.pinned;
+    let row_el = picker_row(
         theme,
         PickerRow {
-            key: NodeKey::named(&format!("clipboard-entry-{}", clip.id)),
+            key: NodeKey::named(&format!("clipboard-entry-{id}")),
             leading,
             title: entry::title(clip),
             below: Some(text(entry::detail(clip, now), TypeStyle::BODY_S, sub).truncate()),
@@ -219,6 +222,52 @@ fn entry_row(
             trailing,
             on_click: Some(send(ClipMsg::Select(at))),
         },
+    );
+    let mut menu_entries = vec![
+        MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("clip-ctx-paste-{id}")),
+            icon: Some(Icon::ContentPaste),
+            label: "Paste".to_owned(),
+            shortcut: Some("Enter".to_owned()),
+            on_click: Some(send(ClipMsg::Use { id, paste: true })),
+            ..MenuItem::default()
+        }),
+        MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("clip-ctx-copy-{id}")),
+            icon: Some(Icon::ContentCopy),
+            label: "Copy".to_owned(),
+            shortcut: Some("Shift+Enter".to_owned()),
+            on_click: Some(send(ClipMsg::Use { id, paste: false })),
+            ..MenuItem::default()
+        }),
+    ];
+    if !clip.sensitive {
+        menu_entries.push(MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("clip-ctx-pin-{id}")),
+            icon: Some(Icon::PushPin),
+            label: if pinned { "Unpin" } else { "Pin" }.to_owned(),
+            shortcut: Some("Ctrl+P".to_owned()),
+            on_click: Some(send(ClipMsg::Pin(id, !pinned))),
+            ..MenuItem::default()
+        }));
+    }
+    menu_entries.push(MenuEntry::Separator);
+    menu_entries.push(MenuEntry::Item(MenuItem {
+        key: NodeKey::named(&format!("clip-ctx-del-{id}")),
+        icon: Some(Icon::Delete),
+        label: "Delete".to_owned(),
+        shortcut: Some("Del".to_owned()),
+        danger: true,
+        on_click: Some(send(ClipMsg::Delete(id))),
+        ..MenuItem::default()
+    }));
+    with_context_menu(
+        row_el,
+        NodeKey::named(&format!("clip-ctx-{id}")),
+        triton_kit::metric::menu::WIDTH,
+        menu_entries,
+        ctx.state,
+        theme,
     )
 }
 

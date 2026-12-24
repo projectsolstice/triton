@@ -15,8 +15,8 @@ use triton_engine::{
     row, text,
 };
 use triton_kit::{
-    Button, ButtonSize, ButtonTone, CapPart, IconButton, KeyHint, button, hint_strip, icon_button,
-    panel,
+    Button, ButtonSize, ButtonTone, CapPart, IconButton, KeyHint, MenuEntry, MenuItem, button,
+    hint_strip, icon_button, panel, with_context_menu,
 };
 
 use super::{Card, Effect, Placement};
@@ -43,6 +43,10 @@ pub enum WallpaperMsg {
     Key(KeyPress),
     /// A picture is tried on, and kept the second time; a folder is opened.
     Pick(usize),
+    /// Idempotently preview the picture at this index without ever committing it.
+    Preview(usize),
+    /// Immediately commit the picture (or open the folder) at this index.
+    Commit(usize),
     Shortcut(PathBuf),
     /// Go to the folder this one is in.
     Up,
@@ -194,6 +198,11 @@ impl State {
                 }
                 return self.select(at, state);
             }
+            WallpaperMsg::Preview(at) => return self.select(at, state),
+            WallpaperMsg::Commit(at) => {
+                self.selected = at;
+                return self.accept(state);
+            }
             WallpaperMsg::Shortcut(path) => {
                 self.depth = 0;
                 return vec![Effect::BrowseWallpapers(path)];
@@ -244,6 +253,7 @@ fn thumbnail(
     selected: bool,
     in_use: bool,
     state: &ShellState,
+    ctx: &ViewContext<'_>,
 ) -> Element<ShellMessage> {
     let s = &state.theme.scheme;
     let picture = match shown {
@@ -306,7 +316,7 @@ fn thumbnail(
     } else {
         s.on_surface_variant
     };
-    col()
+    let tile = col()
         .id(tile_key(at))
         .w(m::THUMB_WIDTH)
         .gap(m::CAPTION_GAP)
@@ -321,7 +331,60 @@ fn thumbnail(
                 .justify_center()
                 .items_center()
                 .child(text(name, TypeStyle::BODY_S, ink).truncate()),
-        )
+        );
+    let copy_path = |path: &Path| {
+        let path_str = path.to_string_lossy().into_owned();
+        MenuEntry::Item(MenuItem {
+            key: NodeKey::named(&format!("wp-ctx-copy-{at}")),
+            icon: Some(Icon::ContentCopy),
+            label: "Copy path".to_owned(),
+            on_click_action: Some(std::rc::Rc::new(move |cx| {
+                cx.copy_clipboard(path_str.clone());
+                None
+            })),
+            ..MenuItem::default()
+        })
+    };
+    let menu_entries = match shown {
+        Entry::Folder(folder) => vec![
+            MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("wp-ctx-open-{at}")),
+                icon: Some(Icon::FolderOpen),
+                label: "Open folder".to_owned(),
+                shortcut: Some("Enter".to_owned()),
+                on_click: Some((move || send(WallpaperMsg::Commit(at))).into()),
+                ..MenuItem::default()
+            }),
+            copy_path(folder),
+        ],
+        Entry::Picture(wallpaper) => vec![
+            MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("wp-ctx-set-{at}")),
+                icon: Some(Icon::Wallpaper),
+                label: "Set wallpaper".to_owned(),
+                shortcut: Some("Enter".to_owned()),
+                on_click: Some((move || send(WallpaperMsg::Commit(at))).into()),
+                ..MenuItem::default()
+            }),
+            MenuEntry::Item(MenuItem {
+                key: NodeKey::named(&format!("wp-ctx-preview-{at}")),
+                icon: Some(Icon::Visibility),
+                label: "Preview".to_owned(),
+                on_click: Some((move || send(WallpaperMsg::Preview(at))).into()),
+                ..MenuItem::default()
+            }),
+            MenuEntry::Separator,
+            copy_path(&wallpaper.path),
+        ],
+    };
+    with_context_menu(
+        tile,
+        NodeKey::named(&format!("wp-ctx-{at}")),
+        triton_kit::metric::menu::WIDTH,
+        menu_entries,
+        ctx.state,
+        &state.theme,
+    )
 }
 
 fn dock(
@@ -392,7 +455,7 @@ fn dock(
             .children((0..count).filter_map(|at| {
                 let shown = entry(state, at)?;
                 let used = matches!(shown, Entry::Picture(w) if Some(&w.path) == in_use);
-                Some(thumbnail(shown, at, at == view.selected, used, state))
+                Some(thumbnail(shown, at, at == view.selected, used, state, ctx))
             }));
         let length = count as f32 * (m::THUMB_WIDTH + m::GAP) - m::GAP + 2.0 * m::FADE;
         // A short shelf sits in the middle.

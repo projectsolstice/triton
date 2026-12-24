@@ -20,9 +20,9 @@ use crate::printers::CupsTools;
 use crate::sysmon::MonitorTools;
 use crate::weather::WeatherSource;
 use crate::{
-    accounts, airplane, audio, bluetooth, calendar, capture, clipboard, ddc, desktop, drives, host,
-    media, network, network_agent, night_light, notifications, polkit, power, printers, privacy,
-    session, sysmon, tailscale, timedate, tray, weather,
+    accounts, airplane, audio, bluetooth, calendar, capture, clipboard, ddc, desktop, drives,
+    global_shortcuts, host, media, network, network_agent, night_light, notifications, polkit,
+    power, printers, privacy, session, sysmon, tailscale, timedate, tray, weather,
 };
 
 /// Shared by synchronous setup probes and long-running enrollment tasks.
@@ -264,6 +264,7 @@ enum Domain {
     Desktop,
     Capture,
     Tailscale,
+    GlobalShortcuts,
 }
 
 fn domain(command: &Command) -> Domain {
@@ -390,6 +391,10 @@ fn domain(command: &Command) -> Domain {
             Asker::Drive => Domain::Drives,
             Asker::Keyring => Domain::Keyring,
         },
+        Command::GlobalShortcutsSubmit { .. }
+        | Command::GlobalShortcutsCancel(_)
+        | Command::GlobalShortcutsSetTriggers { .. }
+        | Command::GlobalShortcutsRemoveApp(_) => Domain::GlobalShortcuts,
     }
 }
 
@@ -548,6 +553,7 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
     let keyring_rx = all.then(|| route(Domain::Keyring));
     let notifications_rx =
         (all && config.serve_notifications).then(|| route(Domain::Notifications));
+    let global_shortcuts_rx = all.then(|| route(Domain::GlobalShortcuts));
     let system_bus = config.system_bus;
     let session_bus = config.session_bus;
     let charge = config.charge;
@@ -642,6 +648,14 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
             }
             if let Some(rx) = keyring_rx {
                 tokio::spawn(crate::keyring::run(conn.clone(), rx, sink.clone()));
+            }
+            if let Some(rx) = global_shortcuts_rx {
+                tokio::spawn(global_shortcuts::run(
+                    conn.clone(),
+                    global_shortcuts::default_store_path(),
+                    rx,
+                    sink.clone(),
+                ));
             }
             if let Some(rx) = notifications_rx {
                 tokio::spawn(notifications::run(conn, rx, sink));

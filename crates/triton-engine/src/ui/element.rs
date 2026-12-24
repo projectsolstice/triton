@@ -158,6 +158,7 @@ pub struct PointerDownLocal {
 }
 
 pub type LocalPointerDownHandler = Box<dyn Fn(PointerDownLocal, &mut LocalEventCtx<'_>)>;
+pub type LocalSecondaryClickHandler = Box<dyn Fn((f32, f32), &mut LocalEventCtx<'_>)>;
 
 /// Click / drag / scroll / key callbacks attached to a declarative [`Element`].
 pub struct Handlers<M> {
@@ -171,6 +172,8 @@ pub struct Handlers<M> {
     pub on_pointer_down_local: Option<LocalPointerDownHandler>,
     /// Secondary (right) button click.
     pub on_secondary_click: Option<ClickHandler<M>>,
+    /// Secondary (right) button press mutating widget-local state with surface coords.
+    pub on_secondary_click_local: Option<LocalSecondaryClickHandler>,
     /// Middle button click.
     pub on_middle_click: Option<ClickHandler<M>>,
     /// Mouse back (`BTN_SIDE`) button click.
@@ -197,6 +200,7 @@ impl<M> Default for Handlers<M> {
             on_click_action: None,
             on_pointer_down_local: None,
             on_secondary_click: None,
+            on_secondary_click_local: None,
             on_middle_click: None,
             on_back_click: None,
             on_drag_gesture: None,
@@ -226,7 +230,9 @@ impl<M> Handlers<M> {
                     || self.on_drag_gesture.is_some()
                     || self.on_drag_local.is_some()
             }
-            PointerButton::Secondary => self.on_secondary_click.is_some(),
+            PointerButton::Secondary => {
+                self.on_secondary_click.is_some() || self.on_secondary_click_local.is_some()
+            }
             PointerButton::Middle => self.on_middle_click.is_some(),
             PointerButton::Back => self.on_back_click.is_some(),
             PointerButton::Forward | PointerButton::Other(_) => false,
@@ -239,6 +245,7 @@ impl<M> Handlers<M> {
             || self.on_click_action.is_some()
             || self.on_pointer_down_local.is_some()
             || self.on_secondary_click.is_some()
+            || self.on_secondary_click_local.is_some()
             || self.on_middle_click.is_some()
             || self.on_back_click.is_some()
             || self.on_drag_gesture.is_some()
@@ -264,6 +271,10 @@ impl<M> std::fmt::Debug for Handlers<M> {
                 &self.on_pointer_down_local.is_some(),
             )
             .field("on_secondary_click", &self.on_secondary_click.is_some())
+            .field(
+                "on_secondary_click_local",
+                &self.on_secondary_click_local.is_some(),
+            )
             .field("on_middle_click", &self.on_middle_click.is_some())
             .field("on_back_click", &self.on_back_click.is_some())
             .field("on_drag_gesture", &self.on_drag_gesture.is_some())
@@ -515,6 +526,11 @@ impl<M> Element<M> {
     }
 
     // ── identity & hierarchy ─────────────────────────────────────────────────
+
+    /// Return this element's assigned [`NodeKey`], if any.
+    pub fn node_key(&self) -> Option<NodeKey> {
+        self.key
+    }
 
     pub fn id(mut self, key: impl Into<NodeKey>) -> Self {
         self.key = Some(key.into());
@@ -1157,15 +1173,14 @@ impl<M> Element<M> {
 
     /// Secondary (right) button click handler mutating widget-local state with
     /// the logical surface position `(x, y)` of the click.
+    ///
+    /// Stored on its own secondary-button handler slot so it never claims
+    /// primary, middle, or back clicks or clobbers `on_pointer_down_local`.
     pub fn on_secondary_click_local(
         mut self,
         f: impl Fn((f32, f32), &mut LocalEventCtx<'_>) + 'static,
     ) -> Self {
-        self.handlers.on_pointer_down_local = Some(Box::new(move |ev, cx| {
-            if ev.button == PointerButton::Secondary {
-                f(ev.surface, cx);
-            }
-        }));
+        self.handlers.on_secondary_click_local = Some(Box::new(f));
         self.captures_input = true;
         self
     }

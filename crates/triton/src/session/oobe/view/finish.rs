@@ -65,8 +65,17 @@ pub(super) fn finish_step(app: &OobeApp, ctx: &mut ViewContext<'_>) -> Part {
                 "Enabled",
             ));
         }
-        let summary = list_group(ListFill::Container, &app.theme, rows);
         if res.secure_boot_enrolled {
+            rows.push(summary_row(
+                &app.theme,
+                NodeKey::named("oobe-finish-sb"),
+                Icon::Lock,
+                "Secure Boot",
+                "Enrolled",
+            ));
+        }
+        let summary = list_group(ListFill::Container, &app.theme, rows);
+        if res.needs_secure_boot_reboot() {
             let step_line = |num: &str, copy: &str| {
                 row()
                     .w_full()

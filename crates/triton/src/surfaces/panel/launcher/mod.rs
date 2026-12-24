@@ -8,7 +8,8 @@ use triton_engine::{Key, NodeKey};
 use triton_kit::{TextInputAction, TextInputState};
 use triton_services::{Command, Secret, SessionAction};
 
-use self::results::{Mode, Row, Run, ShellCommand};
+use self::results::{Mode, Row};
+pub use self::results::{Run, ShellCommand};
 use super::Effect;
 use crate::keys::KeyPress;
 use crate::niri::ipc::NiriAction;
@@ -56,6 +57,8 @@ pub enum LauncherMsg {
         row: usize,
         action: usize,
     },
+    /// Execute a resolved target directly (stable across result list reorders).
+    Execute(Run),
     Scope(Scope),
     /// Copy the calculation's result.
     Copy,
@@ -86,6 +89,8 @@ fn run_effects(run: Run, state: &ShellState) -> Vec<Effect> {
                 Effect::Close,
             ];
         }
+        Run::PinToDock(id) => return vec![Effect::PinToDock(id)],
+        Run::UnpinFromDock(id) => return vec![Effect::UnpinFromDock(id)],
         // Locking is harmless; the rest are confirmed in the power menu,
         // which replaces the launcher.
         Run::Command(ShellCommand::Session(SessionAction::Lock)) => {
@@ -120,6 +125,7 @@ impl State {
         match message {
             LauncherMsg::Key(press) => self.key(&press, state),
             LauncherMsg::Run { row, action } => self.run(row, action, state),
+            LauncherMsg::Execute(run) => run_effects(run, state),
             LauncherMsg::Scope(scope) => {
                 self.scope = scope;
                 self.select(0);
@@ -155,6 +161,15 @@ impl State {
         }
     }
 
+    fn jump(&mut self, delta: isize, state: &ShellState) {
+        let count = self.rows(state).len();
+        if count > 0 {
+            let cur = self.selected.min(count - 1) as isize;
+            let next = (cur + delta).clamp(0, count as isize - 1) as usize;
+            self.select(next);
+        }
+    }
+
     /// How many actions the selected result has.
     fn choices(&self, state: &ShellState) -> usize {
         self.rows(state)
@@ -173,13 +188,24 @@ impl State {
             }
             (Key::Down, _) => self.step(true, state),
             (Key::Up, _) => self.step(false, state),
-            // Tab walks the actions, then back to the list.
+            (Key::PageDown, _) => self.jump(6, state),
+            (Key::PageUp, _) => self.jump(-6, state),
+            // Tab walks the actions forward (Shift+Tab backwards), then back to the list.
             (Key::Tab, action) => {
                 let choices = self.choices(state);
-                self.action = match action {
-                    _ if choices < 2 => None,
-                    None => Some(0),
-                    Some(at) => (at + 1 < choices).then_some(at + 1),
+                self.action = if choices < 2 {
+                    None
+                } else if press.shift {
+                    match action {
+                        None => Some(choices - 1),
+                        Some(0) => None,
+                        Some(at) => Some(at - 1),
+                    }
+                } else {
+                    match action {
+                        None => Some(0),
+                        Some(at) => (at + 1 < choices).then_some(at + 1),
+                    }
                 };
             }
             (Key::Right | Key::Left, Some(at)) => {
