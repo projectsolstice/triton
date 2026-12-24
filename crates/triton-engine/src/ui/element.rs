@@ -619,6 +619,13 @@ impl<M> Element<M> {
         self
     }
 
+    /// Cap both dimensions at the available parent or portal viewport size.
+    pub fn max_size_full(mut self) -> Self {
+        self.layout.max_size.width = percent(1.0);
+        self.layout.max_size.height = percent(1.0);
+        self
+    }
+
     pub fn w_full(mut self) -> Self {
         self.layout.size.width = percent(1.0);
         self

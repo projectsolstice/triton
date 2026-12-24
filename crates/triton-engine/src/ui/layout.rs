@@ -226,6 +226,7 @@ impl LayoutTree {
                     scrollbar: ScrollbarStyle::default(),
                     scroll_ancestor: None,
                     input_opaque: true,
+                    viewport_size: (viewport.w, viewport.h),
                     content_height: viewport.h,
                     content_width: viewport.w,
                     focusable: false,

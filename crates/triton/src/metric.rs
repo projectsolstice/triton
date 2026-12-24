@@ -294,7 +294,7 @@ pub mod system_monitor {
     pub const MIN_HEIGHT: f32 = 480.0;
     pub const MIN_WIDTH: f32 = 760.0;
     pub const NAV: f32 = 40.0;
-    pub const NAV_CHART: f32 = 44.0;
+    pub const NAV_CHART: f32 = 32.0;
     pub const PAD: f32 = 24.0;
     pub const PID: f32 = 68.0;
     pub const SECTION_GAP: f32 = 28.0;

@@ -352,6 +352,10 @@ pub(super) fn paint_node<M>(
     if cull_children {
         collect_subtree_mounted_keys(&elem, &mut frame.mounted_keys);
     } else {
+        let stretch = (elem.scrollable || elem.scrollable_x)
+            .then(|| scroll::stretch(pc, &at, &elem, scroll))
+            .flatten()
+            .map(|(origin, scale)| (draw_list.mark(), frame.hits.len(), origin, scale));
         let child_origin = (local_rect.x - scroll.x, local_rect.y - scroll.y);
         let child_scroll_ancestor = if elem.scrollable || elem.scrollable_x {
             elem.key
@@ -382,6 +386,24 @@ pub(super) fn paint_node<M>(
                 frame,
                 pending_overlays,
             );
+        }
+        if let Some((mark, first_hit, origin, factors)) = stretch {
+            draw_list.stretch_since(mark, origin, factors);
+            let [x, y] = origin.map(|v| v / scale);
+            let transform = |r: Rect| {
+                Rect::new(
+                    x + (r.x - x) * factors[0],
+                    y + (r.y - y) * factors[1],
+                    r.w * factors[0],
+                    r.h * factors[1],
+                )
+            };
+            for hit in &mut frame.hits[first_hit..] {
+                hit.rect = transform(hit.rect);
+                hit.clip = hit
+                    .clip
+                    .map(|clip| transform(clip).intersect(child_clip.unwrap_or(clip)));
+            }
         }
     }
     if pc.record_nodes && elem.key.is_some() {
