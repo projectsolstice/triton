@@ -649,3 +649,121 @@ fn secondary_click_switches_context_menu_and_never_swallows_parent_primary_click
         "menu B should open in a single right-click"
     );
 }
+
+// Enumerate shortest traces first so a failure prints a minimal reproducer.
+// Every prefix is checked, including the frame between press and release.
+#[derive(Clone, Copy, Debug)]
+enum Gesture {
+    Tap,
+    TapWithRedraw,
+    Context,
+    Escape,
+    ReleaseOnly,
+    LeaveDuringPress,
+}
+
+#[test]
+fn overlay_gesture_model() {
+    use Gesture::*;
+    use triton_engine::{HeadlessSession, ViewContext, col};
+    use triton_kit::{ComboRow, combo_row};
+
+    let theme = Theme::dark();
+    let combo = NodeKey::named("choice");
+    let build = |ctx: &mut ViewContext<'_>| {
+        col()
+            .w_full()
+            .child(combo_row(
+                &theme,
+                ctx,
+                ComboRow::new(
+                    combo,
+                    "Choice",
+                    vec!["First".into(), "Second".into()],
+                    0,
+                    |_| Msg::Under,
+                ),
+            ))
+            .child(with_context_menu(
+                box_()
+                    .id("target")
+                    .size(100.0, 44.0)
+                    .on_click(|| Msg::Under),
+                NodeKey::named("context"),
+                160.0,
+                vec![MenuEntry::Item(MenuItem {
+                    on_click: Some(ClickHandler::new(|| Msg::Under)),
+                    ..item("action", "Action")
+                })],
+                ctx.state,
+                &theme,
+            ))
+    };
+    let mut session = HeadlessSession::<Msg>::new((500.0, 400.0), 1.0);
+    let escape = InputEvent::KeyDown {
+        key: Key::Escape,
+        utf8: None,
+        modifiers: Modifiers::default(),
+    };
+    let actions = [
+        Tap,
+        TapWithRedraw,
+        Context,
+        Escape,
+        ReleaseOnly,
+        LeaveDuringPress,
+    ];
+    let depth = std::env::var("TRITON_GESTURE_DEPTH").map_or(3, |s| s.parse::<usize>().unwrap());
+    triton_engine::headless::explore_gestures(&actions, depth, |trace| {
+        *session.interaction_mut() = InteractionState::default();
+        *session.widget_state_mut() = WidgetStateStore::new();
+        session.render(build);
+        let mut open = false;
+        for &action in trace {
+            let rect = session.hit_rect_key(combo).unwrap();
+            let (x, y) = (rect.x + 8.0, rect.y + rect.h / 2.0);
+            let messages = match action {
+                Escape => {
+                    open = false;
+                    session.dispatch(&escape)
+                }
+                Context => {
+                    open = true;
+                    session
+                        .click_key("target", triton_engine::PointerButton::Secondary)
+                        .unwrap()
+                }
+                Tap | TapWithRedraw | LeaveDuringPress | ReleaseOnly => {
+                    let mut messages = Vec::new();
+                    if !matches!(action, ReleaseOnly) {
+                        messages.extend(session.dispatch(&InputEvent::PointerDown {
+                            x,
+                            y,
+                            button: 272,
+                        }));
+                        let was_open = open;
+                        open = false;
+                        if !matches!(action, Tap) {
+                            session.render(build);
+                            assert!(session.frame().overlays.is_empty(), "after down: {trace:?}");
+                        }
+                        if matches!(action, LeaveDuringPress) {
+                            session.dispatch(&InputEvent::PointerLeave);
+                        } else {
+                            open = !was_open;
+                        }
+                    }
+                    messages.extend(session.dispatch(&InputEvent::PointerUp { x, y, button: 272 }));
+                    messages
+                }
+            };
+            assert!(messages.is_empty(), "{trace:?}: {messages:?}");
+            session.render(build);
+            assert_eq!(
+                session.frame().overlays.len(),
+                usize::from(open),
+                "{trace:?}"
+            );
+        }
+    });
+}
