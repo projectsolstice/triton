@@ -172,6 +172,7 @@ pub(crate) async fn run(
     sink.update(Update::Power(state.clone()));
 
     loop {
+        let mut failed_profile = None;
         tokio::select! {
             alive = changes.next_with(|message| {
                 // A daemon that restarts has forgotten the hold.
@@ -209,7 +210,9 @@ pub(crate) async fn run(
                             .await;
                             if let Err(err) = set {
                                 warn!(%err, "setting the power profile failed");
-                                sink.event(Event::Failed(Failure::PowerProfile));
+                                // tuned-ppd can finish applying a profile after
+                                // the Set reply times out. Verify on readback.
+                                failed_profile = Some(profile);
                             }
                         }
                         Command::HoldPowerSaver(true) => {
@@ -254,6 +257,9 @@ pub(crate) async fn run(
             }
         }
         let next = read(&conn, &charge, saver.held()).await;
+        if failed_profile.is_some() && failed_profile != next.active_profile {
+            sink.event(Event::Failed(Failure::PowerProfile));
+        }
         if next != state {
             state = next;
             sink.update(Update::Power(state.clone()));
