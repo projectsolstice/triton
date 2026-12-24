@@ -547,6 +547,11 @@ fn preferences_group_and_all_typed_rows_work_with_widget_local_state() {
     session.render(build);
     assert_eq!(session.frame().overlays.len(), 1);
     assert_eq!(session.frame().overlays[0].layer, OverlayLayer::Popover);
+    assert!(press_key(&mut session, Key::Escape).is_empty());
+    session.render(build);
+    assert!(session.frame().overlays.is_empty());
+    press_key(&mut session, Key::Enter);
+    session.render(build);
     let pick_msgs = click_node(&mut session, combo_key.child(("opt", 1usize)));
     assert_eq!(pick_msgs, vec![Msg::PickCombo(1)]);
     session.render(build);
@@ -1106,6 +1111,34 @@ fn split_view_supports_keyboard_navigation_and_controlled_compact_back() {
         )
     });
     assert_eq!(press_key(&mut session, Key::Escape), vec![Msg::NavBack]);
+}
+
+#[test]
+fn long_combo_opens_on_selection_and_wraps_with_the_keyboard() {
+    let theme = Theme::dark();
+    let mut session = HeadlessSession::<Msg>::new((360.0, 220.0), 1.0);
+    let key = NodeKey::named("long-combo");
+    let build = |ctx: &mut ViewContext<'_>| {
+        let options = (0..30).map(|i| format!("Option {i}")).collect::<Vec<_>>();
+        col().w_full().child(combo_row(
+            &theme,
+            ctx,
+            ComboRow::new(key, "Choice", options, 29, Msg::PickCombo),
+        ))
+    };
+    session.render(build);
+    click_node(&mut session, key);
+    session.render(build);
+    let selected = session
+        .frame()
+        .rect_of(key.child(("opt", 29usize)))
+        .unwrap();
+    assert!(selected.y >= 0.0 && selected.y + selected.h <= 220.0);
+    press_key(&mut session, Key::Down);
+    session.render(build);
+    let first = session.frame().rect_of(key.child(("opt", 0usize))).unwrap();
+    assert!(first.y >= 0.0 && first.y + first.h <= 220.0);
+    assert_eq!(press_key(&mut session, Key::Enter), vec![Msg::PickCombo(0)]);
 }
 
 #[test]

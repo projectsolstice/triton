@@ -164,22 +164,49 @@ pub(super) fn resolve<M>(
             },
         ));
     }
-    let over_y = if elem.scrollable {
-        elem.key.map_or(0.0, |k| interaction.overscroll_y(k))
-    } else {
-        0.0
-    };
-    let over_x = if elem.scrollable_x {
-        elem.key.map_or(0.0, |k| interaction.overscroll_x(k))
-    } else {
-        0.0
-    };
     Scroll {
-        x: scroll_x + over_x,
-        y: scroll_y + over_y,
+        x: scroll_x,
+        y: scroll_y,
         content_w: content_width,
         content_h: content_height,
     }
+}
+
+/// A pull expands content away from the touched edge. The bounded strain
+/// keeps short lists readable and tapers off as resistance builds.
+pub(super) fn stretch<M>(
+    pc: &PaintCtx<'_>,
+    at: &Placement,
+    elem: &Element<M>,
+    scroll: Scroll,
+) -> Option<([f32; 2], [f32; 2])> {
+    let key = elem.key?;
+    let strain = |pull: f32, extent: f32, content: f32| {
+        if content <= extent + 0.5 || extent <= 0.0 {
+            return 0.0;
+        }
+        0.095 * (pull / (extent * 0.16)).tanh()
+    };
+    let x = strain(
+        pc.interaction.overscroll_x(key),
+        at.local.w,
+        scroll.content_w,
+    );
+    let y = strain(
+        pc.interaction.overscroll_y(key),
+        at.local.h,
+        scroll.content_h,
+    );
+    if x == 0.0 && y == 0.0 {
+        return None;
+    }
+    let rect = at.screen;
+    let left = if x > 0.0 { rect.x + rect.w } else { rect.x };
+    let top = if y > 0.0 { rect.y + rect.h } else { rect.y };
+    Some((
+        [left * at.scale, top * at.scale],
+        [1.0 + x.abs(), 1.0 + y.abs()],
+    ))
 }
 
 /// The edge fade the children get: the element's own `edge_fade` (shrunk to

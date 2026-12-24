@@ -41,6 +41,8 @@ pub struct HitEntry<M> {
     /// Element is opaque to hit-testing: interactive entries painted beneath
     /// it (earlier in the hit list) cannot receive pointer events.
     pub input_opaque: bool,
+    /// Layout size before presentation transforms, in the same units as content.
+    pub viewport_size: (f32, f32),
     pub content_height: f32,
     pub content_width: f32,
     pub focusable: bool,
@@ -143,11 +145,11 @@ impl<M> HitEntry<M> {
     }
 
     fn max_scroll_y(&self) -> f32 {
-        (self.content_height - self.rect.h).max(0.0)
+        (self.content_height - self.viewport_size.1).max(0.0)
     }
 
     fn max_scroll_x(&self) -> f32 {
-        (self.content_width - self.rect.w).max(0.0)
+        (self.content_width - self.viewport_size.0).max(0.0)
     }
 }
 
@@ -396,7 +398,17 @@ impl<M> BuiltFrame<M> {
                     .iter()
                     .find(|(k, _)| *k == trap_key)
                     .and_then(|(_, trig)| *trig);
-                let saved = interaction.focused.or(trigger);
+                // A widget can nominate an initial option before the trap mounts.
+                // Restore its trigger instead of saving that transient option.
+                let saved = interaction
+                    .focused
+                    .filter(|focused| {
+                        !self
+                            .focus_order
+                            .iter()
+                            .any(|node| node.key == *focused && node.trap == Some(trap_key))
+                    })
+                    .or(trigger);
                 interaction.focus_restore_stack.push((trap_key, saved));
             }
         }
@@ -1337,14 +1349,10 @@ impl<M> BuiltFrame<M> {
             {
                 return (vec![m], true);
             }
-            if (e.scrollable || e.scrollable_x)
-                && let Some(key) = e.key
+            if let Some(key) = e.key
+                && ((e.scrollable && e.max_scroll_y() > 0.5)
+                    || (e.scrollable_x && e.max_scroll_x() > 0.5))
             {
-                let can_x = e.scrollable_x && e.max_scroll_x() > 0.5;
-                let can_y = e.scrollable && e.max_scroll_y() > 0.5;
-                if !can_x && !can_y {
-                    continue;
-                }
                 return (Vec::new(), scroll_container(e, key, delta, interaction));
             }
             if e.input_opaque && barrier_scroller.is_none() {
@@ -1383,17 +1391,12 @@ impl<M> BuiltFrame<M> {
             {
                 return (vec![m], true);
             }
-            if (e.scrollable || e.scrollable_x)
-                && let Some(key) = e.key
+            let can_x = e.scrollable_x && e.max_scroll_x() > 0.5;
+            let can_y = e.scrollable && e.max_scroll_y() > 0.5;
+            if let Some(key) = e.key
+                && (can_x || can_y)
             {
-                let can_x = e.scrollable_x && e.max_scroll_x() > 0.5;
-                let can_y = e.scrollable && e.max_scroll_y() > 0.5;
-                if !can_x && !can_y {
-                    continue;
-                }
-                if can_x {
-                    consumed_x = true;
-                }
+                consumed_x = can_x;
                 dirty |= interaction.apply_touchpad_scroll(
                     key,
                     (delta.dx, delta.dy),
@@ -1554,7 +1557,7 @@ impl<M> BuiltFrame<M> {
         }
         let key = entry.key?;
         let sb = entry.scrollbar;
-        if entry.content_height <= entry.rect.h + 1.0 || sb.width <= 0.0 || sb.color.a <= 0.0 {
+        if entry.max_scroll_y() <= 0.5 || sb.width <= 0.0 || sb.color.a <= 0.0 {
             return None;
         }
         let hit_w = sb.width.max(12.0) + sb.margin + 2.0;
@@ -1562,12 +1565,13 @@ impl<M> BuiltFrame<M> {
             return None;
         }
         let (track_h, thumb_h, max_scroll) =
-            compute_scrollbar_geometry(entry.rect.h, entry.content_height, sb);
+            compute_scrollbar_geometry(entry.viewport_size.1, entry.content_height, sb);
         let cur = interaction.scroll_offset(key);
         let progress = (cur / max_scroll).clamp(0.0, 1.0);
-        let thumb_y = entry.rect.y + sb.track_inset + progress * (track_h - thumb_h);
-        let (grab_offset, initial_scroll) = if y >= thumb_y && y <= thumb_y + thumb_h {
-            (y - thumb_y, cur)
+        let local_y = (y - entry.rect.y) * entry.viewport_size.1 / entry.rect.h.max(0.001);
+        let thumb_y = sb.track_inset + progress * (track_h - thumb_h);
+        let (grab_offset, initial_scroll) = if local_y >= thumb_y && local_y <= thumb_y + thumb_h {
+            (local_y - thumb_y, cur)
         } else {
             let grab = thumb_h * 0.5;
             (grab, scrollbar_offset_for_y(entry, y, grab))
@@ -1639,8 +1643,9 @@ pub(super) fn compute_scrollbar_geometry(
 
 fn scrollbar_offset_for_y<M>(entry: &HitEntry<M>, y: f32, grab_offset: f32) -> f32 {
     let (track_h, thumb_h, max_scroll) =
-        compute_scrollbar_geometry(entry.rect.h, entry.content_height, entry.scrollbar);
+        compute_scrollbar_geometry(entry.viewport_size.1, entry.content_height, entry.scrollbar);
     let travel = (track_h - thumb_h).max(1.0);
-    let thumb_top = y - (entry.rect.y + entry.scrollbar.track_inset) - grab_offset;
+    let local_y = (y - entry.rect.y) * entry.viewport_size.1 / entry.rect.h.max(0.001);
+    let thumb_top = local_y - entry.scrollbar.track_inset - grab_offset;
     ((thumb_top / travel).clamp(0.0, 1.0)) * max_scroll
 }

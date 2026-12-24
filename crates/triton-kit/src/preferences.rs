@@ -15,13 +15,13 @@ use std::rc::Rc;
 
 use crate::input::{TextInput, TextInputState, text_input};
 use crate::metric;
-use crate::surface::{ListFill, ScrollArea, ScrollAreaOptions, ScrollExtent, panel, scroll_area};
+use crate::surface::{ListFill, ScrollArea, ScrollAreaOptions, ScrollExtent, scroll_area};
 use crate::theme::StateLayerExt;
 use crate::toolbar::{CLAMP_DEFAULT_WIDTH, Clamp};
 use crate::{ButtonSize, ButtonTone, IconButton, Switch, Theme, icon_button};
 use triton_design::color::{Color, STATE_LAYER};
 use triton_design::icon::{Icon, IconStyle};
-use triton_design::material::{self, Material};
+use triton_design::material;
 use triton_design::motion::{PRESS_SCALE, Spring};
 use triton_design::shape::{CORNER_SMOOTHING, Density, RADII, SIZE, SPACE, list_corners};
 use triton_design::typography::TypeStyle;
@@ -722,6 +722,9 @@ pub fn combo_row<M: 'static>(
             st.open = !st.open;
             if st.open {
                 st.highlighted = selected;
+                let option = key.child(("opt", selected));
+                cx.set_focus(Some(option));
+                cx.scroll_into_view(option);
             }
             cx.mark_dirty();
         })
@@ -740,7 +743,9 @@ pub fn combo_row<M: 'static>(
                     } else if option_count > 0 {
                         st.open = true;
                         st.highlighted = selected;
-                        cx.mark_dirty();
+                        let option = key.child(("opt", selected));
+                        cx.set_focus(Some(option));
+                        cx.scroll_into_view(option);
                         (true, None)
                     } else {
                         st.open = false;
@@ -811,13 +816,17 @@ pub fn combo_row<M: 'static>(
                         InputEvent::KeyDown { key: Key::Down, .. } => {
                             let next = (idx + 1) % option_count;
                             cx.state.get_or_default::<ComboRowState>(key).highlighted = next;
-                            cx.set_focus(Some(key.child(("opt", next))));
+                            let option = key.child(("opt", next));
+                            cx.set_focus(Some(option));
+                            cx.scroll_into_view(option);
                             (true, None)
                         }
                         InputEvent::KeyDown { key: Key::Up, .. } => {
                             let next = (idx + option_count - 1) % option_count;
                             cx.state.get_or_default::<ComboRowState>(key).highlighted = next;
-                            cx.set_focus(Some(key.child(("opt", next))));
+                            let option = key.child(("opt", next));
+                            cx.set_focus(Some(option));
+                            cx.scroll_into_view(option);
                             (true, None)
                         }
                         _ => (false, None),
@@ -839,13 +848,9 @@ pub fn combo_row<M: 'static>(
             })
             .collect();
 
-        let pop = panel(Material::Glass, metric::menu::RADIUS, theme)
-            .id(key.child("popover"))
-            .w(metric::menu::WIDTH)
-            .p(Edges::all(metric::menu::PAD))
-            .gap(2.0)
-            .input_opaque()
-            .children(items);
+        let pop =
+            crate::overlay::menu_panel(theme, key.child("popover"), metric::menu::WIDTH, items)
+                .gap(2.0);
 
         let overlay =
             OverlaySpec::popover(OverlayPlacement::BottomEnd, pop).on_dismiss_local(move |cx| {

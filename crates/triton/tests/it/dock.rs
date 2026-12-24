@@ -125,6 +125,24 @@ fn dock_clicks_launch_focus_and_context_menu_pins_and_unpins() {
         "unresolved app without a desktop entry should not offer Pin to Dock"
     );
 
+    assert_eq!(
+        dock_surface(&app).1.keyboard,
+        triton_engine::SurfaceKeyboard::Exclusive
+    );
+    for msg in session.dispatch(&triton_engine::InputEvent::KeyDown {
+        key: triton_engine::Key::Escape,
+        utf8: None,
+        modifiers: Default::default(),
+    }) {
+        app.update(id, msg, session.now());
+    }
+    session.render_surface(&mut app, id, spec.sizing);
+    assert!(session.hit_rect("dock-context-menu").is_none());
+    assert_eq!(
+        dock_surface(&app).1.keyboard,
+        triton_engine::SurfaceKeyboard::None
+    );
+
     // Add a running unpinned app with a valid desktop entry (Calculator) -> Pin works.
     app.state_mut().windows.push(triton::testing::WindowInfo {
         id: 30,

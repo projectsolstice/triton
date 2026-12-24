@@ -165,6 +165,7 @@ pub(super) fn record_hit<M>(
             scrollbar: elem.scrollbar,
             scroll_ancestor,
             input_opaque: elem.input_opaque,
+            viewport_size: (at.local.w, at.local.h),
             content_height,
             content_width,
             focusable: elem.focusable,

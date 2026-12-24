@@ -525,30 +525,49 @@ impl DrawList {
             dst[0] = nx - dst[2] * 0.5;
             dst[1] = ny - dst[3] * 0.5;
         };
+        self.transform_since(mark, orbit, radians);
+    }
+
+    /// Stretch painted content about a fixed viewport edge, leaving the
+    /// viewport clip, scrollbar and surrounding surface untouched.
+    pub(crate) fn stretch_since(&mut self, mark: DrawMark, origin: [f32; 2], scale: [f32; 2]) {
+        self.transform_since(
+            mark,
+            |dst| {
+                for axis in 0..2 {
+                    dst[axis] = origin[axis] + (dst[axis] - origin[axis]) * scale[axis];
+                    dst[axis + 2] *= scale[axis];
+                }
+            },
+            0.0,
+        );
+    }
+
+    fn transform_since(&mut self, mark: DrawMark, transform: impl Fn(&mut [f32; 4]), radians: f32) {
         for (bi, batch) in self.batches.iter_mut().enumerate().skip(mark.batch) {
             let from = if bi == mark.batch { mark.instance } else { 0 };
             match batch {
                 DrawBatch::Quads { instances, .. } => {
                     for q in instances.iter_mut().skip(from) {
-                        orbit(&mut q.dst);
+                        transform(&mut q.dst);
                         q.xf[0] += radians;
                     }
                 }
                 DrawBatch::Glyphs { instances, .. } => {
                     for g in instances.iter_mut().skip(from) {
-                        orbit(&mut g.dst);
+                        transform(&mut g.dst);
                         g.misc[2] += radians;
                     }
                 }
                 DrawBatch::Images { instances, .. } => {
                     for i in instances.iter_mut().skip(from) {
-                        orbit(&mut i.dst);
+                        transform(&mut i.dst);
                         i.xf[0] += radians;
                     }
                 }
                 DrawBatch::BackdropBlur { rect, .. } => {
                     if from == 0 {
-                        orbit(rect);
+                        transform(rect);
                     }
                 }
             }

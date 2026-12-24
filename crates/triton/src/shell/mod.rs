@@ -880,9 +880,13 @@ impl ShellApp for TritonShell {
                     bar_spec,
                 ));
             }
-            if let Some(dock_spec) =
+            if let Some(mut dock_spec) =
                 DockController::surface_spec(self.state.prefs.dock_mode, output)
             {
+                // A right-click opens the menu before the dock has keyboard focus.
+                if self.dock.menu_output() == Some(output.name.as_str()) {
+                    dock_spec.keyboard = SurfaceKeyboard::Exclusive;
+                }
                 specs.push((
                     SurfaceId {
                         role: SurfaceRole::Dock,

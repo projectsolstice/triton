@@ -319,6 +319,50 @@ fn zero_opacity_subtree_culls_parent_and_children() {
 // ── 4. Clipping / ScrollArea scissor rect emission ───────────────────────────
 
 #[test]
+fn pulling_at_the_top_stretches_content_and_hits_inside_a_fixed_viewport() {
+    let mut interaction = InteractionState::default();
+    let list = NodeKey::named("stretch-list");
+    let item = NodeKey::named("stretch-item");
+    interaction.apply_touchpad_scroll(
+        list,
+        (0.0, -30.0),
+        (0.0, 60.0),
+        (false, true),
+        std::time::Instant::now(),
+    );
+    let root: Element<()> = col()
+        .size(160.0, 100.0)
+        .id(list)
+        .scroll_y()
+        .child(
+            box_()
+                .id(item)
+                .size(160.0, 40.0)
+                .bg(Rgba::WHITE)
+                .on_click(|| ()),
+        )
+        .child(box_().size(160.0, 120.0));
+    let mut draw_list = DrawList::default();
+    let frame = layout_and_paint(
+        root,
+        (Some(160.0), Some(100.0)),
+        1.5,
+        &interaction,
+        &mut TextEngine::new(),
+        &ImageStore::new(),
+        &mut draw_list,
+    );
+    let (clip, quad) = collect_quads(&draw_list)[0];
+    assert_eq!(clip.unwrap().h, 150);
+    assert_eq!(quad.dst[1], 0.0);
+    assert_eq!(quad.dst[2], 240.0);
+    assert!(quad.dst[3] > 60.0 && quad.dst[3] < 66.0);
+    let hit = frame.hits.iter().find(|h| h.key == Some(item)).unwrap();
+    assert_approx(hit.rect.h * 1.5, quad.dst[3], "stretched hit height");
+    assert_eq!(interaction.scroll_offset(list), 0.0);
+}
+
+#[test]
 fn scroll_area_emits_scissor_rect_and_offsets_children_by_scroll() {
     let mut text = TextEngine::new();
     let mut draw_list = DrawList::default();

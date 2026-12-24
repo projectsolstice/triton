@@ -75,8 +75,9 @@ pub enum ScrollAlign {
 
 /// Tuning preset for kinetic scroll deceleration and rubber-band snap-back.
 const SCROLL_FRICTION: f32 = 5.5;
-const OVERSCROLL_SPRING_K: f32 = 280.0;
-const OVERSCROLL_SPRING_DAMP: f32 = 34.0;
+const STRETCH_FREQUENCY: f32 = 15.0;
+const SWIPE_SPRING_K: f32 = 280.0;
+const SWIPE_SPRING_DAMP: f32 = 34.0;
 const MAX_OVERSCROLL_PX: f32 = 72.0;
 const OVERSCROLL_RESISTANCE_SPAN: f32 = 90.0;
 
@@ -93,7 +94,7 @@ pub struct AxisPhysics {
 
 impl AxisPhysics {
     pub fn is_animating(&self) -> bool {
-        !self.finger_active && (self.vel.abs() > 12.0 || self.overscroll.abs() > 0.25)
+        !self.finger_active && (self.vel.abs() > 12.0 || self.overscroll != 0.0)
     }
 
     fn apply_touchpad(&mut self, cur: f32, delta: f32, max_scroll: f32, dt: f32) -> (f32, bool) {
@@ -126,15 +127,24 @@ impl AxisPhysics {
     }
 
     fn step(&mut self, cur: f32, max_scroll: f32, dt: f32) -> (Option<f32>, bool) {
+        if max_scroll <= 0.5 {
+            let changed = self.overscroll != 0.0 || cur != 0.0;
+            *self = Self::default();
+            return ((cur != 0.0).then_some(0.0), changed);
+        }
         if self.finger_active {
             return (None, false);
         }
-        if self.overscroll.abs() > 0.25 {
-            let acc = -OVERSCROLL_SPRING_K * self.overscroll - OVERSCROLL_SPRING_DAMP * self.vel;
-            self.vel += acc * dt;
-            self.overscroll =
-                (self.overscroll + self.vel * dt).clamp(-MAX_OVERSCROLL_PX, MAX_OVERSCROLL_PX);
-            if self.overscroll.abs() < 0.25 && self.vel.abs() < 12.0 {
+        if self.overscroll != 0.0 {
+            // Exact critically damped solution. Stop at the edge so a quick
+            // reversal cannot turn the spring's residual speed into a fling.
+            let x = self.overscroll;
+            let decay = (-STRETCH_FREQUENCY * dt).exp();
+            let impulse = (self.vel + STRETCH_FREQUENCY * x) * dt;
+            let next = (x + impulse) * decay;
+            self.vel = (self.vel - STRETCH_FREQUENCY * impulse) * decay;
+            self.overscroll = next.clamp(-MAX_OVERSCROLL_PX, MAX_OVERSCROLL_PX);
+            if next * x <= 0.0 || (next.abs() < 0.25 && self.vel.abs() < 12.0) {
                 self.overscroll = 0.0;
                 self.vel = 0.0;
             }
@@ -285,7 +295,7 @@ impl SwipeBackState {
             .unwrap_or(0.016)
             .clamp(0.001, 0.05);
         self.last_step_at = Some(now);
-        let acc = -OVERSCROLL_SPRING_K * self.offset_x - OVERSCROLL_SPRING_DAMP * self.vel_x;
+        let acc = -SWIPE_SPRING_K * self.offset_x - SWIPE_SPRING_DAMP * self.vel_x;
         self.vel_x += acc * dt;
         self.offset_x = (self.offset_x + self.vel_x * dt).max(0.0);
         if self.offset_x < 0.25 && self.vel_x.abs() < 12.0 {
@@ -708,6 +718,24 @@ mod tests {
         assert!(interaction.step_scroll_physics(t + Duration::from_millis(16), true));
         assert_eq!(interaction.overscroll_y(key), 0.0);
         assert!(!interaction.is_scroll_animating());
+    }
+
+    #[test]
+    fn stretch_release_settles_at_the_edge_without_a_reverse_fling() {
+        for dt in [0.05, 1.0 / 60.0, 1.0 / 144.0] {
+            let mut axis = AxisPhysics {
+                overscroll: -35.0,
+                vel: 1100.0,
+                finger_active: false,
+            };
+            for _ in 0..160 {
+                let (offset, _) = axis.step(0.0, 500.0, dt);
+                assert_eq!(offset, None);
+                assert!(axis.overscroll <= 0.0);
+            }
+            assert!(!axis.is_animating());
+            assert_eq!(axis.overscroll, 0.0);
+        }
     }
 
     #[test]

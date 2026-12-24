@@ -148,13 +148,23 @@ impl<M: 'static> MenuItem<M> {
 /// through to whatever the menu floats above.
 pub fn menu<M: 'static>(theme: &Theme, spec: Menu<M>) -> Element<M> {
     crate::require_key(spec.key, "menu");
-    let width = spec.width;
+    menu_panel(theme, spec.key, spec.width, menu_rows(theme, spec.entries))
+}
+
+pub(crate) fn menu_panel<M>(
+    theme: &Theme,
+    key: NodeKey,
+    width: f32,
+    rows: Vec<Element<M>>,
+) -> Element<M> {
     panel(Material::Glass, metric::menu::RADIUS, theme)
-        .id(spec.key)
+        .id(key)
         .w(width)
+        .max_size_full()
         .p(Edges::all(MENU_PAD))
         .input_opaque()
-        .children(menu_rows(theme, spec.entries))
+        .children(rows)
+        .scroll_y()
 }
 
 /// Attach an engine-anchored [`menu`] popover to `trigger` via
@@ -385,6 +395,7 @@ fn menu_row<M: 'static>(
                             .map_or(0, |i| (i + 1) % keys.len());
                         cx.interaction.last_input_was_keyboard = true;
                         cx.set_focus(Some(keys[next]));
+                        cx.scroll_into_view(keys[next]);
                         (true, None)
                     }
                     InputEvent::KeyDown { key: Key::Up, .. } if !keys.is_empty() => {
@@ -394,16 +405,19 @@ fn menu_row<M: 'static>(
                             .map_or(keys.len() - 1, |i| (i + keys.len() - 1) % keys.len());
                         cx.interaction.last_input_was_keyboard = true;
                         cx.set_focus(Some(keys[next]));
+                        cx.scroll_into_view(keys[next]);
                         (true, None)
                     }
                     InputEvent::KeyDown { key: Key::Home, .. } if !keys.is_empty() => {
                         cx.interaction.last_input_was_keyboard = true;
                         cx.set_focus(Some(keys[0]));
+                        cx.scroll_into_view(keys[0]);
                         (true, None)
                     }
                     InputEvent::KeyDown { key: Key::End, .. } if !keys.is_empty() => {
                         cx.interaction.last_input_was_keyboard = true;
                         cx.set_focus(Some(keys[keys.len() - 1]));
+                        cx.scroll_into_view(keys[keys.len() - 1]);
                         (true, None)
                     }
                     _ => (false, None),
