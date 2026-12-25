@@ -153,7 +153,7 @@ impl TritonShell {
         cmds
     }
 
-    fn close_dock_menu(&mut self, now: Instant) -> Commands {
+    pub(super) fn close_dock_menu(&mut self, now: Instant) -> Commands {
         let Some(output) = self.dock.menu_output().map(str::to_owned) else {
             return Vec::new();
         };

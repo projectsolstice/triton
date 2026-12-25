@@ -241,10 +241,10 @@ impl State {
         view::reveal(self, &self.rows(state))
     }
 
-    /// Icons of the visible and nearby results, prioritized near the selection
-    /// so opening the launcher does not decode the entire catalog up front.
+    /// Icons of every result in the current scope/query, prioritized near the
+    /// selection so the top and selected rows decode first while scrolled
+    /// "All Apps" rows also load in the background without requiring a search.
     pub(crate) fn pictures(&self, state: &ShellState) -> Vec<PictureKey> {
-        const WINDOW: usize = 32;
         let rows = self.rows(state);
         if rows.is_empty() {
             return Vec::new();
@@ -254,7 +254,6 @@ impl State {
         order.sort_by_key(|&at| at.abs_diff(sel));
         order
             .into_iter()
-            .take(WINDOW)
             .filter_map(|at| match &rows[at].icon {
                 results::RowIcon::App(Some(name)) => Some(PictureKey::Icon(name.clone())),
                 _ => None,

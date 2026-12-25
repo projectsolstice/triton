@@ -93,6 +93,35 @@ run = "cargo run -q -p triton-demo -- --audit --snap target/demo-snap --variant 
 description = "Non-blocking design smell report (layer leaks, low-usage kit exports, token exceptions)"
 run = "python3 dev/design-report.py"
 
+[tasks.sim]
+description = "Run Tear adversarial multi-surface desktop, menu, scroll & icon fuzzing"
+run = """
+cargo build -p triton-sim
+tear test --host "$PWD/target/debug/triton-sim" "$@"
+"""
+
+[tasks.sweep]
+description = "Exhaustive deterministic click + right-click sweep of every surface, page, and panel"
+run = "cargo run -q -p triton-sim -- --sweep"
+
+[tasks.visual-audit]
+description = "Render annotated multi-surface desktop diagnostic PNGs (hit boxes, input regions, cursor, violations)"
+run = "cargo run -q -p triton-sim -- --visual-audit target/visual-audit"
+
+[tasks.contracts]
+description = "Run Desktop UX Contracts (context menu discoverability, layered Escape, app-click dismissal, keyboard nav)"
+run = "cargo run -q -p triton-sim -- --contracts"
+
+[tasks.verify]
+description = "Full verification pipeline: UX contracts + Tear MBT models + exhaustive button sweep + visual diagnostic audit"
+run = """
+cargo build -p triton-sim
+"$PWD/target/debug/triton-sim" --contracts
+tear test --host "$PWD/target/debug/triton-sim" --runs 40
+"$PWD/target/debug/triton-sim" --sweep
+"$PWD/target/debug/triton-sim" --visual-audit target/visual-audit
+"""
+
 [tasks.install]
 description = "Release build, install under /usr/local (sudo), then `triton init` for you"
 run = """

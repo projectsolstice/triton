@@ -135,10 +135,12 @@ impl IconFormat {
 }
 
 /// Every `.svg` / `.png` icon present under one `(root, theme)` directory tree,
-/// keyed by icon stem (`foo` for `foo.svg`), along with the directory stamps
-/// needed to detect added or removed icons inside any subdirectory.
+/// keyed by icon stem (`foo` for `foo.svg`), along with the directory metadata
+/// (merged from `index.theme` + any discovered unlisted subdirectories such as
+/// Flatpak/Nix/user `hicolor` overlays) and directory stamps for cache freshness.
 #[derive(Debug, Default)]
 struct ThemeFiles {
+    dirs: Vec<Dir>,
     by_name: HashMap<String, Vec<(usize, IconFormat)>>,
     dir_stamps: Vec<(PathBuf, Option<Stamp>)>,
 }
@@ -151,19 +153,115 @@ impl ThemeFiles {
     }
 }
 
-type FileCache = Mutex<HashMap<PathBuf, (Stamp, Option<Stamp>, Arc<ThemeFiles>)>>;
+type FileCache = Mutex<HashMap<PathBuf, (Option<Stamp>, Option<Stamp>, Arc<ThemeFiles>)>>;
 
-fn scan_theme_files(theme_root: &Path, index: &Index) -> ThemeFiles {
+/// Infer `(size, scalable)` from a freedesktop icon subdirectory name such as
+/// `scalable/apps`, `256x256/apps`, `128x128@2/apps`, or `symbolic/apps`.
+fn infer_dir_meta(rel: &str) -> Dir {
+    let first = rel.split('/').next().unwrap_or(rel);
+    if first.eq_ignore_ascii_case("scalable") || first.eq_ignore_ascii_case("symbolic") {
+        return Dir {
+            path: rel.to_owned(),
+            size: 48,
+            scalable: true,
+        };
+    }
+    let (dims, scale) = match first.split_once('@') {
+        Some((d, s)) => (
+            d,
+            s.trim_end_matches('x').parse::<u32>().unwrap_or(1).max(1),
+        ),
+        None => (first, 1),
+    };
+    let base = dims
+        .split_once('x')
+        .and_then(|(w, _)| w.parse::<u32>().ok())
+        .or_else(|| dims.parse::<u32>().ok())
+        .unwrap_or(48);
+    Dir {
+        path: rel.to_owned(),
+        size: base.saturating_mul(scale),
+        scalable: false,
+    }
+}
+
+/// Discover standard 1-level and 2-level icon subdirectories under `theme_root`
+/// that are not already listed in `seen_paths` (handles Flatpak/Nix/user overlays
+/// that omit `index.theme` or add sizes like `256x256/apps` not in `/usr`).
+fn discover_unlisted_dirs(
+    theme_root: &Path,
+    seen_paths: &mut HashSet<String>,
+    dirs: &mut Vec<Dir>,
+) {
+    let Ok(top_entries) = std::fs::read_dir(theme_root) else {
+        return;
+    };
+    let mut tops: Vec<(String, PathBuf)> = top_entries
+        .flatten()
+        .filter_map(|top| {
+            let ft = top.file_type().ok()?;
+            if !ft.is_dir() && !(ft.is_symlink() && top.path().is_dir()) {
+                return None;
+            }
+            let top_str = top.file_name().to_str()?.to_owned();
+            if top_str.starts_with('.') {
+                return None;
+            }
+            Some((top_str, top.path()))
+        })
+        .collect();
+    tops.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (top_str, top_path) in tops {
+        let mut had_subdirs = false;
+        if let Ok(sub_entries) = std::fs::read_dir(&top_path) {
+            let mut subs: Vec<String> = sub_entries
+                .flatten()
+                .filter_map(|sub| {
+                    let sft = sub.file_type().ok()?;
+                    if !sft.is_dir() && !(sft.is_symlink() && sub.path().is_dir()) {
+                        return None;
+                    }
+                    let sub_str = sub.file_name().to_str()?.to_owned();
+                    if sub_str.starts_with('.') {
+                        return None;
+                    }
+                    Some(sub_str)
+                })
+                .collect();
+            subs.sort();
+            for sub_str in subs {
+                had_subdirs = true;
+                let rel = format!("{top_str}/{sub_str}");
+                if seen_paths.insert(rel.clone()) {
+                    dirs.push(infer_dir_meta(&rel));
+                }
+            }
+        }
+        if !had_subdirs && seen_paths.insert(top_str.clone()) {
+            dirs.push(infer_dir_meta(&top_str));
+        }
+    }
+}
+
+fn scan_theme_files(theme_root: &Path, index: Option<&Index>) -> ThemeFiles {
     let mut by_name: HashMap<String, Vec<(usize, IconFormat)>> = HashMap::new();
     let mut dir_stamps = Vec::new();
     if !theme_root.is_dir() {
         return ThemeFiles {
+            dirs: Vec::new(),
             by_name,
             dir_stamps,
         };
     }
-    dir_stamps.reserve(index.dirs.len());
-    for (dir_idx, dir) in index.dirs.iter().enumerate() {
+    let mut dirs: Vec<Dir> = index.map(|idx| idx.dirs.clone()).unwrap_or_default();
+    if index.is_none() {
+        let mut seen: HashSet<String> = HashSet::new();
+        discover_unlisted_dirs(theme_root, &mut seen, &mut dirs);
+    }
+
+    dir_stamps.reserve(dirs.len());
+    for (dir_idx, dir) in dirs.iter().enumerate() {
         let dir_path = theme_root.join(&dir.path);
         let stamp = path_stamp(&dir_path);
         let Ok(entries) = std::fs::read_dir(&dir_path) else {
@@ -199,20 +297,22 @@ fn scan_theme_files(theme_root: &Path, index: &Index) -> ThemeFiles {
         }
     }
     ThemeFiles {
+        dirs,
         by_name,
         dir_stamps,
     }
 }
 
-fn read_theme_files(theme_root: &Path, index: &Index) -> Arc<ThemeFiles> {
+fn read_theme_files(theme_root: &Path, index: Option<&Index>) -> Arc<ThemeFiles> {
     static FILES: OnceLock<FileCache> = OnceLock::new();
+    let idx_stamp = index.map(|i| i.stamp);
     let root_stamp = path_stamp(theme_root);
     let cache = FILES.get_or_init(Mutex::default);
     let cached = cache
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get(theme_root)
-        .filter(|(idx_stamp, seen_root, _)| *idx_stamp == index.stamp && *seen_root == root_stamp)
+        .filter(|(seen_idx, seen_root, _)| *seen_idx == idx_stamp && *seen_root == root_stamp)
         .map(|(_, _, files)| Arc::clone(files));
     if let Some(files) = cached
         && files.is_fresh()
@@ -222,7 +322,7 @@ fn read_theme_files(theme_root: &Path, index: &Index) -> Arc<ThemeFiles> {
     let files = Arc::new(scan_theme_files(theme_root, index));
     cache.lock().unwrap_or_else(PoisonError::into_inner).insert(
         theme_root.to_path_buf(),
-        (index.stamp, root_stamp, Arc::clone(&files)),
+        (idx_stamp, root_stamp, Arc::clone(&files)),
     );
     files
 }
@@ -253,9 +353,26 @@ pub struct Theme {
 impl Theme {
     /// The running user's icon theme.
     pub fn current() -> Self {
-        let data = xdg::data_dirs();
+        let mut data = xdg::data_dirs();
+        // Ensure standard Flatpak export dirs are always searched even when
+        // the shell daemon started with a minimal XDG_DATA_DIRS.
+        if let Some(home) = xdg::home() {
+            let user_flatpak = home.join(".local/share/flatpak/exports/share");
+            if !data.contains(&user_flatpak) {
+                data.push(user_flatpak);
+            }
+        }
+        let sys_flatpak = PathBuf::from("/var/lib/flatpak/exports/share");
+        if !data.contains(&sys_flatpak) {
+            data.push(sys_flatpak);
+        }
         let mut roots: Vec<PathBuf> = xdg::home().map(|h| h.join(".icons")).into_iter().collect();
-        roots.extend(data.iter().map(|d| d.join("icons")));
+        for dir in &data {
+            let icons = dir.join("icons");
+            if !roots.contains(&icons) {
+                roots.push(icons);
+            }
+        }
         let flat = data.iter().map(|d| d.join("pixmaps")).collect();
         let configured = xdg::config_home()
             .and_then(|c| std::fs::read_to_string(c.join("gtk-3.0/settings.ini")).ok())
@@ -275,34 +392,71 @@ impl Theme {
         }
     }
 
-    fn index(&self, name: &str) -> Option<Arc<Index>> {
+    fn indices(&self, name: &str) -> Vec<Arc<Index>> {
         self.roots
             .iter()
-            .find_map(|root| read_index(&root.join(name).join("index.theme")))
+            .filter_map(|root| read_index(&root.join(name).join("index.theme")))
+            .collect()
     }
 
-    fn in_theme(&self, theme: &str, index: &Index, icon: &str, size: u32) -> Option<PathBuf> {
-        let mut best = None;
+    fn in_theme(&self, theme: &str, icon: &str, size: u32) -> Option<PathBuf> {
+        type CandidateKey = ((u8, u32), usize, usize, IconFormat);
+        let mut best: Option<(CandidateKey, PathBuf)> = None;
         for (root_idx, root) in self.roots.iter().enumerate() {
             let theme_root = root.join(theme);
-            let files = read_theme_files(&theme_root, index);
+            if !theme_root.is_dir() {
+                continue;
+            }
+            let local_index = read_index(&theme_root.join("index.theme"));
+            let files = read_theme_files(&theme_root, local_index.as_deref());
             let Some(hits) = files.by_name.get(icon) else {
                 continue;
             };
             for &(dir_idx, format) in hits {
-                let candidate = (rank(&index.dirs[dir_idx], size), dir_idx, root_idx, format);
-                if best.is_none_or(|b| candidate < b) {
-                    best = Some(candidate);
+                let dir = &files.dirs[dir_idx];
+                // Prefer higher-priority roots (user/Flatpak over system) when rank ties.
+                let key: CandidateKey = (rank(dir, size), root_idx, dir_idx, format);
+                let better = best.as_ref().is_none_or(|(bk, _)| key < *bk);
+                if better {
+                    let path = theme_root
+                        .join(&dir.path)
+                        .join(format!("{icon}.{}", format.ext()));
+                    best = Some((key, path));
                 }
             }
         }
-        let (_, dir_idx, root_idx, format) = best?;
-        Some(
-            self.roots[root_idx]
-                .join(theme)
-                .join(&index.dirs[dir_idx].path)
-                .join(format!("{icon}.{}", format.ext())),
-        )
+        best.map(|(_, path)| path)
+    }
+
+    fn lookup_exact(&self, icon: &str, size: u32) -> Option<PathBuf> {
+        let mut queue: Vec<String> = self.names.clone();
+        let mut visited = HashSet::new();
+        let mut next = 0;
+        while let Some(theme) = queue.get(next).cloned() {
+            next += 1;
+            if !visited.insert(theme.clone()) {
+                continue;
+            }
+            if let Some(path) = self.in_theme(&theme, icon, size) {
+                return Some(path);
+            }
+            // Parents come before the remaining fallbacks (merge inherits across all roots).
+            let mut at = next.min(queue.len());
+            for index in self.indices(&theme) {
+                for parent in &index.inherits {
+                    if !parent.is_empty() {
+                        queue.insert(at, parent.clone());
+                        at += 1;
+                    }
+                }
+            }
+        }
+        self.flat.iter().find_map(|dir| {
+            ["svg", "png"]
+                .iter()
+                .map(|ext| dir.join(format!("{icon}.{ext}")))
+                .find(|path| path.is_file())
+        })
     }
 
     /// The file for `icon` (a theme name or an absolute path) best suited to
@@ -319,32 +473,14 @@ impl Theme {
         let icon = icon
             .strip_suffix(".png")
             .or_else(|| icon.strip_suffix(".svg"))
+            .or_else(|| icon.strip_suffix(".xpm"))
             .unwrap_or(icon);
-        let mut queue: Vec<String> = self.names.clone();
-        let mut visited = HashSet::new();
-        let mut next = 0;
-        while let Some(theme) = queue.get(next).cloned() {
-            next += 1;
-            if !visited.insert(theme.clone()) {
-                continue;
+        self.lookup_exact(icon, size).or_else(|| {
+            if let Some(stripped) = icon.strip_suffix("-symbolic") {
+                self.lookup_exact(stripped, size)
+            } else {
+                self.lookup_exact(&format!("{icon}-symbolic"), size)
             }
-            let Some(index) = self.index(&theme) else {
-                continue;
-            };
-            if let Some(path) = self.in_theme(&theme, &index, icon, size) {
-                return Some(path);
-            }
-            // Parents come before the remaining fallbacks.
-            let at = next.min(queue.len());
-            for (offset, parent) in index.inherits.iter().enumerate() {
-                queue.insert(at + offset, parent.clone());
-            }
-        }
-        self.flat.iter().find_map(|dir| {
-            ["svg", "png"]
-                .iter()
-                .map(|ext| dir.join(format!("{icon}.{ext}")))
-                .find(|path| path.is_file())
         })
     }
 }

@@ -2,8 +2,18 @@ use super::*;
 impl TritonShell {
     /// Pictures some surface wants right now.
     fn wanted_pictures(&self) -> HashSet<PictureKey> {
+        self.wanted_pictures_with_mode(self.state.backend == BackendMode::RealServices)
+    }
+
+    /// Inspection hook for simulation/verification harnesses: returns the full
+    /// set of pictures surfaces want (as if icon decoding were enabled).
+    #[doc(hidden)]
+    pub fn wanted_picture_keys_for_test(&self) -> HashSet<PictureKey> {
+        self.wanted_pictures_with_mode(true)
+    }
+
+    fn wanted_pictures_with_mode(&self, real: bool) -> HashSet<PictureKey> {
         let mut wanted = HashSet::new();
-        let real = self.state.backend == BackendMode::RealServices;
         let popover = self.state.panel.as_ref().is_some_and(
             |p| matches!(&p.view, PanelView::Centre(view) if view.view == crate::surfaces::panel::centre::CentreView::Music),
         );

@@ -53,12 +53,13 @@ pub(super) fn view_workspaces(
             f32::from(ws.is_active),
             Spring::SPATIAL_FAST,
         );
-        let w = h + (metric::bar::WORKSPACE_ACTIVE - h) * m;
+        let min_w = metric::bar::WORKSPACE_MIN_W;
+        let w = min_w + (metric::bar::WORKSPACE_ACTIVE - min_w) * m;
 
         let settled_min = if ws.is_active {
             metric::bar::WORKSPACE_ACTIVE
         } else {
-            h
+            min_w
         };
         let settled_w = if named {
             let font = FontSpec::from(TypeStyle::WORKSPACE);

@@ -426,6 +426,11 @@ impl<M> BuiltFrame<M> {
                     .map(|first| first.key);
             }
         }
+        if let Some(fk) = interaction.focused
+            && !self.mounted_keys.contains(&fk)
+        {
+            interaction.focused = None;
+        }
         self.sync_focused_path(interaction);
         interaction.focused != before
     }

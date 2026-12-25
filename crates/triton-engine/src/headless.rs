@@ -1201,17 +1201,32 @@ impl HeadlessRenderer {
         session: &mut HeadlessSession<M>,
         backdrop: Rgba,
     ) -> Result<(u32, u32, Vec<u8>), EngineError> {
-        self.egl.make_current(None)?;
-        let bw = (session.size.0 * session.scale).round().max(1.0) as u32;
-        let bh = (session.size.1 * session.scale).round().max(1.0) as u32;
-        let rgba = self.gpu.render_to_rgba_with_backdrop(
-            bw,
-            bh,
-            backdrop,
+        self.render_draw_list(
+            session.size,
+            session.scale,
             &session.draw_list,
             &mut session.text,
             &mut session.images,
-        )?;
+            backdrop,
+        )
+    }
+
+    /// Render an arbitrary [`DrawList`] at logical `size` and `scale` over `backdrop`.
+    pub(crate) fn render_draw_list(
+        &mut self,
+        size: (f32, f32),
+        scale: f32,
+        draw_list: &DrawList,
+        text: &mut TextEngine,
+        images: &mut ImageStore,
+        backdrop: Rgba,
+    ) -> Result<(u32, u32, Vec<u8>), EngineError> {
+        self.egl.make_current(None)?;
+        let bw = (size.0 * scale).round().max(1.0) as u32;
+        let bh = (size.1 * scale).round().max(1.0) as u32;
+        let rgba = self
+            .gpu
+            .render_to_rgba_with_backdrop(bw, bh, backdrop, draw_list, text, images)?;
         Ok((bw, bh, rgba))
     }
 

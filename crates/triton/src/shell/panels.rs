@@ -112,6 +112,7 @@ impl TritonShell {
             return Vec::new();
         }
         let mut cmds = self.close_preview(now);
+        cmds.extend(self.close_dock_menu(now));
         let (reopen, swap) = match self.state.panel.as_ref() {
             Some(panel) if panel.kind() == kind && panel.output == output => {
                 if panel.is_open() {

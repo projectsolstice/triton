@@ -763,11 +763,17 @@ fn hang(
     let spring = Spring::SPATIAL_FAST;
     let shown_w = ctx
         .anim
-        .spring_px(NodeKey::named("popout-w"), width, spring);
+        .spring_px(NodeKey::named("popout-w"), width, spring)
+        .min(viewport.w);
     let shown_h = ctx
         .anim
-        .spring_px(NodeKey::named("popout-h"), height, spring);
-    let shown_x = ctx.anim.spring_px(NodeKey::named("popout-x"), left, spring);
+        .spring_px(NodeKey::named("popout-h"), height, spring)
+        .min(viewport.h);
+    let max_x = (viewport.x + viewport.w - shown_w).max(viewport.x);
+    let shown_x = ctx
+        .anim
+        .spring_px(NodeKey::named("popout-x"), left, spring)
+        .clamp(viewport.x, max_x);
     let fade = if panel.swaps == 0 {
         1.0
     } else {

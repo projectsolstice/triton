@@ -376,6 +376,7 @@ pub mod bar {
     pub const TITLE_PAD: f32 = 8.0;
     pub const TOP: f32 = 6.0;
     pub const WORKSPACE: f32 = 24.0;
+    pub const WORKSPACE_MIN_W: f32 = 28.0;
     pub const WORKSPACE_ACTIVE: f32 = 36.0;
     pub const WORKSPACE_NAME_MAX: f32 = 140.0;
 }
