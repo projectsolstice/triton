@@ -152,8 +152,7 @@ fn path_fill_stroke_and_view_box() {
             .child(
                 path(Path::svg("M40 10A30 30 0 0 1 40 70"))
                     .view_box(80.0, 80.0)
-                    .stroke(8.0, BLUE)
-,
+                    .stroke(8.0, BLUE),
             )
             // A 24×24 SVG check scaled up to 80×80 with a gradient fill.
             .child(

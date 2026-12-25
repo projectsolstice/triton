@@ -44,6 +44,7 @@ mod table;
 mod theme;
 mod toast;
 mod toolbar;
+pub mod verify;
 
 /// Expressive Shell-only chrome widgets separated from the core desktop toolkit
 /// (see `docs/hig/layers.md`).

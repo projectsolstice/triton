@@ -58,3 +58,28 @@ Use this workflow to audit existing surfaces, evolve the design system, and catc
    - **Local polish** — `| Before | After | Why |` table for surface-level fixes.
    - **Kit gaps / redesigns** — `| Component | Problem / Callers | Proposed Kit Design |`
    - **Engine gaps** — `| Primitive | Workarounds it replaces | Proposed Engine API |`
+
+---
+
+## 4. Built-In Deterministic Verification (`triton_engine::verify` & `triton_kit::verify`)
+
+Every app built on `triton-engine` or `triton-kit` (including `triton-demo`, `triton`, and external apps like `crucible`) gets **zero-boilerplate deterministic verification** out of the box without writing coordinate-based tests:
+
+```rust
+use triton_kit::verify::{KitVerifyConfig, verify_triton_app};
+
+#[test]
+fn app_satisfies_triton_contracts() {
+    verify_triton_app(MyApp::new, KitVerifyConfig::default()).assert_passed();
+}
+```
+
+From the live `BuiltFrame`, overlay portal, focus graph, and `HeadlessDesktop`, the engine automatically verifies:
+- **Universal invariants**: bounds overflow, text overlap (on settled frames), minimum hit targets, shaped input-region reachability, orphaned presses, stale hover, stranded focus, and off-screen surfaces.
+- **Interactive sweep & hover stability**: clicks and right-clicks up to `max_sweep_targets` discovered controls on fresh instances and catches target shifts exceeding `max_hover_jump_px` between hover/press and release.
+- **Overlay & layered Escape**: verifies arrow-key dispatch without invariant breaks and that `Escape` dismisses escape-dismissible overlays before closing the host window.
+- **Keyboard focus & scroll physics**: walks `Tab`/`Shift+Tab` (asserting focus progression when >= 2 focusable nodes exist) and flick-scrolls discovered scroll containers (asserting movement on overflowing containers and settled bounds).
+- **Responsive viewports & HiDPI**: resizes across `Compact`, `Medium`, `Expanded`, and HiDPI profiles under Dark and Light themes.
+- **Seeded chaos exploration + budget-capped shrinking**: explores multi-step interaction sequences (including mid-animation interrupts), delta-shrinks any failure while preserving the original rule signature, emits a `triton-verify:<seed>:<steps>` replay token, and optionally dumps an annotated diagnostic PNG.
+
+For Triton Shell itself, run `mise run verify` (executes Desktop UX Contracts, all 5 `tear` simulation models, the full 52-surface `--sweep`, and `--visual-audit`).

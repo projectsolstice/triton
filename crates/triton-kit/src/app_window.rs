@@ -269,6 +269,7 @@ fn attach_resize_handles<M: 'static>(root: Element<M>, key: NodeKey) -> Element<
     let edge_handle = |name: &'static str, edge: ResizeEdge, cursor: CursorShape| {
         box_()
             .id(key.child(name))
+            .semantic_role("resize-handle")
             .cursor(cursor)
             .input_opaque()
             .on_pointer_down_local(move |_, cx| {
@@ -396,6 +397,20 @@ impl LiveThemeWatcher {
         };
         let _ = watcher.poll();
         watcher
+    }
+
+    /// Construct a deterministic watcher pinned to a fixed [`Theme`] and
+    /// `reduce_motion` setting (reads no host files; ideal for headless tests
+    /// and [`crate::verify`]).
+    pub fn fixed(theme: Theme, reduce_motion: bool) -> Self {
+        Self {
+            palette_path: None,
+            config_path: None,
+            palette_stamp: None,
+            config_stamp: None,
+            theme,
+            reduce_motion,
+        }
     }
 
     pub fn theme(&self) -> &Theme {

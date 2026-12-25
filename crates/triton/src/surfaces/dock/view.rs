@@ -145,6 +145,7 @@ impl DockController {
             let out_key = id.output;
             box_()
                 .id(zone_key)
+                .semantic_role("edge-hotzone")
                 .absolute()
                 .inset_xy(0.0, (surface_h - m::REVEAL_ZONE).max(0.0))
                 .w(surface_w)
@@ -154,6 +155,7 @@ impl DockController {
                 .child(
                     box_()
                         .id(edge_key)
+                        .semantic_role("edge-hotzone")
                         .absolute()
                         .inset_xy(0.0, (m::REVEAL_ZONE - m::REVEAL_EDGE).max(0.0))
                         .w(surface_w)
@@ -414,6 +416,12 @@ fn dock_slot(
         if dipping { 2.0 } else { 0.0 },
         Spring::SPATIAL_FAST,
     );
+    // Capture the live cursor X that was driving magnification right before
+    // the context menu opens so magnification stays frozen at the exact same
+    // positions instead of snapping to the magnified slot center.
+    let menu_anchor_x = ctx.interaction.pointer_pos.map_or(center_x, |(x, _)| x);
+    // Move only the artwork (both magnification lift and press dip) so neither
+    // hover-lift nor pressing ever moves the hit target out from under the cursor.
     let mut button_box = box_()
         .id(key)
         .w(slot_sz)
@@ -421,17 +429,16 @@ fn dock_slot(
         .rounded(m::ICON_RADIUS)
         .items_center()
         .justify_center()
-        .transform(SubtreeTransform::translation(0.0, -lift))
         .on_click(move || ShellMessage::Dock(DockMsg::Activate(app_id_click.clone())))
         .on_middle_click(move || ShellMessage::Dock(DockMsg::LaunchNew(app_id_mid.clone())))
         .on_secondary_click(move || {
             ShellMessage::Dock(DockMsg::OpenMenu(DockContextMenu {
                 output: out_menu.clone(),
                 app_id: app_id_menu.clone(),
-                anchor_x: center_x,
+                anchor_x: menu_anchor_x,
             }))
         })
-        .child(glyph.transform(SubtreeTransform::translation(0.0, dip)));
+        .child(glyph.transform(SubtreeTransform::translation(0.0, dip - lift)));
 
     if let Some(pin_idx) = entry.pin_index {
         let app_id_drag = entry.id.clone();
@@ -458,8 +465,9 @@ fn dock_slot(
     }
 
     if show_tooltip {
-        button_box = button_box
-            .portal(OverlaySpec::tooltip(tooltip_card(&entry.name, theme)).offset(m::TOOLTIP_GAP));
+        button_box = button_box.portal(
+            OverlaySpec::tooltip(tooltip_card(&entry.name, theme)).offset(m::TOOLTIP_GAP + lift),
+        );
     }
     if show_menu {
         button_box = button_box.portal(
@@ -467,7 +475,7 @@ fn dock_slot(
                 OverlayPlacement::TopCenter,
                 context_menu_card(entry, pinned_count, state),
             )
-            .offset(m::MENU_GAP)
+            .offset(m::MENU_GAP + lift)
             .on_dismiss(|| ShellMessage::Dock(DockMsg::CloseMenu)),
         );
     }

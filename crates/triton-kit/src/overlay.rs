@@ -356,9 +356,7 @@ fn menu_row<M: 'static>(
                 .min_w(0.0)
                 .child(text(label, TypeStyle::LABEL_M, label_c).truncate()),
         )
-        .child_opt(shortcut.map(|hint| {
-            text(hint, TypeStyle::LABEL_S, detail_c).flex_shrink(0.0)
-        }))
+        .child_opt(shortcut.map(|hint| text(hint, TypeStyle::LABEL_S, detail_c).flex_shrink(0.0)))
         .child_opt(trail.map(|glyph| icon(glyph, IconStyle::Outlined, SIZE.icon_m, detail_c)));
 
     let hover = s.primary.with_alpha(MENU_HOVER_ALPHA);

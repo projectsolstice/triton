@@ -792,6 +792,7 @@ impl BarController {
         let output = id.output;
         let reveal_edge = box_()
             .id(NodeKey::named(&format!("bar-reveal-edge-{output_name}")))
+            .semantic_role("edge-hotzone")
             .w_full()
             .h(zone)
             .bg(Rgba::TRANSPARENT)
@@ -813,7 +814,7 @@ impl BarController {
             (out.revealed, out.reveal_anim.sample(ctx.now).value)
         });
 
-        let mut root = box_().w_full().h_full().child(reveal_edge);
+        let mut root = box_().w_full().h_full().clip().child(reveal_edge);
 
         if revealed || progress > REVEAL_EPSILON {
             let gutter = ShadowToken::FLOATING.gutter();

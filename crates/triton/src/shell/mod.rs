@@ -884,8 +884,17 @@ impl ShellApp for TritonShell {
                 DockController::surface_spec(self.state.prefs.dock_mode, output)
             {
                 // A right-click opens the menu before the dock has keyboard focus.
+                // Expand the dock surface to a full-output dismiss layer while
+                // the context menu is open so clicking anywhere outside the menu
+                // (desktop, bar, or another app window) dismisses it cleanly.
                 if self.dock.menu_output() == Some(output.name.as_str()) {
                     dock_spec.keyboard = SurfaceKeyboard::Exclusive;
+                    dock_spec.anchor = SurfaceAnchor::TOP
+                        | SurfaceAnchor::BOTTOM
+                        | SurfaceAnchor::LEFT
+                        | SurfaceAnchor::RIGHT;
+                    dock_spec.sizing = SurfaceSize::Stretch;
+                    dock_spec.shaped_input = false;
                 }
                 specs.push((
                     SurfaceId {

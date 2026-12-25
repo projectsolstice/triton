@@ -47,6 +47,7 @@ pub mod a11y;
 pub mod anim;
 pub mod audit;
 mod damage;
+pub mod desktop_sim;
 pub mod draw;
 pub mod error;
 mod gpu;
@@ -60,9 +61,13 @@ mod text;
 mod timer;
 pub mod ui;
 pub mod vector;
+pub mod verify;
 
 pub use a11y::{A11yBridge, A11yNode, A11yNodeId, A11yRole, A11yStates, A11yTree, A11yTreeDiff};
 pub use anim::{Animatable, Animator, Direction, Keyframes, Presence, Repeat, Transition};
+pub use desktop_sim::{
+    AnnotatedBox, DiagnosticOverlay, HeadlessDesktop, PointerTarget, SimSurface,
+};
 pub use error::EngineError;
 pub use headless::{
     CompositeLayer, HeadlessRenderer, HeadlessSession, Script, ScriptEvent, ScriptEventKind,

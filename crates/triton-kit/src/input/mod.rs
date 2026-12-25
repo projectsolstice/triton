@@ -603,6 +603,7 @@ pub fn selectable_text<M: 'static>(
 
     let mut el = box_()
         .id(key)
+        .semantic_role("selectable-text")
         .selectable()
         .child(text(content.clone(), font, color));
 

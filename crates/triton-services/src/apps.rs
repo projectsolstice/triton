@@ -104,17 +104,28 @@ impl App {
 }
 
 /// Find the application behind a window's `app_id`: its desktop id or
-/// `StartupWMClass`, then the last segment of a reverse-DNS id.
+/// `StartupWMClass`, then the last segment of a reverse-DNS id, then the
+/// executable basename.
 pub fn find_by_app_id<'a>(apps: &'a [App], app_id: &str) -> Option<&'a App> {
-    let wanted = app_id.to_lowercase();
+    let wanted = app_id.trim().to_lowercase();
+    let wanted = wanted.strip_suffix(".desktop").unwrap_or(&wanted);
     apps.iter()
-        .find(|app| app.matches_window(&wanted))
+        .find(|app| app.matches_window(wanted))
         .or_else(|| {
             apps.iter().find(|app| {
                 app.id
                     .rsplit('.')
                     .next()
                     .is_some_and(|last| last.to_lowercase() == wanted)
+            })
+        })
+        .or_else(|| {
+            apps.iter().find(|app| {
+                app.exec
+                    .first()
+                    .and_then(|cmd| Path::new(cmd).file_name())
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|bin| bin.to_lowercase() == wanted)
             })
         })
 }

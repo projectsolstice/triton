@@ -255,35 +255,6 @@ impl FocusedWindow {
     }
 }
 
-#[cfg(test)]
-mod fills_tests {
-    use super::*;
-
-    #[test]
-    fn fullscreen_is_judged_against_the_output_as_it_is_now() {
-        let video = FocusedWindow {
-            id: 1,
-            title: String::new(),
-            app_id: None,
-            tile: (960, 540),
-            output: Some("eDP-1".to_owned()),
-        };
-        // At 100% a 960x540 tile is a window; at 200% it is the whole screen.
-        assert!(!video.fills(&[OutputInfo::new("eDP-1", (1920, 1080))]));
-        assert!(video.fills(&[OutputInfo::new("eDP-1", (960, 540))]));
-        assert!(
-            !video.fills(&[OutputInfo::new("DP-1", (960, 540))]),
-            "another screen"
-        );
-        // Turned: the logical size swaps.
-        let turned = FocusedWindow {
-            tile: (540, 960),
-            ..video
-        };
-        assert!(turned.fills(&[OutputInfo::new("eDP-1", (540, 960))]));
-    }
-}
-
 /// An open window, for the launcher and switcher.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowInfo {
@@ -952,5 +923,34 @@ pub const fn variant_as_str(variant: Variant) -> &'static str {
     match variant {
         Variant::Dark => "dark",
         Variant::Light => "light",
+    }
+}
+
+#[cfg(test)]
+mod fills_tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_is_judged_against_the_output_as_it_is_now() {
+        let video = FocusedWindow {
+            id: 1,
+            title: String::new(),
+            app_id: None,
+            tile: (960, 540),
+            output: Some("eDP-1".to_owned()),
+        };
+        // At 100% a 960x540 tile is a window; at 200% it is the whole screen.
+        assert!(!video.fills(&[OutputInfo::new("eDP-1", (1920, 1080))]));
+        assert!(video.fills(&[OutputInfo::new("eDP-1", (960, 540))]));
+        assert!(
+            !video.fills(&[OutputInfo::new("DP-1", (960, 540))]),
+            "another screen"
+        );
+        // Turned: the logical size swaps.
+        let turned = FocusedWindow {
+            tile: (540, 960),
+            ..video
+        };
+        assert!(turned.fills(&[OutputInfo::new("eDP-1", (540, 960))]));
     }
 }

@@ -78,12 +78,19 @@ pub fn check_hit_targets<M>(frame: &BuiltFrame<M>) -> Vec<Violation> {
         {
             let long_edge = r.w.max(r.h);
             let short_edge = r.w.min(r.h);
-            // Screen-edge reveal hotzones (e.g. 1920x8 autohide strip) are
-            // monitor edges, not pointer buttons.
-            if long_edge >= 400.0 && long_edge >= 20.0 * short_edge {
+            // Structural window CSD resize handles, screen-edge autohide reveal
+            // strips, and inline selectable prose are explicitly tagged by role.
+            if matches!(
+                node.role,
+                Some("resize-handle" | "edge-hotzone" | "selectable-text")
+            ) {
                 continue;
             }
-            if long_edge < rules::MIN_HIT_LONG_EDGE || short_edge < rules::MIN_HIT_SHORT_EDGE {
+            // Allow 0.5px tolerance for fractional layout rounding and spring
+            // settle tails (`27.99px` on a `28.0px` control is not cramped).
+            if long_edge < rules::MIN_HIT_LONG_EDGE - 0.5
+                || short_edge < rules::MIN_HIT_SHORT_EDGE - 0.5
+            {
                 out.push(Violation {
                     rule: "hit-target",
                     message: format!(

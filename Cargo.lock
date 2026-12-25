@@ -1808,6 +1808,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear#13801e8d33d05947770645440f36fd0202330e72"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear#13801e8d33d05947770645440f36fd0202330e72"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2118,6 +2138,20 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-server",
  "zbus",
+]
+
+[[package]]
+name = "triton-sim"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tear-host",
+ "tempfile",
+ "triton",
+ "triton-design",
+ "triton-engine",
+ "triton-services",
 ]
 
 [[package]]

@@ -493,12 +493,7 @@ fn note(glyph: Icon, line: String, theme: &Theme) -> Element<ShellMessage> {
         .rounded(m::NOTE_HEIGHT / 2.0)
         // It sits on the Thick group: no glass on glass.
         .bg(theme.veil())
-        .child(icon(
-            glyph,
-            IconStyle::Filled,
-            SIZE.icon_s,
-            s.tertiary,
-        ))
+        .child(icon(glyph, IconStyle::Filled, SIZE.icon_s, s.tertiary))
         .child(
             row()
                 .min_w(0.0)
