@@ -16,7 +16,7 @@ struct EditHistory {
 /// and bounded undo/redo history.
 ///
 /// Text an input method commits arrives as a key press carrying the text,
-/// like typing; what it is still composing is not shown.
+/// like typing. Preedit text is displayed separately from the committed value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextInputState {
     pub value: String,
@@ -466,6 +466,27 @@ impl TextInputState {
         self.caret_visible = true;
     }
 
+    /// Delete byte ranges adjacent to the selection as one undoable edit.
+    /// Ignore stale offsets instead of rounding into unrelated characters.
+    fn delete_surrounding(&mut self, before: usize, after: usize) -> Option<TextInputAction> {
+        let selected = self.selection_range().unwrap_or(self.cursor..self.cursor);
+        let start = selected.start.checked_sub(before)?;
+        let end = selected.end.checked_add(after)?;
+        if (before == 0 && after == 0)
+            || !self.value.is_char_boundary(start)
+            || !self.value.is_char_boundary(end)
+        {
+            return None;
+        }
+        self.push_undo();
+        self.value.replace_range(selected.end..end, "");
+        self.value.replace_range(start..selected.start, "");
+        self.cursor -= before;
+        self.anchor = self.anchor.map(|a| a - before);
+        self.caret_visible = true;
+        Some(TextInputAction::Changed)
+    }
+
     /// Apply a keyboard or paste [`InputEvent`], returning what happened if handled.
     pub fn apply_key(&mut self, event: &InputEvent) -> Option<TextInputAction> {
         self.normalize_cursors();
@@ -545,6 +566,9 @@ impl TextInputState {
                 } else {
                     Some(TextInputAction::Submit)
                 }
+            }
+            Key::DeleteSurrounding { before, after } => {
+                self.delete_surrounding(*before as usize, *after as usize)
             }
             Key::BackSpace => self.backspace().then_some(TextInputAction::Changed),
             Key::Delete => self.delete().then_some(TextInputAction::Changed),
@@ -710,6 +734,24 @@ mod tests {
         ti.move_end();
         ti.insert_str("!");
         assert_eq!(ti.value, "ello!");
+    }
+
+    #[test]
+    fn ime_deletes_bytes_around_a_selection_without_splitting_characters() {
+        let mut input = TextInputState::new("a界Xéz");
+        input.set_cursor(4, false);
+        input.set_cursor(5, true);
+        let delete = |before| InputEvent::KeyDown {
+            key: Key::DeleteSurrounding { before, after: 2 },
+            utf8: None,
+            modifiers: Default::default(),
+        };
+        assert_eq!(input.apply_key(&delete(1)), None);
+        assert_eq!(input.apply_key(&delete(3)), Some(TextInputAction::Changed));
+        assert_eq!(input.value, "aXz");
+        assert_eq!(input.selected_text(), Some("X"));
+        assert!(input.undo());
+        assert_eq!(input.value, "a界Xéz");
     }
 
     #[test]

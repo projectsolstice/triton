@@ -322,6 +322,8 @@ pub struct InteractionState {
     pub scrollbar_dragging: Option<NodeKey>,
     pub scrollbar_grab_offset: f32,
     pub focused: Option<NodeKey>,
+    /// Uncommitted input method text, scoped to the field being edited.
+    pub preedit: Option<(NodeKey, String)>,
     /// Ancestor key chain down to [`Self::focused`] (for `is_focused_within`).
     pub focused_keys: Vec<NodeKey>,
     /// `true` when the most recent user input was a keyboard event (drives

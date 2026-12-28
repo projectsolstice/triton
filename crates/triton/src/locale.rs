@@ -213,7 +213,7 @@ pub(crate) fn week_start() -> Option<u8> {
 /// after the user changes Formats in Settings.
 #[expect(
     clippy::disallowed_methods,
-    reason = "called off-path on locale change"
+    reason = "runs at startup or on the week-start worker"
 )]
 pub(crate) fn week_start_for(lc_time: Option<&str>) -> Option<u8> {
     let mut cmd = std::process::Command::new("locale");
@@ -221,7 +221,7 @@ pub(crate) fn week_start_for(lc_time: Option<&str>) -> Option<u8> {
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     if let Some(locale) = lc_time.filter(|s| !s.is_empty()) {
-        cmd.env("LC_TIME", locale);
+        cmd.env_remove("LC_ALL").env("LC_TIME", locale);
     }
     let out = cmd.output().ok()?;
     week_start_of(&String::from_utf8_lossy(&out.stdout))

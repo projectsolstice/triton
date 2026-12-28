@@ -319,6 +319,7 @@ fn domain(command: &Command) -> Domain {
         Command::SetDesktopSetting { .. }
         | Command::PlaySound { .. }
         | Command::OpenPath(_)
+        | Command::RevealFile(_)
         | Command::ActivateApp { .. }
         | Command::ReadMeasurement(_) => Domain::Desktop,
         Command::SetCalendars(_) | Command::RefreshCalendars => Domain::Calendar,

@@ -4,20 +4,18 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
-use zbus::{Connection, Fd, OwnedObjectPath, Proxy, Variant};
+use triton_portal::Target;
+use zbus::{Connection, Proxy, Variant};
 
 use crate::model::{Command, Event};
 use crate::runtime::Sink;
 use crate::{gsettings, sounds};
 
-const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-const OPEN_URI_IFACE: &str = "org.freedesktop.portal.OpenURI";
 const APP_IFACE: &str = "org.freedesktop.Application";
 
 fn is_uri(target: &str) -> bool {
@@ -46,26 +44,39 @@ async fn session_conn(address: Option<&str>) -> zbus::Result<Connection> {
     }
 }
 
-async fn open_via_portal(target: &str, session_bus: Option<&str>) -> zbus::Result<()> {
+enum Open {
+    Path(String),
+    Reveal(PathBuf),
+}
+
+async fn open_via_portal(request: &Open, session_bus: Option<&str>) -> zbus::Result<()> {
     let conn = session_conn(session_bus).await?;
-    let proxy = Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE).await?;
-    let opts: HashMap<&str, Variant<'_>> = HashMap::new();
-    if is_uri(target) {
-        let _: OwnedObjectPath = proxy.call("OpenURI", &("", target, opts)).await?;
-        return Ok(());
-    }
-    let path = Path::new(target);
-    let file = File::open(path)?;
-    let is_dir = file.metadata().map(|m| m.is_dir()).unwrap_or(false);
-    let fd = Fd::from(&file);
-    let method = if is_dir { "OpenDirectory" } else { "OpenFile" };
-    let _: OwnedObjectPath = proxy.call(method, &("", fd, opts)).await?;
+    let file;
+    let target = match request {
+        Open::Path(uri) if is_uri(uri) => Target::Uri(uri),
+        Open::Path(path) => {
+            file = File::open(path)?;
+            Target::File(&file)
+        }
+        Open::Reveal(path) => {
+            file = File::open(path)?;
+            Target::Reveal(&file)
+        }
+    };
+    triton_portal::open(&conn, target, "", HashMap::new()).await?;
     Ok(())
 }
 
-async fn open_path(target: String, session_bus: Option<String>) {
-    if let Err(err) = open_via_portal(&target, session_bus.as_deref()).await {
-        debug!(%err, target, "OpenURI portal unavailable; falling back to xdg-open");
+async fn open_path(request: Open, session_bus: Option<String>) {
+    if let Err(err) = open_via_portal(&request, session_bus.as_deref()).await {
+        let target = match request {
+            Open::Path(path) => PathBuf::from(path),
+            Open::Reveal(mut path) => {
+                path.pop();
+                path
+            }
+        };
+        debug!(%err, ?target, "OpenURI portal unavailable; falling back to xdg-open");
         let opened = tokio::process::Command::new("xdg-open")
             .arg(&target)
             .stdin(Stdio::null())
@@ -74,7 +85,7 @@ async fn open_path(target: String, session_bus: Option<String>) {
             Ok(mut child) => {
                 let _ = child.wait().await;
             }
-            Err(err) => warn!(%err, target, "cannot open"),
+            Err(err) => warn!(%err, ?target, "cannot open"),
         }
     }
 }
@@ -193,7 +204,10 @@ pub(crate) async fn run(
                 tokio::spawn(sounds::play(sound, volume));
             }
             Command::OpenPath(path) => {
-                tokio::spawn(open_path(path, session_bus.clone()));
+                tokio::spawn(open_path(Open::Path(path), session_bus.clone()));
+            }
+            Command::RevealFile(path) => {
+                tokio::spawn(open_path(Open::Reveal(path), session_bus.clone()));
             }
             Command::ActivateApp {
                 id,

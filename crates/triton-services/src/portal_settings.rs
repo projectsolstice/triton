@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use tracing::debug;
 use zbus::{Connection, OwnedVariant, Proxy, Variant};
 
-use crate::model::{Event, PortalSetting};
+use crate::model::{Event, PortalColorScheme, PortalSetting};
 use crate::runtime::Sink;
 
 const BUS: &str = "org.freedesktop.portal.Desktop";
@@ -38,7 +38,11 @@ fn decode_setting(namespace: &str, key: &str, value: &Variant<'_>) -> Option<Por
         }
         (APPEARANCE_NS, "color-scheme") => {
             let code = u32::try_from(inner).ok()?;
-            Some(PortalSetting::ColorScheme(code))
+            Some(PortalSetting::ColorScheme(match code {
+                1 => PortalColorScheme::Dark,
+                2 => PortalColorScheme::Light,
+                _ => return None,
+            }))
         }
         (APPEARANCE_NS, "reduced-motion") => {
             let code = u32::try_from(inner).ok()?;
@@ -81,28 +85,22 @@ pub(crate) async fn run(conn: Connection, sink: Sink) {
         }
     };
 
-    if let Some(val) = read_one(&proxy, GNOME_INTERFACE_NS, "clock-format").await
-        && let Some(setting) =
-            decode_setting(GNOME_INTERFACE_NS, "clock-format", &Variant::from(val))
-    {
-        sink.event(Event::PortalSetting(setting));
-    }
-
-    if let Some(val) = read_one(&proxy, APPEARANCE_NS, "color-scheme").await
-        && let Some(setting) = decode_setting(APPEARANCE_NS, "color-scheme", &Variant::from(val))
-    {
-        sink.event(Event::PortalSetting(setting));
-    }
-
-    if let Some(val) = read_one(&proxy, APPEARANCE_NS, "reduced-motion").await
-        && let Some(setting) = decode_setting(APPEARANCE_NS, "reduced-motion", &Variant::from(val))
-    {
-        sink.event(Event::PortalSetting(setting));
-    } else if let Some(val) = read_one(&proxy, GNOME_INTERFACE_NS, "enable-animations").await
-        && let Some(setting) =
-            decode_setting(GNOME_INTERFACE_NS, "enable-animations", &Variant::from(val))
-    {
-        sink.event(Event::PortalSetting(setting));
+    let mut has_reduced_motion = false;
+    for (namespace, key) in [
+        (GNOME_INTERFACE_NS, "clock-format"),
+        (APPEARANCE_NS, "color-scheme"),
+        (APPEARANCE_NS, "reduced-motion"),
+        (GNOME_INTERFACE_NS, "enable-animations"),
+    ] {
+        if key == "enable-animations" && has_reduced_motion {
+            continue;
+        }
+        if let Some(val) = read_one(&proxy, namespace, key).await
+            && let Some(setting) = decode_setting(namespace, key, &Variant::from(val))
+        {
+            has_reduced_motion |= key == "reduced-motion";
+            sink.event(Event::PortalSetting(setting));
+        }
     }
 
     while let Some(signal) = signals.next().await {
@@ -112,7 +110,13 @@ pub(crate) async fn run(conn: Connection, sink: Sink) {
         else {
             continue;
         };
+        // Some portals expose both settings. Once the standard key is
+        // available, legacy animation changes must not override it.
+        if has_reduced_motion && key == "enable-animations" {
+            continue;
+        }
         if let Some(setting) = decode_setting(&namespace, &key, &Variant::from(value)) {
+            has_reduced_motion |= key == "reduced-motion";
             sink.event(Event::PortalSetting(setting));
         }
     }
@@ -134,7 +138,7 @@ mod tests {
         );
         assert_eq!(
             decode_setting(APPEARANCE_NS, "color-scheme", &Variant::from(1u32)),
-            Some(PortalSetting::ColorScheme(1))
+            Some(PortalSetting::ColorScheme(PortalColorScheme::Dark))
         );
         assert_eq!(
             decode_setting(APPEARANCE_NS, "reduced-motion", &Variant::from(1u32)),

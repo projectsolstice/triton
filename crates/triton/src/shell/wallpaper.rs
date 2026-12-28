@@ -144,9 +144,7 @@ impl TritonShell {
             .as_ref()
             .is_some_and(|cfg| cfg.apply_gsettings)
         {
-            let uri = file_uri(&path);
-            self.desktop_setting("org.gnome.desktop.background", "picture-uri", uri.clone());
-            self.desktop_setting("org.gnome.desktop.background", "picture-uri-dark", uri);
+            self.sync_wallpaper_uri(&path);
         }
         self.sync_external_theme();
         cmds
@@ -416,6 +414,13 @@ impl TritonShell {
         }
     }
 
+    fn sync_wallpaper_uri(&mut self, path: &Path) {
+        let uri = file_uri(path);
+        for key in ["picture-uri", "picture-uri-dark"] {
+            self.desktop_setting("org.gnome.desktop.background", key, &uri);
+        }
+    }
+
     /// Schedule an external desktop theme sync (GTK3/4 `gtk.css`,
     /// `triton/theme.kdl`, and `gsettings`), debounced when running under an
     /// event loop so rapid wallpaper/accent/output changes coalesce into one
@@ -439,6 +444,7 @@ impl TritonShell {
         if self.previewing_wallpaper() {
             return;
         }
+        let from_portal = std::mem::take(&mut self.portal_theme_pending);
         self.keep_for_screens();
         if self.state.backend != BackendMode::RealServices {
             return;
@@ -485,6 +491,9 @@ impl TritonShell {
             "Could not give apps the new colors",
             work,
         );
+        if from_portal {
+            return;
+        }
         // GTK 3 only reads the shell's colours through adw-gtk3. Search XDG
         // data dirs (not just `/usr/share/themes`) so Nix/Kuiper/user installs work.
         let has_adw_gtk3 = triton_services::xdg::data_home()
@@ -504,9 +513,7 @@ impl TritonShell {
             let accent = pipeline::accent_color_name(self.state.theme.scheme.primary);
             self.desktop_setting(crate::accessibility::INTERFACE, "accent-color", accent);
             if let Some(path) = &self.state.wallpaper.default_path {
-                let uri = file_uri(path);
-                self.desktop_setting("org.gnome.desktop.background", "picture-uri", uri.clone());
-                self.desktop_setting("org.gnome.desktop.background", "picture-uri-dark", uri);
+                self.sync_wallpaper_uri(&path.clone());
             }
         }
     }

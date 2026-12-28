@@ -240,6 +240,11 @@ pub enum Key {
     Tab,
     BackSpace,
     Delete,
+    /// Input method edit in UTF-8 bytes on either side of the selection.
+    DeleteSurrounding {
+        before: u32,
+        after: u32,
+    },
     Left,
     Right,
     Up,

@@ -1015,12 +1015,15 @@ impl<A: ShellApp> TouchHandler for Runtime<A> {
         let Some(id) = self.surface_id_for_wl(&surface) else {
             return;
         };
-        self.last_input = Some((serial, surface));
         let pos = (position.0 as f32, position.1 as f32);
         let is_primary = self.touch_points.is_empty();
+        if is_primary {
+            self.last_input = Some((serial, surface));
+        }
         self.touch_points.insert(
             touch_id,
             TouchPoint {
+                primary: is_primary,
                 surface: id,
                 start: pos,
                 last: pos,
@@ -1060,6 +1063,9 @@ impl<A: ShellApp> TouchHandler for Runtime<A> {
         let Some(pt) = self.touch_points.remove(&touch_id) else {
             return;
         };
+        if !pt.primary {
+            return;
+        }
         let dirty = if pt.dragging {
             self.dispatch_ui_event_deferred(
                 pt.surface,
@@ -1101,6 +1107,9 @@ impl<A: ShellApp> TouchHandler for Runtime<A> {
         let Some(pt) = self.touch_points.get_mut(&touch_id) else {
             return;
         };
+        if !pt.primary {
+            return;
+        }
         let dx = pt.last.0 - pos.0;
         let dy = pt.last.1 - pos.1;
         let dist_sq = (pos.0 - pt.start.0).powi(2) + (pos.1 - pt.start.1).powi(2);
@@ -1162,8 +1171,12 @@ impl<A: ShellApp> TouchHandler for Runtime<A> {
     }
 
     fn cancel(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, _touch: &wl_touch::WlTouch) {
-        let surfaces: Vec<A::SurfaceId> =
-            self.touch_points.drain().map(|(_, p)| p.surface).collect();
+        let surfaces: Vec<A::SurfaceId> = self
+            .touch_points
+            .drain()
+            .filter(|(_, p)| p.primary)
+            .map(|(_, p)| p.surface)
+            .collect();
         for surface in surfaces {
             if self.dispatch_ui_event_deferred(surface, &InputEvent::PointerLeave, qh) {
                 self.present(surface, qh);
@@ -1182,6 +1195,18 @@ impl<A: ShellApp> PrimarySelectionDeviceHandler for Runtime<A> {
     }
 }
 
+// A slow paste target must never stall the Wayland event loop.
+fn write_selection(mut fd: WritePipe, text: String) {
+    if let Err(err) = std::thread::Builder::new()
+        .name("triton-selection-write".into())
+        .spawn(move || {
+            let _ = fd.write_all(text.as_bytes());
+        })
+    {
+        tracing::warn!(%err, "failed to spawn selection writer");
+    }
+}
+
 impl<A: ShellApp> PrimarySelectionSourceHandler for Runtime<A> {
     fn send_request(
         &mut self,
@@ -1189,7 +1214,7 @@ impl<A: ShellApp> PrimarySelectionSourceHandler for Runtime<A> {
         _qh: &QueueHandle<Self>,
         source: &ZwpPrimarySelectionSourceV1,
         _mime: String,
-        mut fd: WritePipe,
+        fd: WritePipe,
     ) {
         let Some((active, text)) = &self.primary_source else {
             return;
@@ -1197,15 +1222,7 @@ impl<A: ShellApp> PrimarySelectionSourceHandler for Runtime<A> {
         if active.inner() != source {
             return;
         }
-        let payload = text.clone().into_bytes();
-        if let Err(err) = std::thread::Builder::new()
-            .name("triton-primary-write".into())
-            .spawn(move || {
-                let _ = fd.write_all(&payload);
-            })
-        {
-            tracing::warn!(%err, "failed to spawn primary selection writer thread");
-        }
+        write_selection(fd, text.clone());
     }
 
     fn cancelled(
@@ -1427,7 +1444,13 @@ impl<A: ShellApp> Dispatch2<ZwpTextInputV3, Runtime<A>> for GlobalData {
                 rt.ime_sensitive = false;
                 rt.sync_text_input();
             }
-            zwp_text_input_v3::Event::Leave { .. } => {
+            zwp_text_input_v3::Event::Leave { surface } => {
+                if let Some(id) = rt.surface_id_for_wl(&surface)
+                    && let Some(host) = rt.hosts.get_mut(&id)
+                    && host.interaction.preedit.take().is_some()
+                {
+                    rt.present(id, qh);
+                }
                 if rt.ime_caret.take().is_some() {
                     input.disable();
                     input.commit();
@@ -1451,6 +1474,7 @@ impl<A: ShellApp> Dispatch2<ZwpTextInputV3, Runtime<A>> for GlobalData {
             zwp_text_input_v3::Event::Done { .. } => {
                 let Some(id) = rt.keyboard_surface else {
                     rt.ime_commit = None;
+                    rt.ime_preedit = None;
                     rt.ime_delete_surrounding = None;
                     return;
                 };
@@ -1459,27 +1483,22 @@ impl<A: ShellApp> Dispatch2<ZwpTextInputV3, Runtime<A>> for GlobalData {
                     ..crate::ui::Modifiers::default()
                 };
                 if let Some((before, after)) = rt.ime_delete_surrounding.take() {
-                    for _ in 0..before.min(64) {
-                        rt.dispatch_ui_event(
-                            id,
-                            &InputEvent::KeyDown {
-                                key: crate::ui::Key::BackSpace,
-                                utf8: None,
-                                modifiers: mods,
-                            },
-                            qh,
-                        );
-                    }
-                    for _ in 0..after.min(64) {
-                        rt.dispatch_ui_event(
-                            id,
-                            &InputEvent::KeyDown {
-                                key: crate::ui::Key::Delete,
-                                utf8: None,
-                                modifiers: mods,
-                            },
-                            qh,
-                        );
+                    rt.dispatch_ui_event(
+                        id,
+                        &InputEvent::KeyDown {
+                            key: crate::ui::Key::DeleteSurrounding { before, after },
+                            utf8: None,
+                            modifiers: mods,
+                        },
+                        qh,
+                    );
+                }
+                let pending = rt.ime_preedit.take();
+                if let Some(host) = rt.hosts.get_mut(&id) {
+                    let next = host.interaction.focused.zip(pending);
+                    if host.interaction.preedit != next {
+                        host.interaction.preedit = next;
+                        rt.present(id, qh);
                     }
                 }
                 let Some(text) = rt.ime_commit.take().filter(|t| !t.is_empty()) else {
@@ -1584,15 +1603,19 @@ impl<A: ShellApp> Dispatch2<ZxdgExportedV2, Runtime<A>> for SurfaceTag<A::Surfac
     fn event(
         &self,
         rt: &mut Runtime<A>,
-        _: &ZxdgExportedV2,
+        export: &ZxdgExportedV2,
         event: zxdg_exported_v2::Event,
         _: &Connection,
         _: &QueueHandle<Runtime<A>>,
     ) {
         if let zxdg_exported_v2::Event::Handle { handle } = event
-            && let Some(host) = rt.hosts.get_mut(&self.0)
+            && rt
+                .hosts
+                .get(&self.0)
+                .and_then(|host| host.foreign_export.as_ref())
+                == Some(export)
         {
-            host.foreign_handle = Some(format!("wayland:{handle}"));
+            rt.app.on_portal_parent(self.0, format!("wayland:{handle}"));
         }
     }
 }
@@ -1800,7 +1823,7 @@ impl<A: ShellApp> DataSourceHandler for Runtime<A> {
         _qh: &QueueHandle<Self>,
         source: &wl_data_source::WlDataSource,
         _mime: String,
-        mut fd: WritePipe,
+        fd: WritePipe,
     ) {
         let Some((active, text)) = &self.clipboard_source else {
             return;
@@ -1808,17 +1831,7 @@ impl<A: ShellApp> DataSourceHandler for Runtime<A> {
         if active.inner() != source {
             return;
         }
-        let payload = text.clone().into_bytes();
-        // Write on a short-lived thread so a slow paste target can never stall
-        // the Wayland event loop.
-        if let Err(err) = std::thread::Builder::new()
-            .name("triton-clipboard-write".into())
-            .spawn(move || {
-                let _ = fd.write_all(&payload);
-            })
-        {
-            tracing::warn!(%err, "failed to spawn clipboard writer thread");
-        }
+        write_selection(fd, text.clone());
     }
 
     fn cancelled(

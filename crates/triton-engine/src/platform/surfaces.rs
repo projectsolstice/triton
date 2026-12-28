@@ -534,7 +534,6 @@ impl<A: ShellApp> Runtime<A> {
                 fractional,
                 effect,
                 foreign_export,
-                foreign_handle: None,
                 logical: initial_logical,
                 buffer: initial_buffer,
                 scale: initial_scale,

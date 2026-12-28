@@ -257,7 +257,6 @@ struct SurfaceHost<A: ShellApp> {
     effect: Option<ExtBackgroundEffectSurfaceV1>,
     /// `xdg-foreign-v2` export for toplevel windows (`parent_window` in XDG portals).
     foreign_export: Option<ZxdgExportedV2>,
-    foreign_handle: Option<String>,
     logical: (u32, u32),
     buffer: (u32, u32),
     scale: f32,
@@ -354,6 +353,13 @@ struct PasteDelivery<Id> {
     text: String,
 }
 
+fn preferred_text_mime(mimes: &[String]) -> Option<String> {
+    ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
+        .into_iter()
+        .find(|want| mimes.iter().any(|m| m == want))
+        .map(str::to_owned)
+}
+
 pub(super) fn read_pipe_bounded(
     pipe: smithay_client_toolkit::data_device_manager::ReadPipe,
     max_bytes: usize,
@@ -436,6 +442,7 @@ pub(super) fn read_pipe_bounded(
 
 /// Tracked state of a single active `wl_touch` contact point.
 struct TouchPoint<Id> {
+    primary: bool,
     surface: Id,
     start: (f32, f32),
     last: (f32, f32),
@@ -1145,12 +1152,6 @@ impl<A: ShellApp> Runtime<A> {
     }
 
     fn request_clipboard_paste(&mut self, id: A::SurfaceId) {
-        use std::sync::atomic::Ordering;
-        const MAX_PASTE_INFLIGHT: usize = 4;
-        const MAX_PASTE_BYTES: usize = 4 * 1024 * 1024;
-        const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-
-        let target = self.hosts.get(&id).and_then(|h| h.interaction.focused);
         let dd = self
             .seat
             .as_ref()
@@ -1167,23 +1168,30 @@ impl<A: ShellApp> Runtime<A> {
         let Some(offer) = dd.data().selection_offer() else {
             return;
         };
-        const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
-        let chosen = offer.with_mime_types(|mimes| {
-            TEXT_MIMES
-                .iter()
-                .find(|want| mimes.iter().any(|m| m == **want))
-                .map(|s| (*s).to_owned())
-        });
-        let Some(mime) = chosen else {
-            return;
-        };
+        let mime = offer.with_mime_types(preferred_text_mime);
+        if let Some(mime) = mime {
+            self.receive_paste(id, || offer.receive(mime).ok());
+        }
+    }
+
+    fn receive_paste(
+        &mut self,
+        id: A::SurfaceId,
+        receive: impl FnOnce() -> Option<smithay_client_toolkit::data_device_manager::ReadPipe>,
+    ) {
+        use std::sync::atomic::Ordering;
+        const MAX_PASTE_INFLIGHT: usize = 4;
+        const MAX_PASTE_BYTES: usize = 4 * 1024 * 1024;
+        const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+        let target = self.hosts.get(&id).and_then(|h| h.interaction.focused);
         let prev = self.paste_inflight.fetch_add(1, Ordering::AcqRel);
         if prev >= MAX_PASTE_INFLIGHT {
             self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
             tracing::warn!("dropping clipboard paste request: too many concurrent transfers");
             return;
         }
-        let Ok(pipe) = offer.receive(mime) else {
+        let Some(pipe) = receive() else {
             self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
             return;
         };
@@ -1257,12 +1265,6 @@ impl<A: ShellApp> Runtime<A> {
     }
 
     pub(super) fn request_primary_paste(&mut self, id: A::SurfaceId) {
-        use std::sync::atomic::Ordering;
-        const MAX_PASTE_INFLIGHT: usize = 4;
-        const MAX_PASTE_BYTES: usize = 4 * 1024 * 1024;
-        const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-
-        let target = self.hosts.get(&id).and_then(|h| h.interaction.focused);
         let pd = self
             .seat
             .as_ref()
@@ -1279,63 +1281,9 @@ impl<A: ShellApp> Runtime<A> {
         let Some(offer) = pd.data().selection_offer() else {
             return;
         };
-        const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
-        let chosen = offer.with_mime_types(|mimes| {
-            TEXT_MIMES
-                .iter()
-                .find(|want| mimes.iter().any(|m| m == **want))
-                .map(|s| (*s).to_owned())
-        });
-        let Some(mime) = chosen else {
-            return;
-        };
-        let prev = self.paste_inflight.fetch_add(1, Ordering::AcqRel);
-        if prev >= MAX_PASTE_INFLIGHT {
-            self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
-            return;
-        }
-        let Ok(pipe) = offer.receive(mime) else {
-            self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
-            return;
-        };
-        let _ = self.conn.flush();
-        self.paste_generation = self.paste_generation.wrapping_add(1);
-        let generation = self.paste_generation;
-        let tx = self.paste_tx.clone();
-        let inflight = std::sync::Arc::clone(&self.paste_inflight);
-        if let Err(err) = std::thread::Builder::new()
-            .name("triton-primary-paste-read".into())
-            .spawn(move || {
-                struct Guard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-                impl Drop for Guard {
-                    fn drop(&mut self) {
-                        self.0.fetch_sub(1, Ordering::AcqRel);
-                    }
-                }
-                let _guard = Guard(inflight);
-                match read_pipe_bounded(pipe, MAX_PASTE_BYTES, PASTE_TIMEOUT) {
-                    Ok(buf) => match String::from_utf8(buf) {
-                        Ok(text) if !text.is_empty() => {
-                            let _ = tx.send(PasteDelivery {
-                                surface: id,
-                                target,
-                                generation,
-                                text,
-                            });
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            tracing::warn!(%err, "primary selection payload was not valid UTF-8");
-                        }
-                    },
-                    Err(err) => {
-                        tracing::warn!(%err, "primary selection paste read aborted");
-                    }
-                }
-            })
-        {
-            self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
-            tracing::warn!(%err, "failed to spawn primary paste reader thread");
+        let mime = offer.with_mime_types(preferred_text_mime);
+        if let Some(mime) = mime {
+            self.receive_paste(id, || offer.receive(mime).ok());
         }
     }
 

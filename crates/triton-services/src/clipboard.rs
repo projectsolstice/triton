@@ -127,7 +127,7 @@ struct Incoming {
 struct State {
     ext_manager: Option<ExtDataControlManagerV1>,
     wlr_manager: Option<ZwlrDataControlManagerV1>,
-    seat_global: Option<u32>,
+    seat_globals: Vec<u32>,
     seat: Option<wl_seat::WlSeat>,
     device: Option<DataDevice>,
     /// Each live offer, with the types it announced. An offer leaves here
@@ -261,9 +261,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 interface,
                 version,
             } => {
-                if interface == wl_seat::WlSeat::interface().name && state.seat.is_none() {
-                    state.seat_global = Some(name);
-                    state.seat = Some(registry.bind(name, 1, queue, ()));
+                if interface == wl_seat::WlSeat::interface().name {
+                    state.seat_globals.push(name);
+                    if state.seat.is_none() {
+                        state.seat = Some(registry.bind(name, 1, queue, ()));
+                    }
                 } else if interface == ExtDataControlManagerV1::interface().name {
                     state.ext_manager = Some(registry.bind(name, 1, queue, ()));
                 } else if interface == ZwlrDataControlManagerV1::interface().name {
@@ -272,10 +274,17 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     state.keyboards = Some(registry.bind(name, 1, queue, ()));
                 }
             }
-            wl_registry::Event::GlobalRemove { name } if state.seat_global == Some(name) => {
-                state.seat_global = None;
-                state.seat = None;
-                state.finish_device();
+            wl_registry::Event::GlobalRemove { name } => {
+                let active = state.seat_globals.first() == Some(&name);
+                state.seat_globals.retain(|&id| id != name);
+                if active {
+                    state.finish_device();
+                    state.keys = None;
+                    state.seat = state
+                        .seat_globals
+                        .first()
+                        .map(|&id| registry.bind(id, 1, queue, ()));
+                }
             }
             _ => {}
         }

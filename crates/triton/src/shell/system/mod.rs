@@ -14,8 +14,8 @@ use triton_design::color::Variant;
 use triton_engine::AppCommand;
 use triton_services::{
     Audio, AudioDevice, Battery, ClipContent, Command, Event, Failure, Idle, KeyboardLight,
-    LinkState, Locks, Notification, NotificationImage, PortalSetting, Power, PowerProfile,
-    SessionAction, SystemState, TrayIcon, Update, apps, fake, xdg,
+    LinkState, Locks, Notification, NotificationImage, PortalColorScheme, PortalSetting, Power,
+    PowerProfile, SessionAction, SystemState, TrayIcon, Update, apps, fake, xdg,
 };
 
 use super::events::redraw;
@@ -376,14 +376,13 @@ impl TritonShell {
                 }
                 PortalSetting::ColorScheme(code) => {
                     let variant = match code {
-                        1 => Variant::Dark,
-                        2 => Variant::Light,
-                        _ => return Vec::new(),
+                        PortalColorScheme::Dark => Variant::Dark,
+                        PortalColorScheme::Light => Variant::Light,
                     };
                     if self.state.theme.variant == variant {
                         return Vec::new();
                     }
-                    self.apply_theme(None, Some(variant), None)
+                    self.apply_theme_from_portal(variant)
                 }
                 PortalSetting::ReducedMotion(on) => {
                     if self.state.prefs.reduce_motion == on {

@@ -2140,6 +2140,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "triton-design",
+ "triton-portal",
  "wayland-client",
  "xkbcommon",
  "zbus",
@@ -2154,6 +2155,13 @@ dependencies = [
  "serde_json",
  "triton-design",
  "triton-engine",
+]
+
+[[package]]
+name = "triton-portal"
+version = "0.1.0"
+dependencies = [
+ "zbus",
 ]
 
 [[package]]
@@ -2179,6 +2187,7 @@ dependencies = [
  "tokio",
  "toml_edit",
  "tracing",
+ "triton-portal",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",

@@ -53,6 +53,32 @@ pub(super) fn field_border(focused: bool, has_error: bool, theme: &Theme) -> (f3
     }
 }
 
+/// Prepare a display-only value. Composition never changes the edit history
+/// or emits an on-change notification before the input method commits.
+fn composing<'a>(
+    state: &'a TextInputState,
+    interaction: &InteractionState,
+    key: NodeKey,
+) -> std::borrow::Cow<'a, TextInputState> {
+    let Some((target, text)) = &interaction.preedit else {
+        return std::borrow::Cow::Borrowed(state);
+    };
+    if *target != key || !interaction.is_focused(key) || state.sensitive {
+        return std::borrow::Cow::Borrowed(state);
+    }
+    let mut display = TextInputState::new(state.value.clone());
+    display.cursor = state.cursor;
+    display.anchor = state.anchor;
+    display.normalize_cursors();
+    let range = display
+        .selection_range()
+        .unwrap_or(display.cursor..display.cursor);
+    display.cursor = range.start + text.len();
+    display.anchor = Some(range.start);
+    display.value.replace_range(range, text);
+    std::borrow::Cow::Owned(display)
+}
+
 /// The measured-caret text strip: placeholder ghost text when the value is
 /// empty, otherwise the shown string, with a `2px` `primary` caret at the
 /// measured cursor position while focused.
@@ -197,6 +223,7 @@ pub fn text_input<M: 'static>(
     spec: TextInput<M>,
 ) -> Element<M> {
     crate::require_key(spec.key, "text_input");
+    let state = &*composing(state, interaction, spec.key);
     let focused = interaction.is_focused(spec.key);
     let (border_w, border_col) = field_border(focused, spec.error.is_some(), theme);
 
@@ -420,10 +447,12 @@ pub fn text_area<M: 'static>(
 
     let key = spec.key;
     let focused = ctx.interaction.is_focused(key);
+    let interaction = ctx.interaction;
     let (value, cursor, selection, caret_visible) = {
         let st = ctx.state_or(key, || TextInputState::new_multiline(initial));
         st.multiline = true;
         st.normalize_cursors();
+        let st = composing(st, interaction, key);
         (
             st.value.clone(),
             st.cursor,
@@ -713,6 +742,27 @@ pub fn selectable_text<M: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preedit_is_visible_only_in_the_focused_non_sensitive_field() {
+        let key = NodeKey::named("notes");
+        let mut interaction = InteractionState {
+            focused: Some(key),
+            preedit: Some((key, "界".into())),
+            ..Default::default()
+        };
+        let mut state = TextInputState::new("ab");
+        state.set_cursor(1, false);
+        let display = composing(&state, &interaction, key);
+        assert_eq!(display.value, "a界b");
+        assert_eq!(display.selected_text(), Some("界"));
+        assert_eq!(state.value, "ab");
+        interaction.focused = None;
+        assert_eq!(composing(&state, &interaction, key).value, "ab");
+        interaction.focused = Some(key);
+        state.set_sensitive(true);
+        assert_eq!(composing(&state, &interaction, key).value, "ab");
+    }
 
     #[test]
     fn text_area_emits_on_change_for_typing_undo_redo_and_context_menu_cut() {

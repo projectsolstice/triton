@@ -65,6 +65,7 @@ pub fn search_field<M: 'static>(
     spec: SearchField<M>,
 ) -> Element<M> {
     crate::require_key(spec.key, "search_field");
+    let state = &*super::composing(state, interaction, spec.key);
     let focused = interaction.is_focused(spec.key);
     let (border_w, border_col) = field_border(focused, false, theme);
     let disc_bg = theme.scheme.primary_container;
@@ -173,6 +174,7 @@ pub fn search_header<M: 'static>(
 ) -> Element<M> {
     let s = &theme.scheme;
     crate::require_key(spec.key, "search_header");
+    let state = &*super::composing(state, interaction, spec.key);
     let (badge, on_badge) = if spec.warm {
         (s.tertiary, s.on_tertiary)
     } else {

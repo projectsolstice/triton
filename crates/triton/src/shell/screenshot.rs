@@ -106,11 +106,7 @@ impl TritonShell {
         if let Some(path) = path {
             match msg {
                 ShotMsg::Open => self.open_path(&path),
-                ShotMsg::ShowFolder => {
-                    if let Some(folder) = path.parent() {
-                        self.open_path(folder);
-                    }
-                }
+                ShotMsg::ShowFolder => self.tell(triton_services::Command::RevealFile(path)),
                 ShotMsg::Delete => self.delete_screenshot(path),
                 ShotMsg::Close => {}
             }

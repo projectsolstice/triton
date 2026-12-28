@@ -498,7 +498,25 @@ pub struct ShellState {
     pub(crate) alert: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Launch {
+    Activate { id: String, action: Option<String> },
+    Spawn(Vec<String>),
+}
+
 impl ShellState {
+    pub(crate) fn launch(&self, app: &App, action: Option<String>) -> Option<Launch> {
+        if app.dbus {
+            Some(Launch::Activate {
+                id: app.id.clone(),
+                action,
+            })
+        } else {
+            app.command(action.as_deref(), self.terminal.as_deref())
+                .map(Launch::Spawn)
+        }
+    }
+
     /// The sensor turns the built-in screen: there is one and the rotation is
     /// not locked. Its orientation is then not a choice (GNOME greys it out).
     pub fn auto_rotating(&self) -> bool {
@@ -835,6 +853,10 @@ pub enum ShellEvent {
     },
     /// The installed languages were listed for the Region page.
     LocalesRead(Box<crate::locale::Locales>),
+    WeekStart {
+        formats: String,
+        day: u8,
+    },
     /// A Settings page's filesystem catalog finished loading off the UI thread.
     SettingsLoaded(Box<SettingsData>),
     /// Change the top bar presentation mode.
@@ -855,10 +877,15 @@ pub enum ShellEvent {
     },
     /// A wallpaper finished decoding on the worker thread; `image` carries the
     /// GPU-ready RGBA8 pixels and derived metrics, shared with #19.
-    WallpaperReady { image: Arc<WallpaperImage> },
+    WallpaperReady {
+        image: Arc<WallpaperImage>,
+    },
     /// A wallpaper decode failed on the worker thread; affected outputs keep
     /// their previous wallpaper.
-    WallpaperFailed { path: PathBuf, error: String },
+    WallpaperFailed {
+        path: PathBuf,
+        error: String,
+    },
     /// Apply a theme update (scheme, variant, and/or adaptive Mica luminance).
     ApplyTheme {
         scheme: Option<Box<Scheme>>,
@@ -878,7 +905,10 @@ pub enum ShellEvent {
     /// Window list updated (from niri IPC).
     WindowsUpdated(Vec<WindowInfo>),
     /// The keyboard layouts niri holds, and the one in use.
-    KeyboardLayout { names: Vec<String>, current: usize },
+    KeyboardLayout {
+        names: Vec<String>,
+        current: usize,
+    },
     /// The lock screen process reported in.
     Locker(LockerEvent),
     /// niri's overview opened or closed.

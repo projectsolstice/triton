@@ -182,22 +182,23 @@ impl TritonShell {
             tracing::warn!(desktop_id, "cannot launch dock app: unknown desktop id");
             return;
         };
-        if app.dbus {
-            let id = app.id.clone();
-            self.tell(triton_services::Command::ActivateApp {
-                id,
-                action: None,
-                activation_token: None,
-            });
+        if let Some(launch) = self.state.launch(app, None) {
+            self.launch(launch);
             self.state.history.record(desktop_id);
-            return;
         }
-        let Some(command) = app.command(None, self.state.terminal.as_deref()) else {
-            tracing::warn!(desktop_id, "cannot launch dock app: no executable command");
-            return;
-        };
-        self.niri_action(NiriAction::Spawn(command));
-        self.state.history.record(desktop_id);
+    }
+
+    pub(super) fn launch(&mut self, launch: crate::state::Launch) {
+        match launch {
+            crate::state::Launch::Activate { id, action } => {
+                self.tell(triton_services::Command::ActivateApp {
+                    id,
+                    action,
+                    activation_token: None,
+                })
+            }
+            crate::state::Launch::Spawn(command) => self.niri_action(NiriAction::Spawn(command)),
+        }
     }
 
     pub(super) fn set_dock_mode(&mut self, mode: DockMode, now: Instant) -> Commands {

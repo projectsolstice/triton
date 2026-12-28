@@ -692,6 +692,11 @@ pub trait ShellApp: 'static {
         Vec::new()
     }
 
+    /// A toplevel can now parent portal dialogs. Use this handle with
+    /// `FileDialogRequest::parent_window` or `SaveFileRequest::parent_window`
+    /// until this surface is removed.
+    fn on_portal_parent(&mut self, _id: Self::SurfaceId, _handle: String) {}
+
     /// The answer to [`AppCommand::RequestActivation`]. `None` when the
     /// compositor hands out no tokens or nothing was clicked or typed yet.
     fn on_activation_token(
