@@ -430,19 +430,10 @@ impl TritonShell {
             self.niri_action(NiriAction::FocusWindow(window.id));
             return true;
         }
-        if app.dbus {
-            let id = app.id.clone();
-            self.tell(Command::ActivateApp {
-                id,
-                action: None,
-                activation_token: None,
-            });
-            return true;
-        }
-        let Some(command) = app.command(None, self.state.terminal.as_deref()) else {
+        let Some(launch) = self.state.launch(app, None) else {
             return false;
         };
-        self.niri_action(NiriAction::Spawn(command));
+        self.launch(launch);
         true
     }
 

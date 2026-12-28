@@ -12,9 +12,10 @@ workspace = true
 
 [features]
 default = ["portal"]
-portal = ["dep:futures-util", "dep:tokio", "dep:zbus"]
+portal = ["dep:triton-portal", "dep:futures-util", "dep:tokio", "dep:zbus"]
 
 [dependencies]
+triton-portal = { workspace = true, optional = true }
 cosmic-text = { workspace = true, features = ["std", "swash"] }
 etagere.workspace = true
 futures-util = { workspace = true, optional = true }

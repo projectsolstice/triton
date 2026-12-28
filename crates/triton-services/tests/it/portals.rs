@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc;
 
-use triton_services::{Command, Event, PortalSetting};
+use triton_services::{Command, Event, PortalColorScheme, PortalSetting};
 use zbus::object_server::SignalEmitter;
 use zbus::{Fd, OwnedObjectPath, OwnedVariant, Variant, interface};
 
@@ -142,7 +142,7 @@ fn portal_settings_open_uri_and_dbus_app_activation_work_end_to_end() {
         *ev == Event::PortalSetting(PortalSetting::ClockFormat(true))
     });
     events.until_event("initial color-scheme", |ev| {
-        *ev == Event::PortalSetting(PortalSetting::ColorScheme(1))
+        *ev == Event::PortalSetting(PortalSetting::ColorScheme(PortalColorScheme::Dark))
     });
     events.until_event("initial reduced-motion", |ev| {
         *ev == Event::PortalSetting(PortalSetting::ReducedMotion(true))
@@ -158,6 +158,14 @@ fn portal_settings_open_uri_and_dbus_app_activation_work_end_to_end() {
         FakeSettings::setting_changed(
             iface_ref.signal_emitter(),
             "org.gnome.desktop.interface",
+            "enable-animations",
+            Variant::from(true),
+        )
+        .await
+        .expect("emit legacy setting");
+        FakeSettings::setting_changed(
+            iface_ref.signal_emitter(),
+            "org.gnome.desktop.interface",
             "clock-format",
             Variant::from("24h"),
         )
@@ -166,6 +174,10 @@ fn portal_settings_open_uri_and_dbus_app_activation_work_end_to_end() {
     });
 
     events.until_event("live clock-format SettingChanged received", |ev| {
+        assert_ne!(
+            *ev,
+            Event::PortalSetting(PortalSetting::ReducedMotion(false))
+        );
         *ev == Event::PortalSetting(PortalSetting::ClockFormat(false))
     });
 
@@ -175,7 +187,7 @@ fn portal_settings_open_uri_and_dbus_app_activation_work_end_to_end() {
     std::fs::write(&file, b"png").expect("write");
 
     handle.send(Command::OpenPath("https://example.com".to_owned()));
-    handle.send(Command::OpenPath(dir.path().display().to_string()));
+    handle.send(Command::RevealFile(file.clone()));
     handle.send(Command::OpenPath(file.display().to_string()));
 
     let mut opened = vec![

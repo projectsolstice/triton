@@ -66,15 +66,17 @@ fn dependency_names(manifest: &str, table: &str) -> Vec<String> {
 /// beside them and never drawing anything.
 #[test]
 fn layers_depend_one_way() {
-    let allowed: [(&str, &[&str]); 6] = [
+    let allowed: [(&str, &[&str]); 7] = [
+        // The D-Bus transport is a leaf, so neither consumer links the other.
+        ("triton-portal", &[]),
         ("triton-design", &[]),
-        ("triton-engine", &["triton-design"]),
+        ("triton-engine", &["triton-design", "triton-portal"]),
         ("triton-kit", &["triton-design", "triton-engine"]),
         (
             "triton-demo",
             &["triton-design", "triton-engine", "triton-kit"],
         ),
-        ("triton-services", &[]),
+        ("triton-services", &["triton-portal"]),
         (
             "triton",
             &[

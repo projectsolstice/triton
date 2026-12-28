@@ -16,6 +16,7 @@ calcard = { version = "0.3.14", default-features = false }
 clap = { version = "4.5", features = ["derive"] }
 # internal
 triton-design = { path = "crates/triton-design" }
+triton-portal = { path = "crates/triton-portal" }
 triton-engine = { path = "crates/triton-engine" }
 triton-kit = { path = "crates/triton-kit" }
 triton-services = { path = "crates/triton-services" }

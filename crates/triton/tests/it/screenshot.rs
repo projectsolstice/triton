@@ -46,7 +46,9 @@ fn show_folder_opens_the_directory_and_dismisses() {
     let cmds = shell.update(id, msg, now);
     assert_eq!(
         shell.sent_commands(),
-        [triton_services::Command::OpenPath("/shots".to_owned())]
+        [triton_services::Command::RevealFile(
+            "/shots/one.png".into()
+        )]
     );
     assert!(cmds.contains(&AppCommand::CancelTimer(TimerTag::ScreenshotHide)));
     assert_eq!(card(&shell), None);

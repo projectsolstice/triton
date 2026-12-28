@@ -1321,6 +1321,8 @@ pub enum Command {
     },
     /// Open a file, folder, or URI via `org.freedesktop.portal.OpenURI`.
     OpenPath(String),
+    /// Reveal a file in its containing directory.
+    RevealFile(std::path::PathBuf),
     /// Activate a `DBusActivatable=true` desktop application directly over
     /// `org.freedesktop.Application`.
     ActivateApp {
@@ -1556,13 +1558,20 @@ pub struct WindowPreview {
     pub rgba: Vec<u8>,
 }
 
+/// Explicit color preference from the appearance portal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalColorScheme {
+    Dark,
+    Light,
+}
+
 /// A setting reported by `org.freedesktop.portal.Settings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortalSetting {
     /// `org.gnome.desktop.interface::clock-format` (`true` for 12-hour).
     ClockFormat(bool),
     /// `org.freedesktop.appearance::color-scheme` (0 = no pref, 1 = dark, 2 = light).
-    ColorScheme(u32),
+    ColorScheme(PortalColorScheme),
     /// `org.freedesktop.appearance::reduced-motion` (or legacy `enable-animations`).
     ReducedMotion(bool),
 }

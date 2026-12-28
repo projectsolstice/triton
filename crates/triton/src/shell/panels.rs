@@ -442,7 +442,8 @@ impl TritonShell {
                 Effect::Service(command) => cmds.extend(self.send(command, now)),
                 Effect::Close => cmds.extend(self.close_panel(now)),
                 Effect::Niri(action) => self.niri_action(action),
-                Effect::Launched(id) => {
+                Effect::Launch(id, launch) => {
+                    self.launch(launch);
                     self.state.history.record(&id);
                 }
                 Effect::PinToDock(id) => {

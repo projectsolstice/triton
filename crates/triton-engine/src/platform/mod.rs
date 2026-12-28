@@ -250,7 +250,6 @@ struct SurfaceHost<A: ShellApp> {
     effect: Option<ExtBackgroundEffectSurfaceV1>,
     /// `xdg-foreign-v2` export for toplevel windows (`parent_window` in XDG portals).
     foreign_export: Option<ZxdgExportedV2>,
-    foreign_handle: Option<String>,
     logical: (u32, u32),
     buffer: (u32, u32),
     scale: f32,

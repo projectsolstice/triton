@@ -15,14 +15,14 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use thiserror::Error;
-use zbus::{Fd, OwnedObjectPath, OwnedVariant, Variant};
+use triton_portal::Target;
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::platform::{EventSender, parse_uri_list};
 
 const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const FILE_CHOOSER_IFACE: &str = "org.freedesktop.portal.FileChooser";
-const OPEN_URI_IFACE: &str = "org.freedesktop.portal.OpenURI";
 const REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
 
 /// Glob-based file filter entry for [`FileDialogRequest`].
@@ -485,13 +485,9 @@ where
 
 async fn open_uri_async(uri: String) -> Result<(), PortalError> {
     await_portal_status(move |conn, token| async move {
-        let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
-            .await
-            .map_err(|e| PortalError::Dbus(e.to_string()))?;
         let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
         opts.insert("handle_token", Variant::from(token.as_str()));
-        proxy
-            .call("OpenURI", &("", uri.as_str(), opts))
+        triton_portal::open(&conn, Target::Uri(&uri), "", opts)
             .await
             .map_err(|e| PortalError::Dbus(e.to_string()))
     })
@@ -501,14 +497,9 @@ async fn open_uri_async(uri: String) -> Result<(), PortalError> {
 async fn open_directory_async(path: PathBuf) -> Result<(), PortalError> {
     let file = File::open(&path).map_err(|e| PortalError::Runtime(e.to_string()))?;
     await_portal_status(move |conn, token| async move {
-        let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
-            .await
-            .map_err(|e| PortalError::Dbus(e.to_string()))?;
         let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
         opts.insert("handle_token", Variant::from(token.as_str()));
-        let fd = Fd::from(&file);
-        proxy
-            .call("OpenDirectory", &("", fd, opts))
+        triton_portal::open(&conn, Target::Reveal(&file), "", opts)
             .await
             .map_err(|e| PortalError::Dbus(e.to_string()))
     })

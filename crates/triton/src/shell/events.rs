@@ -293,7 +293,24 @@ impl TritonShell {
         cmds
     }
 
+    /// Keep the palette and layer rules current without echoing portal changes
+    /// back to the desktop, even when the file write is debounced.
+    pub(super) fn apply_theme_from_portal(&mut self, variant: Variant) -> Commands {
+        self.portal_theme_pending = true;
+        self.update_theme(None, Some(variant), None)
+    }
+
     pub(super) fn apply_theme(
+        &mut self,
+        scheme: Option<Box<Scheme>>,
+        variant: Option<Variant>,
+        mean_luminance: Option<f32>,
+    ) -> Commands {
+        self.portal_theme_pending = false;
+        self.update_theme(scheme, variant, mean_luminance)
+    }
+
+    fn update_theme(
         &mut self,
         scheme: Option<Box<Scheme>>,
         variant: Option<Variant>,

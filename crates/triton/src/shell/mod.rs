@@ -292,6 +292,7 @@ pub struct TritonShell {
     theme_sync: Option<ThemeSyncConfig>,
     /// Debounce flag: an external theme sync is owed when `TimerTag::ThemeSync` fires.
     theme_sync_dirty: bool,
+    portal_theme_pending: bool,
     /// Last synced `(scheme, variant, bar_mode)` to skip redundant external writes.
     last_synced_theme: Option<(Scheme, triton_design::color::Variant, crate::state::BarMode)>,
     /// Single-worker latest-wins wallpaper decoder.
@@ -356,6 +357,7 @@ impl TritonShell {
             fade_armed: false,
             theme_sync: None,
             theme_sync_dirty: false,
+            portal_theme_pending: false,
             last_synced_theme: None,
             wallpaper_decoder: crate::theme::wallpaper::WallpaperDecoder::default(),
         };

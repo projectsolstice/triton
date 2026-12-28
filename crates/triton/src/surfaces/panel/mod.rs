@@ -230,8 +230,8 @@ pub(crate) enum Effect {
     RecordShortcut(bool),
     Close,
     Niri(NiriAction),
-    /// An application was launched, for ranking.
-    Launched(String),
+    /// Launch the application and record its desktop ID for ranking.
+    Launch(String, crate::state::Launch),
     /// Pin an application to the dock.
     PinToDock(String),
     /// Unpin an application from the dock.

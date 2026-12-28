@@ -78,21 +78,11 @@ fn run_effects(run: Run, state: &ShellState) -> Vec<Effect> {
                 tracing::warn!(id, "cannot run this application: unknown desktop id");
                 return Vec::new();
             };
-            let launch = if app.dbus {
-                Effect::Service(triton_services::Command::ActivateApp {
-                    id: app.id.clone(),
-                    action,
-                    activation_token: None,
-                })
-            } else {
-                let Some(command) = app.command(action.as_deref(), state.terminal.as_deref())
-                else {
-                    tracing::warn!(id, "cannot run this application: no terminal for it");
-                    return Vec::new();
-                };
-                Effect::Niri(NiriAction::Spawn(command))
+            let Some(launch) = state.launch(app, action) else {
+                tracing::warn!(id, "cannot run this application: no executable command");
+                return Vec::new();
             };
-            return vec![launch, Effect::Launched(id), Effect::Close];
+            return vec![Effect::Launch(id, launch), Effect::Close];
         }
         Run::PinToDock(id) => return vec![Effect::PinToDock(id)],
         Run::UnpinFromDock(id) => return vec![Effect::UnpinFromDock(id)],

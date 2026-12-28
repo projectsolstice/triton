@@ -1193,6 +1193,7 @@ pub fn apply(current: &SystemState, command: &Command, now: SystemTime) -> Vec<U
         | Command::SetDesktopSetting { .. }
         | Command::PlaySound { .. }
         | Command::OpenPath(_)
+        | Command::RevealFile(_)
         | Command::ActivateApp { .. }
         | Command::ReadMeasurement(_) => {}
         Command::SetBrightness(percent) => {

@@ -1230,15 +1230,19 @@ impl<A: ShellApp> Dispatch2<ZxdgExportedV2, Runtime<A>> for SurfaceTag<A::Surfac
     fn event(
         &self,
         rt: &mut Runtime<A>,
-        _: &ZxdgExportedV2,
+        export: &ZxdgExportedV2,
         event: zxdg_exported_v2::Event,
         _: &Connection,
         _: &QueueHandle<Runtime<A>>,
     ) {
         if let zxdg_exported_v2::Event::Handle { handle } = event
-            && let Some(host) = rt.hosts.get_mut(&self.0)
+            && rt
+                .hosts
+                .get(&self.0)
+                .and_then(|host| host.foreign_export.as_ref())
+                == Some(export)
         {
-            host.foreign_handle = Some(format!("wayland:{handle}"));
+            rt.app.on_portal_parent(self.0, format!("wayland:{handle}"));
         }
     }
 }
