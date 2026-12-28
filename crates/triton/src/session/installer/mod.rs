@@ -8,8 +8,6 @@
 mod view;
 
 use std::collections::VecDeque;
-use std::io::Write as _;
-use std::process::{Command as StdCommand, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -460,18 +458,6 @@ impl InstallerApp {
     }
 }
 
-fn copy_to_clipboard(text: &str) {
-    if let Ok(mut child) = StdCommand::new("wl-copy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        let _ = stdin.write_all(text.as_bytes());
-    }
-}
-
 impl ShellApp for InstallerApp {
     type SurfaceId = u32;
     type Message = InstallerMsg;
@@ -594,7 +580,7 @@ impl ShellApp for InstallerApp {
             InstallerMsg::CopyRecoveryKey => {
                 if let Step::RecoveryKey { recovery_key, .. } = &self.step {
                     if !self.mock {
-                        copy_to_clipboard(recovery_key);
+                        extra.push(AppCommand::CopyClipboard(recovery_key.clone()));
                     }
                     self.copied_key = true;
                 }

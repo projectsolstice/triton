@@ -1319,8 +1319,15 @@ pub enum Command {
         sound: SoundSource,
         volume: u8,
     },
-    /// Open a file or folder with the app that takes it.
+    /// Open a file, folder, or URI via `org.freedesktop.portal.OpenURI`.
     OpenPath(String),
+    /// Activate a `DBusActivatable=true` desktop application directly over
+    /// `org.freedesktop.Application`.
+    ActivateApp {
+        id: String,
+        action: Option<String>,
+        activation_token: Option<String>,
+    },
     /// Find whether `locale`, or else the session's, measures in Fahrenheit
     /// and miles: answered by [`Event::Imperial`].
     ReadMeasurement(Option<String>),
@@ -1336,11 +1343,11 @@ pub enum Command {
     HoldPowerSaver(bool),
     /// Stop charging at this percent; 100 for no limit. Needs a password.
     SetChargeLimit(u8),
-    /// Keep logind's hands off the power key and the lid, so the shell or
-    /// nothing answers them.
+    /// Keep logind's hands off the power key, lid, and idle sleep/lock.
     HoldKeys {
         power: bool,
         lid: bool,
+        idle: bool,
     },
     SetNightLight(bool),
     /// Block or unblock every radio.
@@ -1549,6 +1556,17 @@ pub struct WindowPreview {
     pub rgba: Vec<u8>,
 }
 
+/// A setting reported by `org.freedesktop.portal.Settings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalSetting {
+    /// `org.gnome.desktop.interface::clock-format` (`true` for 12-hour).
+    ClockFormat(bool),
+    /// `org.freedesktop.appearance::color-scheme` (0 = no pref, 1 = dark, 2 = light).
+    ColorScheme(u32),
+    /// `org.freedesktop.appearance::reduced-motion` (or legacy `enable-animations`).
+    ReducedMotion(bool),
+}
+
 /// Something the services tell the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -1603,6 +1621,8 @@ pub enum Event {
     MicLevel(u8),
     /// A one-shot window thumbnail captured over `ext-image-copy-capture-v1`.
     WindowPreview(WindowPreview),
+    /// A desktop setting read from or updated by `org.freedesktop.portal.Settings`.
+    PortalSetting(PortalSetting),
 }
 
 #[cfg(test)]

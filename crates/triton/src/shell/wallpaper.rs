@@ -138,7 +138,16 @@ impl TritonShell {
             );
         }
         self.state.wallpaper.per_output.clear();
-        let cmds = self.set_wallpaper(path, None, now);
+        let cmds = self.set_wallpaper(path.clone(), None, now);
+        if self
+            .theme_sync
+            .as_ref()
+            .is_some_and(|cfg| cfg.apply_gsettings)
+        {
+            let uri = file_uri(&path);
+            self.desktop_setting("org.gnome.desktop.background", "picture-uri", uri.clone());
+            self.desktop_setting("org.gnome.desktop.background", "picture-uri-dark", uri);
+        }
         self.sync_external_theme();
         cmds
     }
@@ -489,6 +498,11 @@ impl TritonShell {
             self.desktop_setting(crate::accessibility::INTERFACE, "color-scheme", scheme);
             let accent = pipeline::accent_color_name(self.state.theme.scheme.primary);
             self.desktop_setting(crate::accessibility::INTERFACE, "accent-color", accent);
+            if let Some(path) = &self.state.wallpaper.default_path {
+                let uri = file_uri(path);
+                self.desktop_setting("org.gnome.desktop.background", "picture-uri", uri.clone());
+                self.desktop_setting("org.gnome.desktop.background", "picture-uri-dark", uri);
+            }
         }
     }
 
@@ -508,6 +522,21 @@ impl TritonShell {
 }
 
 static LATEST_KEEP: AtomicU64 = AtomicU64::new(0);
+
+/// Encode a filesystem path as a `file://` URI for `org.gnome.desktop.background`.
+fn file_uri(path: &Path) -> String {
+    use std::fmt::Write as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(byte as char);
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
 
 /// Keep an already-decoded wallpaper for the lock and login screens on a
 /// thread of its own (QOI encode only, no re-decode). Only the latest wish is

@@ -9,7 +9,6 @@ use tracing::warn;
 use triton_engine::AppCommand;
 
 use super::{SurfaceId, TritonShell};
-use crate::niri::ipc::NiriAction;
 use crate::state::{BackendMode, ShellEvent};
 use crate::surfaces::screenshot::{SCREENSHOT_HOLD, Shot, ShotDetails, ShotMsg};
 use crate::timer::TimerTag;
@@ -120,10 +119,9 @@ impl TritonShell {
     }
 
     fn open_path(&mut self, path: &Path) {
-        self.niri_action(NiriAction::Spawn(vec![
-            "xdg-open".to_owned(),
+        self.tell(triton_services::Command::OpenPath(
             path.display().to_string(),
-        ]));
+        ));
     }
 
     fn delete_screenshot(&self, path: PathBuf) {

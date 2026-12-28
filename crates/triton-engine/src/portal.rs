@@ -60,6 +60,9 @@ pub struct FileDialogRequest {
     pub accept_label: Option<String>,
     /// Optional list of file filters (ignored by portals when `directory == true`).
     pub filters: Vec<FileFilter>,
+    /// Optional XDG portal `parent_window` identifier (e.g. `"wayland:<handle>"`
+    /// exported via `xdg-foreign-v2`).
+    pub parent_window: Option<String>,
 }
 
 impl FileDialogRequest {
@@ -100,6 +103,13 @@ impl FileDialogRequest {
         self.filters.push(filter);
         self
     }
+
+    /// Set the portal `parent_window` handle (e.g. `"wayland:<handle>"`).
+    #[must_use]
+    pub fn parent_window(mut self, handle: impl Into<String>) -> Self {
+        self.parent_window = Some(handle.into());
+        self
+    }
 }
 
 /// Parameters for an `org.freedesktop.portal.FileChooser.SaveFile` dialog.
@@ -115,6 +125,9 @@ pub struct SaveFileRequest {
     pub accept_label: Option<String>,
     /// Optional list of file filters.
     pub filters: Vec<FileFilter>,
+    /// Optional XDG portal `parent_window` identifier (e.g. `"wayland:<handle>"`
+    /// exported via `xdg-foreign-v2`).
+    pub parent_window: Option<String>,
 }
 
 impl SaveFileRequest {
@@ -151,6 +164,13 @@ impl SaveFileRequest {
     #[must_use]
     pub fn filter(mut self, filter: FileFilter) -> Self {
         self.filters.push(filter);
+        self
+    }
+
+    /// Set the portal `parent_window` handle (e.g. `"wayland:<handle>"`).
+    #[must_use]
+    pub fn parent_window(mut self, handle: impl Into<String>) -> Self {
+        self.parent_window = Some(handle.into());
         self
     }
 }
@@ -372,8 +392,9 @@ async fn save_file_dialog_async(request: SaveFileRequest) -> Result<PathBuf, Por
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
     let options = build_save_portal_options(&request, &token);
+    let parent = request.parent_window.as_deref().unwrap_or("");
     let actual_handle: OwnedObjectPath = chooser_proxy
-        .call("SaveFile", &("", request.title.as_str(), options))
+        .call("SaveFile", &(parent, request.title.as_str(), options))
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
 
@@ -558,8 +579,9 @@ async fn open_file_dialog_async(request: FileDialogRequest) -> Result<Vec<PathBu
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
     let options = build_portal_options(&request, &token);
+    let parent = request.parent_window.as_deref().unwrap_or("");
     let actual_handle: OwnedObjectPath = chooser_proxy
-        .call("OpenFile", &("", request.title.as_str(), options))
+        .call("OpenFile", &(parent, request.title.as_str(), options))
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
 

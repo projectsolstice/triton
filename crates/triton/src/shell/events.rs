@@ -269,18 +269,28 @@ impl TritonShell {
         cmds
     }
 
-    pub(super) fn set_reduce_motion(&mut self, enabled: bool, now: Instant) -> Commands {
+    pub(super) fn apply_reduce_motion_local(&mut self, enabled: bool, now: Instant) -> Commands {
         self.state.prefs.reduce_motion = enabled;
         self.remember_prefs();
+        self.bar.set_reduce_motion(enabled, now);
+        self.dock.set_reduce_motion(enabled, now);
+        self.state.inbox.set_reduce_motion(enabled, now);
+        vec![AppCommand::SetReduceMotion(enabled), AppCommand::RedrawAll]
+    }
+
+    pub(super) fn set_reduce_motion(&mut self, enabled: bool, now: Instant) -> Commands {
+        let cmds = self.apply_reduce_motion_local(enabled, now);
         self.desktop_setting(
             crate::accessibility::INTERFACE,
             "enable-animations",
             (!enabled).to_string(),
         );
-        self.bar.set_reduce_motion(enabled, now);
-        self.dock.set_reduce_motion(enabled, now);
-        self.state.inbox.set_reduce_motion(enabled, now);
-        vec![AppCommand::SetReduceMotion(enabled), AppCommand::RedrawAll]
+        self.desktop_setting(
+            "org.gnome.desktop.a11y.interface",
+            "reduced-motion",
+            if enabled { "reduce" } else { "no-preference" },
+        );
+        cmds
     }
 
     pub(super) fn apply_theme(

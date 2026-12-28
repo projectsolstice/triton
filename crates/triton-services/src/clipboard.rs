@@ -1,4 +1,5 @@
-//! Clipboard history through `zwlr_data_control_manager_v1`: watch what is
+//! Clipboard history through `ext-data-control-v1` (preferring the upstream
+//! Wayland standard, with `zwlr-data-control-v1` fallback): watch what is
 //! copied, and offer old entries again.
 
 use std::collections::HashMap;
@@ -18,6 +19,12 @@ use tracing::{debug, warn};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
+use wayland_protocols::ext::data_control::v1::client::{
+    ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
+    ext_data_control_manager_v1::ExtDataControlManagerV1,
+    ext_data_control_offer_v1::{self, ExtDataControlOfferV1},
+    ext_data_control_source_v1::{self, ExtDataControlSourceV1},
+};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
@@ -67,21 +74,64 @@ fn wanted(types: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
+enum DataDevice {
+    Ext(ExtDataControlDeviceV1),
+    Wlr(ZwlrDataControlDeviceV1),
+}
+
+impl DataDevice {
+    fn destroy(self) {
+        match self {
+            Self::Ext(device) => device.destroy(),
+            Self::Wlr(device) => device.destroy(),
+        }
+    }
+}
+
+enum DataOffer {
+    Ext(ExtDataControlOfferV1),
+    Wlr(ZwlrDataControlOfferV1),
+}
+
+impl DataOffer {
+    fn id(&self) -> ObjectId {
+        match self {
+            Self::Ext(offer) => offer.id(),
+            Self::Wlr(offer) => offer.id(),
+        }
+    }
+
+    fn receive(&self, mime: String, fd: std::os::fd::BorrowedFd<'_>) {
+        match self {
+            Self::Ext(offer) => offer.receive(mime, fd),
+            Self::Wlr(offer) => offer.receive(mime, fd),
+        }
+    }
+
+    fn destroy(&self) {
+        match self {
+            Self::Ext(offer) => offer.destroy(),
+            Self::Wlr(offer) => offer.destroy(),
+        }
+    }
+}
+
 /// A selection being read.
 struct Incoming {
-    offer: ZwlrDataControlOfferV1,
+    offer: DataOffer,
     mime: String,
     sensitive: bool,
 }
 
 #[derive(Default)]
 struct State {
-    manager: Option<ZwlrDataControlManagerV1>,
+    ext_manager: Option<ExtDataControlManagerV1>,
+    wlr_manager: Option<ZwlrDataControlManagerV1>,
     seat: Option<wl_seat::WlSeat>,
-    device: Option<ZwlrDataControlDeviceV1>,
+    device: Option<DataDevice>,
     /// Each live offer, with the types it announced. An offer leaves here
     /// when it is destroyed, so it is destroyed once.
-    offers: HashMap<ObjectId, (ZwlrDataControlOfferV1, Vec<String>)>,
+    offers: HashMap<ObjectId, (DataOffer, Vec<String>)>,
     /// The offer the clipboard holds now.
     selected: Option<ObjectId>,
     /// The clipboard changed since this was last taken: whatever was being
@@ -93,15 +143,21 @@ struct State {
 }
 
 impl State {
+    /// Prefer `ext-data-control-v1`, falling back to `zwlr-data-control-v1`.
     fn bind_device(&mut self, queue: &QueueHandle<Self>) {
-        if let (None, Some(manager), Some(seat)) = (&self.device, &self.manager, &self.seat) {
-            self.device = Some(manager.get_data_device(seat, queue, ()));
+        let (None, Some(seat)) = (&self.device, &self.seat) else {
+            return;
+        };
+        if let Some(manager) = &self.ext_manager {
+            self.device = Some(DataDevice::Ext(manager.get_data_device(seat, queue, ())));
+        } else if let Some(manager) = &self.wlr_manager {
+            self.device = Some(DataDevice::Wlr(manager.get_data_device(seat, queue, ())));
         }
     }
 
-    fn select(&mut self, offer: Option<ZwlrDataControlOfferV1>) {
+    fn select(&mut self, offer: Option<DataOffer>) {
         self.changed = true;
-        self.selected = offer.as_ref().map(Proxy::id);
+        self.selected = offer.as_ref().map(DataOffer::id);
         // The offer selected before, and any announced but never selected,
         // are done with.
         let keep = self.selected.clone();
@@ -117,7 +173,7 @@ impl State {
     }
 
     /// The primary selection is not kept: its offer is let go at once.
-    fn select_primary(&mut self, offer: Option<ZwlrDataControlOfferV1>) {
+    fn select_primary(&mut self, offer: Option<DataOffer>) {
         let Some(offer) = offer else { return };
         let id = offer.id();
         if self.selected.as_ref() != Some(&id)
@@ -125,6 +181,16 @@ impl State {
         {
             offer.destroy();
         }
+    }
+
+    fn finish_device(&mut self) {
+        if let Some(device) = self.device.take() {
+            device.destroy();
+        }
+        self.selected = None;
+        self.changed = true;
+        self.incoming = None;
+        self.forget_offers(|_| true);
     }
 
     /// Destroy every live offer `done` picks.
@@ -140,23 +206,42 @@ impl State {
 
     /// Put `content` on the clipboard.
     fn offer(&self, content: ClipContent, sensitive: bool, queue: &QueueHandle<Self>) {
-        let (Some(manager), Some(device)) = (&self.manager, &self.device) else {
-            return;
-        };
         let mimes: Vec<&str> = match &content {
             ClipContent::Text(_) => TEXT.to_vec(),
             ClipContent::Image { .. } => vec!["image/png"],
             ClipContent::Files(_) => vec!["text/uri-list", "text/plain;charset=utf-8"],
         };
-        let source = manager.create_data_source(queue, content);
-        for mime in mimes {
-            source.offer(mime.to_owned());
+        match &self.device {
+            Some(DataDevice::Ext(device)) => {
+                let Some(manager) = &self.ext_manager else {
+                    return;
+                };
+                let source = manager.create_data_source(queue, content);
+                for mime in mimes {
+                    source.offer(mime.to_owned());
+                }
+                source.offer(OWN.to_owned());
+                if sensitive {
+                    source.offer(SECRET_HINT.to_owned());
+                }
+                device.set_selection(Some(&source));
+            }
+            Some(DataDevice::Wlr(device)) => {
+                let Some(manager) = &self.wlr_manager else {
+                    return;
+                };
+                let source = manager.create_data_source(queue, content);
+                for mime in mimes {
+                    source.offer(mime.to_owned());
+                }
+                source.offer(OWN.to_owned());
+                if sensitive {
+                    source.offer(SECRET_HINT.to_owned());
+                }
+                device.set_selection(Some(&source));
+            }
+            None => {}
         }
-        source.offer(OWN.to_owned());
-        if sensitive {
-            source.offer(SECRET_HINT.to_owned());
-        }
-        device.set_selection(Some(&source));
     }
 }
 
@@ -177,12 +262,78 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         };
         if interface == wl_seat::WlSeat::interface().name && state.seat.is_none() {
             state.seat = Some(registry.bind(name, 1, queue, ()));
+        } else if interface == ExtDataControlManagerV1::interface().name {
+            state.ext_manager = Some(registry.bind(name, 1, queue, ()));
         } else if interface == ZwlrDataControlManagerV1::interface().name {
-            state.manager = Some(registry.bind(name, 1, queue, ()));
+            state.wlr_manager = Some(registry.bind(name, 1, queue, ()));
         } else if interface == ZwpVirtualKeyboardManagerV1::interface().name {
             state.keyboards = Some(registry.bind(name, 1, queue, ()));
         }
-        state.bind_device(queue);
+    }
+}
+
+impl Dispatch<ExtDataControlDeviceV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ExtDataControlDeviceV1,
+        event: ext_data_control_device_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_data_control_device_v1::Event::DataOffer { id } => {
+                state
+                    .offers
+                    .insert(id.id(), (DataOffer::Ext(id), Vec::new()));
+            }
+            ext_data_control_device_v1::Event::Selection { id } => {
+                state.select(id.map(DataOffer::Ext));
+            }
+            ext_data_control_device_v1::Event::PrimarySelection { id } => {
+                state.select_primary(id.map(DataOffer::Ext));
+            }
+            ext_data_control_device_v1::Event::Finished => state.finish_device(),
+            _ => {}
+        }
+    }
+
+    event_created_child!(State, ExtDataControlDeviceV1, [
+        ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ExtDataControlOfferV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtDataControlOfferV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        offer: &ExtDataControlOfferV1,
+        event: ext_data_control_offer_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_data_control_offer_v1::Event::Offer { mime_type } = event
+            && let Some((_, types)) = state.offers.get_mut(&offer.id())
+        {
+            types.push(mime_type);
+        }
+    }
+}
+
+impl Dispatch<ExtDataControlSourceV1, ClipContent> for State {
+    fn event(
+        _: &mut Self,
+        source: &ExtDataControlSourceV1,
+        event: ext_data_control_source_v1::Event,
+        content: &ClipContent,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_data_control_source_v1::Event::Send { fd, .. } => send(content, fd),
+            ext_data_control_source_v1::Event::Cancelled => source.destroy(),
+            _ => {}
+        }
     }
 }
 
@@ -197,21 +348,17 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
     ) {
         match event {
             zwlr_data_control_device_v1::Event::DataOffer { id } => {
-                state.offers.insert(id.id(), (id, Vec::new()));
+                state
+                    .offers
+                    .insert(id.id(), (DataOffer::Wlr(id), Vec::new()));
             }
-            zwlr_data_control_device_v1::Event::Selection { id } => state.select(id),
+            zwlr_data_control_device_v1::Event::Selection { id } => {
+                state.select(id.map(DataOffer::Wlr));
+            }
             zwlr_data_control_device_v1::Event::PrimarySelection { id } => {
-                state.select_primary(id);
+                state.select_primary(id.map(DataOffer::Wlr));
             }
-            zwlr_data_control_device_v1::Event::Finished => {
-                if let Some(device) = state.device.take() {
-                    device.destroy();
-                }
-                state.selected = None;
-                state.changed = true;
-                state.incoming = None;
-                state.forget_offers(|_| true);
-            }
+            zwlr_data_control_device_v1::Event::Finished => state.finish_device(),
             _ => {}
         }
     }
@@ -256,6 +403,7 @@ impl Dispatch<ZwlrDataControlSourceV1, ClipContent> for State {
 }
 
 wayland_client::delegate_noop!(State: ignore wl_seat::WlSeat);
+wayland_client::delegate_noop!(State: ExtDataControlManagerV1);
 wayland_client::delegate_noop!(State: ZwlrDataControlManagerV1);
 wayland_client::delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
 wayland_client::delegate_noop!(State: ZwpVirtualKeyboardV1);
@@ -403,6 +551,12 @@ async fn serve(
     let mut told = false;
     loop {
         wire.settle(&mut state)?;
+        if state.device.is_none() {
+            state.bind_device(&handle);
+            if state.device.is_some() {
+                wire.settle(&mut state)?;
+            }
+        }
         if std::mem::take(&mut state.changed) {
             reading.supersede();
         }

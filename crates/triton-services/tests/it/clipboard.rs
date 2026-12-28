@@ -12,6 +12,12 @@ use std::thread;
 use common::compositor::{self, global};
 use common::{Bus, WAIT, start};
 use triton_services::{ClipContent, Command, Config, Secret, SystemState};
+use wayland_protocols::ext::data_control::v1::server::{
+    ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
+    ext_data_control_manager_v1::{self, ExtDataControlManagerV1},
+    ext_data_control_offer_v1::{self, ExtDataControlOfferV1},
+    ext_data_control_source_v1::{self, ExtDataControlSourceV1},
+};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::server::{
     zwp_virtual_keyboard_manager_v1::{self, ZwpVirtualKeyboardManagerV1},
     zwp_virtual_keyboard_v1::{self, ZwpVirtualKeyboardV1},
@@ -67,6 +73,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, ()> for Compositor {
 }
 
 global!(Compositor, WlSeat);
+global!(Compositor, ExtDataControlManagerV1);
 global!(Compositor, ZwlrDataControlManagerV1);
 
 impl Dispatch<WlSeat, ()> for Compositor {
@@ -75,6 +82,94 @@ impl Dispatch<WlSeat, ()> for Compositor {
         _: &Client,
         _: &WlSeat,
         _: <WlSeat as Resource>::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtDataControlManagerV1, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        client: &Client,
+        _: &ExtDataControlManagerV1,
+        request: ext_data_control_manager_v1::Request,
+        (): &(),
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            ext_data_control_manager_v1::Request::CreateDataSource { id } => {
+                init.init(id, ());
+            }
+            ext_data_control_manager_v1::Request::GetDataDevice { id, .. } => {
+                let device = init.init(id, ());
+                let offer = client
+                    .create_resource::<ExtDataControlOfferV1, _, Self>(display, 1, ())
+                    .expect("offer");
+                device.data_offer(&offer);
+                offer.offer("text/html".to_owned());
+                offer.offer("text/plain;charset=utf-8".to_owned());
+                device.selection(Some(&offer));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtDataControlOfferV1, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ExtDataControlOfferV1,
+        request: ext_data_control_offer_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        if let ext_data_control_offer_v1::Request::Receive { fd, .. } = request {
+            File::from(fd)
+                .write_all(b"from ext outside")
+                .expect("hand over");
+        }
+    }
+}
+
+impl Dispatch<ExtDataControlDeviceV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &ExtDataControlDeviceV1,
+        request: ext_data_control_device_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let ext_data_control_device_v1::Request::SetSelection {
+            source: Some(source),
+        } = request
+        else {
+            return;
+        };
+        let (mut reader, writer) = std::io::pipe().expect("pipe");
+        source.send("text/plain;charset=utf-8".to_owned(), writer.as_fd());
+        let pasted = state.0.clone();
+        thread::spawn(move || {
+            drop(writer);
+            let mut text = String::new();
+            reader.read_to_string(&mut text).expect("paste");
+            let _ = pasted.send(text);
+        });
+    }
+}
+
+impl Dispatch<ExtDataControlSourceV1, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ExtDataControlSourceV1,
+        _: ext_data_control_source_v1::Request,
         (): &(),
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
@@ -225,4 +320,31 @@ fn copies_are_kept_offered_again_and_forgotten() {
     handle.send(Command::PinClip(entries[1].id, true));
     handle.send(Command::ClearClipboard);
     events.until("only the pin left", |s| texts(s) == ["from outside"]);
+}
+
+#[test]
+fn prefers_ext_data_control_over_zwlr() {
+    let Some(bus) = Bus::start() else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("wayland-ext-test");
+    let (tx, pasted) = mpsc::channel();
+    let (keys, _typed) = mpsc::channel();
+    let listener = UnixListener::bind(&socket).expect("bind");
+    compositor::serve(listener, Compositor(tx, keys), |display| {
+        display.create_global::<Compositor, WlSeat, ()>(1, ());
+        // Advertise zwlr first to verify ext is still preferred after registry sync.
+        display.create_global::<Compositor, ZwlrDataControlManagerV1, ()>(1, ());
+        display.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
+    });
+    let (handle, mut events) = start(Config {
+        wayland_socket: Some(socket),
+        ..bus.config()
+    });
+    events.until("ext selection kept", |s| texts(s) == ["from ext outside"]);
+
+    handle.send(Command::CopyText(Secret::new("from ext shell")));
+    events.until("ext text first", |s| {
+        texts(s) == ["from ext shell", "from ext outside"]
+    });
+    assert_eq!(pasted.recv_timeout(WAIT).as_deref(), Ok("from ext shell"));
 }

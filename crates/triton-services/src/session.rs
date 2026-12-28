@@ -539,8 +539,8 @@ pub(crate) async fn run(
                             locking.locked(&conn, locked).await;
                         }
                         (Command::ReleaseSleep, Some(locking)) => locking.delay = None,
-                        (Command::HoldKeys { power, lid }, _) => {
-                            _held = hold(&conn, power, lid).await;
+                        (Command::HoldKeys { power, lid, idle }, _) => {
+                            _held = hold(&conn, power, lid, idle).await;
                         }
                         (command, _) => {
                             handle(&conn, backlight.as_ref(), &mut brightness, command, &sink).await;
@@ -560,9 +560,13 @@ pub(crate) async fn run(
     }
 }
 
-/// Block logind's own answer to the power key and the lid.
-async fn hold(conn: &Connection, power: bool, lid: bool) -> Vec<OwnedFd> {
-    let wanted = [(power, "handle-power-key"), (lid, "handle-lid-switch")];
+/// Block logind's own answer to the power key, the lid, and idle actions.
+async fn hold(conn: &Connection, power: bool, lid: bool, idle: bool) -> Vec<OwnedFd> {
+    let wanted = [
+        (power, "handle-power-key"),
+        (lid, "handle-lid-switch"),
+        (idle, "idle"),
+    ];
     let mut held = Vec::new();
     for (_, what) in wanted.into_iter().filter(|(on, _)| *on) {
         let body = (what, "Triton", "As set in Settings", "block");

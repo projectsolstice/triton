@@ -22,7 +22,7 @@ use crate::weather::WeatherSource;
 use crate::{
     accounts, airplane, audio, bluetooth, calendar, capture, clipboard, ddc, desktop, drives,
     global_shortcuts, host, media, network, network_agent, night_light, notifications, polkit,
-    power, printers, privacy, session, sysmon, tailscale, timedate, tray, weather,
+    portal_settings, power, printers, privacy, session, sysmon, tailscale, timedate, tray, weather,
 };
 
 /// Shared by synchronous setup probes and long-running enrollment tasks.
@@ -319,6 +319,7 @@ fn domain(command: &Command) -> Domain {
         Command::SetDesktopSetting { .. }
         | Command::PlaySound { .. }
         | Command::OpenPath(_)
+        | Command::ActivateApp { .. }
         | Command::ReadMeasurement(_) => Domain::Desktop,
         Command::SetCalendars(_) | Command::RefreshCalendars => Domain::Calendar,
         Command::SetWeather(_) | Command::RefreshWeather | Command::SearchPlaces(_) => {
@@ -480,7 +481,11 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
     }
     let (activity_tx, activity_rx) = tokio::sync::watch::channel(true);
     if all {
-        tokio::spawn(desktop::run(route(Domain::Desktop), sink.clone()));
+        tokio::spawn(desktop::run(
+            config.session_bus.clone(),
+            route(Domain::Desktop),
+            sink.clone(),
+        ));
         tokio::spawn(privacy::watch_camera(config.pw_dump.clone(), sink.clone()));
         tokio::spawn(crate::locks::watch(sink.clone(), activity_rx));
         tokio::spawn(ddc::run(
@@ -643,6 +648,7 @@ async fn serve(config: Config, mut commands: mpsc::Receiver<Command>, sink: Sink
                 return;
             };
             tokio::spawn(media::run(conn.clone(), media_rx, sink.clone()));
+            tokio::spawn(portal_settings::run(conn.clone(), sink.clone()));
             if let Some(rx) = tray_rx {
                 tokio::spawn(tray::run(conn.clone(), rx, sink.clone()));
             }

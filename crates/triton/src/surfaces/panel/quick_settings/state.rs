@@ -360,13 +360,7 @@ impl State {
                     .portal_uri
                     .clone()
                     .unwrap_or_else(|| "http://nmcheck.gnome.org/".to_owned());
-                vec![
-                    Effect::Niri(crate::niri::ipc::NiriAction::Spawn(vec![
-                        "xdg-open".to_owned(),
-                        uri,
-                    ])),
-                    Effect::Close,
-                ]
+                vec![service(Command::OpenPath(uri)), Effect::Close]
             }
             QsMessage::ToggleDevice(id) => Self::toggle_device(id, system),
             QsMessage::DeviceDetails(id) => {

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use triton::testing::{NiriAction, SCREENSHOT_HOLD, ShotMsg, SurfaceRole};
+use triton::testing::{SCREENSHOT_HOLD, ShotMsg, SurfaceRole};
 use triton::{BackendMode, ShellEvent, ShellMessage, SurfaceId, TimerTag, TritonShell};
 use triton_engine::{AppCommand, ShellApp};
 use triton_services::{Event, Notification};
@@ -45,11 +45,8 @@ fn show_folder_opens_the_directory_and_dismisses() {
     let msg = ShellMessage::Screenshot(ShotMsg::ShowFolder);
     let cmds = shell.update(id, msg, now);
     assert_eq!(
-        shell.sent_actions(),
-        [NiriAction::Spawn(vec![
-            "xdg-open".to_owned(),
-            "/shots".to_owned()
-        ])]
+        shell.sent_commands(),
+        [triton_services::Command::OpenPath("/shots".to_owned())]
     );
     assert!(cmds.contains(&AppCommand::CancelTimer(TimerTag::ScreenshotHide)));
     assert_eq!(card(&shell), None);

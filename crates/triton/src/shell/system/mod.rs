@@ -10,11 +10,12 @@ use std::thread;
 use std::time::{Instant, SystemTime};
 
 use tracing::warn;
+use triton_design::color::Variant;
 use triton_engine::AppCommand;
 use triton_services::{
     Audio, AudioDevice, Battery, ClipContent, Command, Event, Failure, Idle, KeyboardLight,
-    LinkState, Locks, Notification, NotificationImage, Power, PowerProfile, SessionAction,
-    SystemState, TrayIcon, Update, apps, fake, xdg,
+    LinkState, Locks, Notification, NotificationImage, PortalSetting, Power, PowerProfile,
+    SessionAction, SystemState, TrayIcon, Update, apps, fake, xdg,
 };
 
 use super::events::redraw;
@@ -364,6 +365,33 @@ impl TritonShell {
                 self.state.imperial = imperial;
                 redraw()
             }
+            Event::PortalSetting(setting) => match setting {
+                PortalSetting::ClockFormat(twelve_hour) => {
+                    if self.state.prefs.twelve_hour == twelve_hour {
+                        return Vec::new();
+                    }
+                    self.use_twelve_hour(twelve_hour);
+                    self.remember_prefs();
+                    redraw()
+                }
+                PortalSetting::ColorScheme(code) => {
+                    let variant = match code {
+                        1 => Variant::Dark,
+                        2 => Variant::Light,
+                        _ => return Vec::new(),
+                    };
+                    if self.state.theme.variant == variant {
+                        return Vec::new();
+                    }
+                    self.apply_theme(None, Some(variant), None)
+                }
+                PortalSetting::ReducedMotion(on) => {
+                    if self.state.prefs.reduce_motion == on {
+                        return Vec::new();
+                    }
+                    self.apply_reduce_motion_local(on, now)
+                }
+            },
             Event::LogOut => {
                 self.niri_action(NiriAction::Quit);
                 Vec::new()
@@ -466,7 +494,7 @@ impl TritonShell {
 
     /// Open the Tailscale login URL in the user's browser and dismiss Quick Settings if open.
     fn open_tailscale_auth(&mut self, url: String, now: Instant) -> Commands {
-        self.niri_action(NiriAction::Spawn(vec!["xdg-open".to_owned(), url]));
+        self.tell(Command::OpenPath(url));
         if self
             .state
             .panel

@@ -178,13 +178,21 @@ impl TritonShell {
     }
 
     fn spawn_desktop_app(&mut self, desktop_id: &str) {
-        let command = self
-            .state
-            .apps
-            .iter()
-            .find(|app| app.id == desktop_id)
-            .and_then(|app| app.command(None, self.state.terminal.as_deref()));
-        let Some(command) = command else {
+        let Some(app) = self.state.apps.iter().find(|app| app.id == desktop_id) else {
+            tracing::warn!(desktop_id, "cannot launch dock app: unknown desktop id");
+            return;
+        };
+        if app.dbus {
+            let id = app.id.clone();
+            self.tell(triton_services::Command::ActivateApp {
+                id,
+                action: None,
+                activation_token: None,
+            });
+            self.state.history.record(desktop_id);
+            return;
+        }
+        let Some(command) = app.command(None, self.state.terminal.as_deref()) else {
             tracing::warn!(desktop_id, "cannot launch dock app: no executable command");
             return;
         };

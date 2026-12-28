@@ -51,6 +51,7 @@ mod night_light;
 mod notifications;
 mod orientation;
 mod polkit;
+mod portal_settings;
 mod power;
 pub mod printers;
 mod privacy;
@@ -88,12 +89,12 @@ pub use model::{
     GlobalShortcutApp, GlobalShortcutPrompt, GlobalShortcutPromptKind, GlobalShortcutsState, Host,
     HourWeather, Inhibitor, IpConfig, IpMethod, IpProblem, JackUse, KeyboardLight, Link,
     LinkSettings, LinkState, Locks, MediaAction, MediaPlayer, Metered, Monitor, Network,
-    Notification, NotificationImage, NotificationTimeout, Orientation, Place, Places, Power,
-    PowerProfile, PrintJob, Printer, PrinterState, Printers, PromptId, PromptKind, Proxy,
-    ProxyMode, RebootState, Repeat, RestartInto, RestartTarget, Secret, SessionAction, SessionCaps,
-    SoundSource, SystemState, Tailscale, TailscalePeer, TailscalePrefs, TailscaleState, TimeState,
-    TrayEntry, TrayIcon, TrayItem, TrayMenu, Update, Urgency, Vpn, Weather, WeatherNow,
-    WifiDetails, WifiSecurity, WifiShare, WindowPreview,
+    Notification, NotificationImage, NotificationTimeout, Orientation, Place, Places,
+    PortalSetting, Power, PowerProfile, PrintJob, Printer, PrinterState, Printers, PromptId,
+    PromptKind, Proxy, ProxyMode, RebootState, Repeat, RestartInto, RestartTarget, Secret,
+    SessionAction, SessionCaps, SoundSource, SystemState, Tailscale, TailscalePeer, TailscalePrefs,
+    TailscaleState, TimeState, TrayEntry, TrayIcon, TrayItem, TrayMenu, Update, Urgency, Vpn,
+    Weather, WeatherNow, WifiDetails, WifiSecurity, WifiShare, WindowPreview,
 };
 pub use night_light::wayland_socket_from_env;
 pub use polkit::Helper as PolkitHelper;

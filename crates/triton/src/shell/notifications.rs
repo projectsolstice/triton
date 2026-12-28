@@ -426,14 +426,23 @@ impl TritonShell {
                 apps::find_by_app_id(&self.state.apps, app_id).is_some_and(|a| a.id == app.id)
             })
         });
-        let action = match open {
-            Some(window) => NiriAction::FocusWindow(window.id),
-            None => match app.command(None, self.state.terminal.as_deref()) {
-                Some(command) => NiriAction::Spawn(command),
-                None => return false,
-            },
+        if let Some(window) = open {
+            self.niri_action(NiriAction::FocusWindow(window.id));
+            return true;
+        }
+        if app.dbus {
+            let id = app.id.clone();
+            self.tell(Command::ActivateApp {
+                id,
+                action: None,
+                activation_token: None,
+            });
+            return true;
+        }
+        let Some(command) = app.command(None, self.state.terminal.as_deref()) else {
+            return false;
         };
-        self.niri_action(action);
+        self.niri_action(NiriAction::Spawn(command));
         true
     }
 
