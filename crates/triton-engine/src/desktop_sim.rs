@@ -1108,6 +1108,9 @@ impl<A: ShellApp> HeadlessDesktop<A> {
                         self.dispatch_to_surface(app, id, &InputEvent::Paste(clip));
                     }
                 }
+                AppCommand::SetPrimarySelection(_)
+                | AppCommand::RequestPrimaryPaste(_)
+                | AppCommand::SetIdleInhibit(_) => {}
                 AppCommand::RequestActivation(req) => {
                     let cmds =
                         app.on_activation_token(req, Some(format!("sim-token-{req}")), self.now);

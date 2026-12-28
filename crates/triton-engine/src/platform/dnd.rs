@@ -4,6 +4,7 @@
 //! accept dropped `.iso`, `.img`, `.qcow2`, or folder paths safely.
 
 use std::ffi::OsString;
+#[cfg(test)]
 use std::io::Read as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
@@ -12,13 +13,14 @@ use std::path::PathBuf;
 pub(crate) const URI_LIST_MIME: &str = "text/uri-list";
 
 /// Upper bound on bytes read from a single drag-and-drop pipe (1 MiB).
-const MAX_DND_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_DND_BYTES: usize = 1024 * 1024;
 
 /// Read a `text/uri-list` payload from `reader` (bounded to 1 MiB) and parse
 /// local `file://` URIs into [`PathBuf`]s.
 ///
 /// Returns `Err` on I/O error or when the payload exceeds `MAX_DND_BYTES` so
 /// callers never accept a truncated URI.
+#[cfg(test)]
 pub(crate) fn read_uri_list(reader: impl std::io::Read) -> Result<Vec<PathBuf>, String> {
     let mut buf = Vec::new();
     reader

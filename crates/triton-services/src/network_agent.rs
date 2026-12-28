@@ -215,16 +215,33 @@ impl Agent {
     fn delete_secrets(&self, _connection: SettingsMap, _connection_path: OwnedObjectPath) {}
 }
 
+/// `NM_SECRET_AGENT_CAPABILITY_VPN_HINTS` (0x1): ask NetworkManager to include
+/// `x-vpn-message:` hints in `GetSecrets`.
+const CAPABILITY_VPN_HINTS: u32 = 0x1;
+
 async fn register(conn: &Connection) -> zbus::Result<()> {
-    conn.call_method(
-        Some(SERVICE),
-        MANAGER_PATH,
-        Some(MANAGER),
-        "Register",
-        &(NAME,),
-    )
-    .await
-    .map(drop)
+    match conn
+        .call_method(
+            Some(SERVICE),
+            MANAGER_PATH,
+            Some(MANAGER),
+            "RegisterWithCapabilities",
+            &(NAME, CAPABILITY_VPN_HINTS),
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(_) => conn
+            .call_method(
+                Some(SERVICE),
+                MANAGER_PATH,
+                Some(MANAGER),
+                "Register",
+                &(NAME,),
+            )
+            .await
+            .map(drop),
+    }
 }
 
 pub(crate) async fn run(conn: Connection, mut commands: mpsc::Receiver<Command>, sink: Sink) {

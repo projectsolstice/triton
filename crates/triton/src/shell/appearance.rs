@@ -71,6 +71,23 @@ impl TritonShell {
         let interface = crate::accessibility::INTERFACE;
         self.desktop_setting(interface, "cursor-theme", theme.clone());
         self.desktop_setting(interface, "cursor-size", size.to_string());
+        if self.state.backend == BackendMode::RealServices
+            && let Some(sync) = &self.theme_sync
+        {
+            let root = sync.config_root.clone();
+            let theme_gtk = theme.clone();
+            let key = sync.config_root.join("gtk-3.0").join("cursor");
+            self.write(
+                Target::Other,
+                key,
+                "Could not sync cursor to GTK/XCursor",
+                move || {
+                    installed::write_gtk_cursor(&root, &theme_gtk, size)
+                        .then_some(())
+                        .ok_or_else(|| "not written".to_owned())
+                },
+            );
+        }
         let write = move |dir: PathBuf| owned::write_cursor(&dir, &theme, size);
         self.write_niri(
             Target::Niri,

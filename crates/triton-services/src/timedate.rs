@@ -51,7 +51,7 @@ async fn locate(conn: &Connection) -> zbus::Result<(f64, f64)> {
     .await?;
     let path = client.as_str();
     for (name, value) in [
-        ("DesktopId", Variant::from("triton")),
+        ("DesktopId", Variant::from("org.triton.Shell")),
         ("RequestedAccuracyLevel", Variant::from(CITY)),
     ] {
         dbus::set_property(conn, GEOCLUE, path, CLIENT, name, value).await?;
@@ -65,30 +65,34 @@ async fn locate(conn: &Connection) -> zbus::Result<(f64, f64)> {
     let mut updates = MessageStream::for_match_rule(rule, conn, None).await?;
     let started: () = dbus::call(conn, GEOCLUE, path, CLIENT, "Start", &()).await?;
     let () = started;
-    let signal = tokio::time::timeout(LOCATE_WAIT, updates.next())
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| zbus::Error::Failure("no location in time".to_owned()))??;
-    let (_, at): (OwnedObjectPath, OwnedObjectPath) = signal.body().deserialize()?;
-    let props = dbus::get_all(
-        conn,
-        GEOCLUE,
-        at.as_str(),
-        "org.freedesktop.GeoClue2.Location",
-    )
-    .await?;
+    let result = async {
+        let signal = tokio::time::timeout(LOCATE_WAIT, updates.next())
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| zbus::Error::Failure("no location in time".to_owned()))??;
+        let (_, at): (OwnedObjectPath, OwnedObjectPath) = signal.body().deserialize()?;
+        let props = dbus::get_all(
+            conn,
+            GEOCLUE,
+            at.as_str(),
+            "org.freedesktop.GeoClue2.Location",
+        )
+        .await?;
+        match (
+            dbus::double(&props, "Latitude"),
+            dbus::double(&props, "Longitude"),
+        ) {
+            (Some(latitude), Some(longitude)) => Ok((latitude, longitude)),
+            _ => Err(zbus::Error::Failure("no coordinates".to_owned())),
+        }
+    }
+    .await;
     let stopped: zbus::Result<()> = dbus::call(conn, GEOCLUE, path, CLIENT, "Stop", &()).await;
     if let Err(err) = stopped {
         debug!(%err, "stopping the location client");
     }
-    match (
-        dbus::double(&props, "Latitude"),
-        dbus::double(&props, "Longitude"),
-    ) {
-        (Some(latitude), Some(longitude)) => Ok((latitude, longitude)),
-        _ => Err(zbus::Error::Failure("no coordinates".to_owned())),
-    }
+    result
 }
 
 pub(crate) async fn run(conn: Connection, mut commands: mpsc::Receiver<Command>, sink: Sink) {

@@ -1,8 +1,6 @@
 //! The Shortcuts page: category filter, search, add/edit modal state,
 //! key recording, conflict resolution, and Reset All confirmation.
 
-use kdl::KdlDocument;
-
 use crate::keys::KeyPress;
 use crate::niri::binds::default_binds;
 use crate::niri::shortcuts::{
@@ -124,7 +122,7 @@ pub enum ShortcutMsg {
 
 /// Extract the shell command string from `spawn-sh "..."` if present.
 fn extract_spawn_sh(action: &str) -> Option<String> {
-    let doc = KdlDocument::parse_v1(action).ok()?;
+    let doc = crate::niri::parse_kdl(action).ok()?;
     let node = doc.nodes().first()?;
     if node.name().value() != "spawn-sh" {
         return None;

@@ -264,10 +264,14 @@ impl Environment {
     }
 
     pub fn has_program(&self, program: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt as _;
+        let is_exec = |p: &Path| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        };
         if program.contains('/') {
-            Path::new(program).exists()
+            is_exec(Path::new(program))
         } else {
-            self.path.iter().any(|dir| dir.join(program).exists())
+            self.path.iter().any(|dir| is_exec(&dir.join(program)))
         }
     }
 
@@ -332,8 +336,9 @@ pub fn parse(id: &str, text: &str, env: &Environment) -> Option<App> {
     if get("TryExec").is_some_and(|program| !env.has_program(&program)) {
         return None;
     }
-    let exec = parse_exec(&get("Exec")?);
-    if exec.is_empty() {
+    let dbus = flag("DBusActivatable");
+    let exec = get("Exec").map(|raw| parse_exec(&raw)).unwrap_or_default();
+    if exec.is_empty() && !dbus {
         return None;
     }
     Some(App {
@@ -346,7 +351,7 @@ pub fn parse(id: &str, text: &str, env: &Environment) -> Option<App> {
         exec,
         terminal: flag("Terminal"),
         path: get("Path"),
-        dbus: flag("DBusActivatable"),
+        dbus,
         wm_class: get("StartupWMClass"),
         mime_types: get("MimeType").map_or_else(Vec::new, list),
         actions: get("Actions")

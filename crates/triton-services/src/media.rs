@@ -40,7 +40,9 @@ fn percent_decode(text: &str) -> String {
 
 /// Only local covers are shown; the shell does not fetch from the network.
 fn art_path(url: &str) -> Option<String> {
-    url.strip_prefix("file://").map(percent_decode)
+    let rest = url.strip_prefix("file://")?;
+    let path = rest.strip_prefix("localhost").unwrap_or(rest);
+    path.starts_with('/').then(|| percent_decode(path))
 }
 
 fn artists(metadata: &Props) -> String {
@@ -80,6 +82,11 @@ fn player(id: &str, identity: Option<String>, props: &Props) -> MediaPlayer {
             .unwrap_or(0),
         length_us: dbus::int64(&metadata, "mpris:length")
             .and_then(|p| u64::try_from(p).ok())
+            .or_else(|| {
+                metadata
+                    .get("mpris:length")
+                    .and_then(|v| v.downcast_ref::<u64>().ok())
+            })
             .unwrap_or(0),
         shuffle: props
             .get("Shuffle")
@@ -203,19 +210,27 @@ async fn run_command(conn: &Connection, command: Command) -> zbus::Result<()> {
 pub(crate) async fn seek(conn: &Connection, id: &str, position_us: u64) -> zbus::Result<()> {
     let props = dbus::get_all(conn, id, PATH, PLAYER).await?;
     let metadata = metadata(&props);
-    let Some(track) = dbus::object_path(&metadata, "mpris:trackid") else {
-        return Ok(());
-    };
-    let track = OwnedObjectPath::try_from(track)?;
-    conn.call_method(
-        Some(id),
-        PATH,
-        Some(PLAYER),
-        "SetPosition",
-        &(&track, i64::try_from(position_us).unwrap_or(i64::MAX)),
-    )
-    .await
-    .map(drop)
+    if let Some(track) = dbus::object_path(&metadata, "mpris:trackid")
+        && let Ok(track) = OwnedObjectPath::try_from(track)
+    {
+        return conn
+            .call_method(
+                Some(id),
+                PATH,
+                Some(PLAYER),
+                "SetPosition",
+                &(&track, i64::try_from(position_us).unwrap_or(i64::MAX)),
+            )
+            .await
+            .map(drop);
+    }
+    // Fallback to relative `Seek(offset)` when `mpris:trackid` is absent.
+    let current = dbus::int64(&props, "Position").unwrap_or(0);
+    let target = i64::try_from(position_us).unwrap_or(i64::MAX);
+    let offset = target.saturating_sub(current);
+    conn.call_method(Some(id), PATH, Some(PLAYER), "Seek", &(offset,))
+        .await
+        .map(drop)
 }
 
 pub(crate) async fn run(conn: Connection, mut commands: mpsc::Receiver<Command>, sink: Sink) {

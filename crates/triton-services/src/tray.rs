@@ -66,14 +66,19 @@ impl Watcher {
         #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        // Either a bus name, or the object path on the caller's connection.
-        let address = if service.starts_with('/') {
+        // Either a bus name, an object path on the caller's connection, or an
+        // empty string (legacy clients expecting the caller's unique name + default path).
+        let address = if service.is_empty() || service.starts_with('/') {
             let Some(sender) = header.sender() else {
                 return Err(zbus::fdo::Error::Failed("no sender".to_owned()));
             };
             Address {
                 name: sender.to_string(),
-                path: service,
+                path: if service.is_empty() {
+                    ITEM_PATH.to_owned()
+                } else {
+                    service
+                },
             }
         } else {
             Address {
@@ -96,8 +101,14 @@ impl Watcher {
         Ok(())
     }
 
-    fn register_status_notifier_host(&self, service: &str) {
+    async fn register_status_notifier_host(
+        &self,
+        service: &str,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
         debug!(service, "another tray host registered");
+        let _ = Self::status_notifier_host_registered(&emitter).await;
+        Ok(())
     }
 
     #[zbus(property)]
@@ -126,6 +137,9 @@ impl Watcher {
         emitter: &SignalEmitter<'_>,
         service: &str,
     ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn status_notifier_host_registered(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
 /// `(width, height, ARGB32 in network byte order)`.

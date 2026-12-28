@@ -127,6 +127,7 @@ struct Incoming {
 struct State {
     ext_manager: Option<ExtDataControlManagerV1>,
     wlr_manager: Option<ZwlrDataControlManagerV1>,
+    seat_global: Option<u32>,
     seat: Option<wl_seat::WlSeat>,
     device: Option<DataDevice>,
     /// Each live offer, with the types it announced. An offer leaves here
@@ -254,20 +255,29 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &Connection,
         queue: &QueueHandle<Self>,
     ) {
-        let wl_registry::Event::Global {
-            name, interface, ..
-        } = event
-        else {
-            return;
-        };
-        if interface == wl_seat::WlSeat::interface().name && state.seat.is_none() {
-            state.seat = Some(registry.bind(name, 1, queue, ()));
-        } else if interface == ExtDataControlManagerV1::interface().name {
-            state.ext_manager = Some(registry.bind(name, 1, queue, ()));
-        } else if interface == ZwlrDataControlManagerV1::interface().name {
-            state.wlr_manager = Some(registry.bind(name, 1, queue, ()));
-        } else if interface == ZwpVirtualKeyboardManagerV1::interface().name {
-            state.keyboards = Some(registry.bind(name, 1, queue, ()));
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => {
+                if interface == wl_seat::WlSeat::interface().name && state.seat.is_none() {
+                    state.seat_global = Some(name);
+                    state.seat = Some(registry.bind(name, 1, queue, ()));
+                } else if interface == ExtDataControlManagerV1::interface().name {
+                    state.ext_manager = Some(registry.bind(name, 1, queue, ()));
+                } else if interface == ZwlrDataControlManagerV1::interface().name {
+                    state.wlr_manager = Some(registry.bind(name, version.min(2), queue, ()));
+                } else if interface == ZwpVirtualKeyboardManagerV1::interface().name {
+                    state.keyboards = Some(registry.bind(name, 1, queue, ()));
+                }
+            }
+            wl_registry::Event::GlobalRemove { name } if state.seat_global == Some(name) => {
+                state.seat_global = None;
+                state.seat = None;
+                state.finish_device();
+            }
+            _ => {}
         }
     }
 }

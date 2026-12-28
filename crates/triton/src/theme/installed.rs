@@ -123,6 +123,32 @@ pub fn write_gtk_icon_theme(config: &Path, name: &str) -> bool {
     written
 }
 
+/// Set the cursor theme and size in GTK's `settings.ini` files and
+/// `~/.icons/default/index.theme` (for XWayland / Qt / non-gsettings apps).
+pub fn write_gtk_cursor(config: &Path, theme: &str, size: u8) -> bool {
+    let mut written = true;
+    let size_str = size.to_string();
+    for version in ["gtk-3.0", "gtk-4.0"] {
+        let path = config.join(version).join("settings.ini");
+        let held = std::fs::read_to_string(&path).unwrap_or_default();
+        let new = with_key(&held, "gtk-cursor-theme-name", theme);
+        let new = with_key(&new, "gtk-cursor-theme-size", &size_str);
+        if let Err((_, path, err)) = atomic_write(&path, &new, "settings.ini") {
+            warn!(%err, path = %path.display(), "failed to set GTK cursor settings");
+            written = false;
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let path = std::path::PathBuf::from(home).join(".icons/default/index.theme");
+        let content = format!("[Icon Theme]\nInherits={theme}\n");
+        if let Err((_, path, err)) = atomic_write(&path, &content, "index.theme") {
+            warn!(%err, path = %path.display(), "failed to write ~/.icons/default/index.theme");
+            written = false;
+        }
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

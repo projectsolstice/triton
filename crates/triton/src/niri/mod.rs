@@ -23,6 +23,11 @@ pub mod window_rules;
 
 use std::path::Path;
 
+/// Parse a KDL document accepting both KDL v2 (niri 25.08+ default) and KDL v1.
+pub(crate) fn parse_kdl(text: &str) -> Result<kdl::KdlDocument, kdl::KdlError> {
+    kdl::KdlDocument::parse(text).or_else(|_| kdl::KdlDocument::parse_v1(text))
+}
+
 /// What niri's config says, as Settings shows it: read together, off the
 /// event loop, in order with Triton's own writes to it.
 #[derive(Debug)]

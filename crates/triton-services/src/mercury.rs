@@ -397,17 +397,20 @@ pub async fn finish_oobe(req: OobeFinishRequest) -> Result<OobeFinishResult, Str
     }
 }
 
+/// Read UEFI SecureBoot directly from efivarfs (4-byte attributes + 1-byte value).
+fn read_secure_boot_efivar() -> Option<bool> {
+    let data =
+        std::fs::read("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+            .ok()?;
+    data.get(4).map(|&b| b == 1)
+}
+
 pub async fn probe_capabilities() -> SystemCapabilities {
-    let (luks, secure_boot) = tokio::join!(
-        Command::new("lsblk")
-            .args(["-nrpo", "FSTYPE"])
-            .env("LC_ALL", "C")
-            .output(),
-        Command::new("mokutil")
-            .arg("--sb-state")
-            .env("LC_ALL", "C")
-            .output(),
-    );
+    let luks = Command::new("lsblk")
+        .args(["-nrpo", "FSTYPE"])
+        .env("LC_ALL", "C")
+        .output()
+        .await;
     let reports = |output: std::io::Result<std::process::Output>, value: &str| {
         output.is_ok_and(|output| {
             output.status.success()
@@ -416,11 +419,22 @@ pub async fn probe_capabilities() -> SystemCapabilities {
                     .any(|line| line.trim() == value)
         })
     };
+    let secure_boot_enabled = match read_secure_boot_efivar() {
+        Some(enabled) => enabled,
+        None => reports(
+            Command::new("mokutil")
+                .arg("--sb-state")
+                .env("LC_ALL", "C")
+                .output()
+                .await,
+            "SecureBoot enabled",
+        ),
+    };
     SystemCapabilities {
         has_tpm2: Path::new("/dev/tpmrm0").exists(),
         has_luks_root: reports(luks, "crypto_LUKS"),
         is_uefi: Path::new("/sys/firmware/efi").is_dir(),
-        secure_boot_enabled: reports(secure_boot, "SecureBoot enabled"),
+        secure_boot_enabled,
     }
 }
 

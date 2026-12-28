@@ -156,7 +156,10 @@ impl TritonShell {
             open.list = None;
         }
         self.state.catalog.locales.language = language;
-        self.state.catalog.locales.formats = formats;
+        self.state.catalog.locales.formats = formats.clone();
+        if let Some(start) = crate::locale::week_start_for(Some(&formats)) {
+            self.state.week_start = start;
+        }
         self.save_locales(now)
     }
 

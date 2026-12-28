@@ -1,7 +1,6 @@
 //! `triton/outputs.kdl`: the screens' `output` blocks, written for niri to
 //! set them up when it starts.
 
-use kdl::KdlDocument;
 use tracing::warn;
 
 use super::files::{node_block, quoted};
@@ -41,7 +40,7 @@ fn block(display: &Display) -> String {
 /// The `output` blocks of `text`, each with the name it is for. A file
 /// niri could not read either keeps nothing.
 fn blocks(text: &str) -> Vec<(String, String)> {
-    let doc = match KdlDocument::parse_v1(text) {
+    let doc = match crate::niri::parse_kdl(text) {
         Ok(doc) => doc,
         Err(err) => {
             warn!(%err, "outputs.kdl does not parse; the screens that are away are forgotten");

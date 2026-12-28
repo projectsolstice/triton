@@ -485,8 +485,13 @@ impl TritonShell {
             "Could not give apps the new colors",
             work,
         );
-        // GTK 3 only reads the shell's colours through adw-gtk3.
-        if cfg.apply_gsettings && Path::new("/usr/share/themes/adw-gtk3").is_dir() {
+        // GTK 3 only reads the shell's colours through adw-gtk3. Search XDG
+        // data dirs (not just `/usr/share/themes`) so Nix/Kuiper/user installs work.
+        let has_adw_gtk3 = triton_services::xdg::data_home()
+            .into_iter()
+            .chain(triton_services::xdg::data_dirs())
+            .any(|dir| dir.join("themes/adw-gtk3").is_dir());
+        if cfg.apply_gsettings && has_adw_gtk3 {
             let theme = match self.state.theme.variant {
                 Variant::Dark => "adw-gtk3-dark",
                 Variant::Light => "adw-gtk3",

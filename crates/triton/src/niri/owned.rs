@@ -17,7 +17,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kdl::KdlDocument;
 use thiserror::Error;
 use triton_design::color::{Scheme, Variant};
 
@@ -215,7 +214,7 @@ pub fn read_cursor(config_dir: &Path) -> (String, u8) {
         }
     });
     let text = fs::read_to_string(&ours).unwrap_or_default();
-    if let Ok(doc) = KdlDocument::parse_v1(&text) {
+    if let Ok(doc) = crate::niri::parse_kdl(&text) {
         doc.nodes().iter().for_each(take);
     }
     cursor
@@ -236,7 +235,7 @@ fn update_settings_section(
     let path = owned.join("settings.kdl");
     let existing = fs::read_to_string(&path).unwrap_or_default();
     let mut out = String::from(GENERATED_HEADER);
-    if let Ok(doc) = KdlDocument::parse_v1(&existing) {
+    if let Ok(doc) = crate::niri::parse_kdl(&existing) {
         for node in doc.nodes() {
             if !replace_nodes.contains(&node.name().value()) {
                 out.push_str(&files::node_block(node, 0));
@@ -272,7 +271,7 @@ pub fn write_outputs(config_dir: &Path, displays: &[Display]) -> Result<(), Niri
     let existing = fs::read_to_string(&path).unwrap_or_default();
     let mut kept_outputs = String::new();
     let mut other = String::from(GENERATED_HEADER);
-    if let Ok(doc) = KdlDocument::parse_v1(&existing) {
+    if let Ok(doc) = crate::niri::parse_kdl(&existing) {
         for node in doc.nodes() {
             if node.name().value() == "output" {
                 kept_outputs.push_str(&files::node_block(node, 0));

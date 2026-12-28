@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use kdl::{KdlDocument, KdlNode, KdlValue};
+use kdl::{KdlNode, KdlValue};
 use tracing::warn;
 
 /// What the walk comes across.
@@ -52,7 +52,7 @@ impl Walk<'_> {
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
-        match KdlDocument::parse_v1(&text) {
+        match crate::niri::parse_kdl(&text) {
             Ok(doc) => {
                 for node in doc.nodes() {
                     if node.name().value() != "include" {

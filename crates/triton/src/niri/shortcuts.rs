@@ -6,7 +6,7 @@ mod catalog;
 pub use catalog::{ActionSpec, NIRI_ACTIONS, TRITON_ACTIONS};
 use std::path::Path;
 
-use kdl::{KdlDocument, KdlNode, KdlValue};
+use kdl::{KdlNode, KdlValue};
 
 use triton_engine::Chord;
 
@@ -123,7 +123,7 @@ impl Bind {
 
     /// The first action's name and arguments.
     fn words(&self) -> Vec<String> {
-        let Ok(doc) = KdlDocument::parse_v1(&self.action) else {
+        let Ok(doc) = crate::niri::parse_kdl(&self.action) else {
             return Vec::new();
         };
         let Some(node) = doc.nodes().first() else {
@@ -389,7 +389,7 @@ pub(crate) fn section_binds(node: &KdlNode) -> impl Iterator<Item = Bind> {
 
 /// Parse all `binds { ... }` sections from a KDL document (e.g. `triton/binds.kdl`).
 pub fn parse_binds(text: &str) -> Result<Vec<Bind>, kdl::KdlError> {
-    let doc = KdlDocument::parse_v1(text)?;
+    let doc = crate::niri::parse_kdl(text)?;
     Ok(doc
         .nodes()
         .iter()
@@ -414,7 +414,7 @@ fn strip_markup(title: &str) -> String {
 
 /// Whether niri could read `action` as what goes inside a bind's braces.
 pub fn is_one_action(action: &str) -> bool {
-    KdlDocument::parse_v1(action).is_ok_and(|doc| doc.nodes().len() == 1)
+    crate::niri::parse_kdl(action).is_ok_and(|doc| doc.nodes().len() == 1)
 }
 
 // ── Direct-edit helpers ──────────────────────────────────────────────────────

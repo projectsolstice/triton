@@ -14,13 +14,20 @@ use smithay_client_toolkit::data_device_manager::data_source::DataSourceHandler;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::primary_selection::device::PrimarySelectionDeviceHandler;
+use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSourceHandler;
 use smithay_client_toolkit::reexports::client::protocol::{
     wl_data_device, wl_data_device_manager::DndAction, wl_data_source, wl_keyboard, wl_output,
-    wl_pointer, wl_seat, wl_surface,
+    wl_pointer, wl_seat, wl_surface, wl_touch,
 };
 use smithay_client_toolkit::reexports::client::{Connection, Proxy as _, QueueHandle};
+use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+};
+use smithay_client_toolkit::reexports::protocols::wp::idle_inhibit::zv1::client::{
+    zwp_idle_inhibit_manager_v1::{self, ZwpIdleInhibitManagerV1},
+    zwp_idle_inhibitor_v1::{self, ZwpIdleInhibitorV1},
 };
 use smithay_client_toolkit::reexports::protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::{self, ZwpKeyboardShortcutsInhibitManagerV1},
@@ -29,6 +36,10 @@ use smithay_client_toolkit::reexports::protocols::wp::keyboard_shortcuts_inhibit
 use smithay_client_toolkit::reexports::protocols::wp::pointer_constraints::zv1::client::{
     zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
     zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1},
+};
+use smithay_client_toolkit::reexports::protocols::wp::primary_selection::zv1::client::{
+    zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+    zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
 };
 use smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::{self, ZwpRelativePointerManagerV1},
@@ -56,6 +67,7 @@ use smithay_client_toolkit::seat::keyboard::{
 use smithay_client_toolkit::seat::pointer::{
     AxisScroll, PointerEvent, PointerEventKind, PointerHandler,
 };
+use smithay_client_toolkit::seat::touch::TouchHandler;
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -68,10 +80,11 @@ use xkbcommon::xkb;
 
 use crate::ui::{Chord, InputEvent, RawInputEvent};
 
-use super::dnd::{URI_LIST_MIME, read_uri_list};
+use super::dnd::{self, URI_LIST_MIME};
 use super::keys::map_keysym;
 use super::{
-    FileDropEvent, Role, Runtime, ShellApp, SurfaceTag, queue_frame, redraw, to_modifiers,
+    FileDropEvent, Role, Runtime, ShellApp, SurfaceKind, SurfaceTag, TouchPoint, queue_frame,
+    read_pipe_bounded, redraw, to_modifiers,
 };
 
 // ── SCTK Handler Implementations ─────────────────────────────────────────────
@@ -240,7 +253,13 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
             && !self.data_devices.iter().any(|(s, _)| s == &seat)
         {
             let dd = mgr.get_data_device(qh, &seat);
-            self.data_devices.push((seat, dd));
+            self.data_devices.push((seat.clone(), dd));
+        }
+        if let Some(mgr) = &self.primary_selection_manager
+            && !self.primary_devices.iter().any(|(s, _)| s == &seat)
+        {
+            let pd = mgr.get_selection_device(qh, &seat);
+            self.primary_devices.push((seat, pd));
         }
     }
 
@@ -256,6 +275,12 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
         {
             let dd = mgr.get_data_device(qh, &seat);
             self.data_devices.push((seat.clone(), dd));
+        }
+        if let Some(mgr) = &self.primary_selection_manager
+            && !self.primary_devices.iter().any(|(s, _)| s == &seat)
+        {
+            let pd = mgr.get_selection_device(qh, &seat);
+            self.primary_devices.push((seat.clone(), pd));
         }
         match capability {
             Capability::Keyboard if self.keyboard.is_none() => {
@@ -285,6 +310,14 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
                         self.cursor_shape_device = Some(mgr.get_pointer(&ptr, qh, GlobalData));
                     }
                     self.pointer = Some(ptr);
+                }
+            }
+            Capability::Touch if self.touch.is_none() => {
+                if self.seat.is_none() {
+                    self.seat = Some(seat.clone());
+                }
+                if let Ok(touch) = self.seat_state.get_touch(qh, &seat) {
+                    self.touch = Some(touch);
                 }
             }
             _ => {}
@@ -324,8 +357,11 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
                     input.destroy();
                 }
                 self.ime_commit = None;
+                self.ime_preedit = None;
+                self.ime_delete_surrounding = None;
                 self.ime_entered = false;
                 self.ime_caret = None;
+                self.ime_sensitive = false;
                 self.keyboard_surface = None;
                 self.report_modifiers_on_enter = false;
                 self.modifiers = XkbModifiers::default();
@@ -360,11 +396,22 @@ impl<A: ShellApp> SeatHandler for Runtime<A> {
                     pointer.release();
                 }
             }
+            Capability::Touch => {
+                self.touch_points.clear();
+                if let Some(touch) = self.touch.take()
+                    && touch.version() >= 3
+                {
+                    touch.release();
+                }
+            }
             _ => {}
         }
     }
 
     fn remove_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if let Some(pos) = self.primary_devices.iter().position(|(s, _)| s == &seat) {
+            self.primary_devices.swap_remove(pos);
+        }
         if let Some(pos) = self.data_devices.iter().position(|(s, _)| s == &seat) {
             let (_, dd) = self.data_devices.swap_remove(pos);
             let dd_id = dd.inner().id();
@@ -668,11 +715,19 @@ impl<A: ShellApp> PointerHandler for Runtime<A> {
                     if locked_here {
                         false
                     } else {
-                        self.dispatch_ui_event_deferred(
+                        let dirty = self.dispatch_ui_event_deferred(
                             id,
                             &InputEvent::PointerDown { x, y, button },
                             qh,
-                        )
+                        );
+                        // Middle-click (Linux `BTN_MIDDLE` = 0x112) pastes from
+                        // Wayland primary selection when a text field is focused.
+                        if button == 0x112
+                            && self.hosts.get(&id).is_some_and(|h| h.built.caret.is_some())
+                        {
+                            self.request_primary_paste(id);
+                        }
+                        dirty
                     }
                 }
                 PointerEventKind::Release { button, .. } => {
@@ -910,10 +965,262 @@ impl<A: ShellApp> BackgroundEffectHandler for Runtime<A> {
     }
 
     fn update_capabilities(&mut self) {
+        let caps = self.effect_state.capabilities();
+        self.blur_supported =
+            caps.is_none_or(|c| c.contains(ext_background_effect_manager_v1::Capability::Blur));
         tracing::debug!(
-            caps = ?self.effect_state.capabilities(),
+            caps = ?caps,
+            blur_supported = self.blur_supported,
             "updated ext-background-effect-v1 capabilities"
         );
+    }
+}
+
+impl<A: ShellApp> Dispatch2<ZwpIdleInhibitManagerV1, Runtime<A>> for GlobalData {
+    fn event(
+        &self,
+        _: &mut Runtime<A>,
+        _: &ZwpIdleInhibitManagerV1,
+        _: zwp_idle_inhibit_manager_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<Runtime<A>>,
+    ) {
+    }
+}
+
+impl<A: ShellApp> Dispatch2<ZwpIdleInhibitorV1, Runtime<A>> for GlobalData {
+    fn event(
+        &self,
+        _: &mut Runtime<A>,
+        _: &ZwpIdleInhibitorV1,
+        _: zwp_idle_inhibitor_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<Runtime<A>>,
+    ) {
+    }
+}
+
+impl<A: ShellApp> TouchHandler for Runtime<A> {
+    fn down(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        serial: u32,
+        _time: u32,
+        surface: wl_surface::WlSurface,
+        touch_id: i32,
+        position: (f64, f64),
+    ) {
+        let Some(id) = self.surface_id_for_wl(&surface) else {
+            return;
+        };
+        self.last_input = Some((serial, surface));
+        let pos = (position.0 as f32, position.1 as f32);
+        let is_primary = self.touch_points.is_empty();
+        self.touch_points.insert(
+            touch_id,
+            TouchPoint {
+                surface: id,
+                start: pos,
+                last: pos,
+                dragging: false,
+            },
+        );
+        if is_primary {
+            let mut dirty = self.dispatch_ui_event_deferred(
+                id,
+                &InputEvent::PointerMove { x: pos.0, y: pos.1 },
+                qh,
+            );
+            dirty |= self.dispatch_ui_event_deferred(
+                id,
+                &InputEvent::PointerDown {
+                    x: pos.0,
+                    y: pos.1,
+                    button: 0x110, // BTN_LEFT
+                },
+                qh,
+            );
+            if dirty {
+                self.present(id, qh);
+            }
+        }
+    }
+
+    fn up(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        _serial: u32,
+        _time: u32,
+        touch_id: i32,
+    ) {
+        let Some(pt) = self.touch_points.remove(&touch_id) else {
+            return;
+        };
+        let dirty = if pt.dragging {
+            self.dispatch_ui_event_deferred(
+                pt.surface,
+                &InputEvent::ScrollStop {
+                    x: pt.last.0,
+                    y: pt.last.1,
+                    horizontal: true,
+                    vertical: true,
+                },
+                qh,
+            )
+        } else {
+            self.dispatch_ui_event_deferred(
+                pt.surface,
+                &InputEvent::PointerUp {
+                    x: pt.last.0,
+                    y: pt.last.1,
+                    button: 0x110, // BTN_LEFT
+                },
+                qh,
+            )
+        };
+        if dirty {
+            self.present(pt.surface, qh);
+        }
+    }
+
+    fn motion(
+        &mut self,
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        _time: u32,
+        touch_id: i32,
+        position: (f64, f64),
+    ) {
+        const DRAG_THRESHOLD: f32 = 8.0;
+        let pos = (position.0 as f32, position.1 as f32);
+        let Some(pt) = self.touch_points.get_mut(&touch_id) else {
+            return;
+        };
+        let dx = pt.last.0 - pos.0;
+        let dy = pt.last.1 - pos.1;
+        let dist_sq = (pos.0 - pt.start.0).powi(2) + (pos.1 - pt.start.1).powi(2);
+        let became_drag = !pt.dragging && dist_sq >= DRAG_THRESHOLD * DRAG_THRESHOLD;
+        if became_drag {
+            pt.dragging = true;
+        }
+        pt.last = pos;
+        let surface = pt.surface;
+        let dragging = pt.dragging;
+
+        let mut dirty = false;
+        if became_drag {
+            // Cancel the initial synthetic press so dragging doesn't trigger a click.
+            dirty |= self.dispatch_ui_event_deferred(surface, &InputEvent::PointerLeave, qh);
+        }
+        if dragging {
+            dirty |= self.dispatch_ui_event_deferred(
+                surface,
+                &InputEvent::TouchpadScroll {
+                    x: pos.0,
+                    y: pos.1,
+                    delta_x: dx,
+                    delta_y: dy,
+                },
+                qh,
+            );
+        } else {
+            dirty |= self.dispatch_ui_event_deferred(
+                surface,
+                &InputEvent::PointerMove { x: pos.0, y: pos.1 },
+                qh,
+            );
+        }
+        if dirty {
+            self.present(surface, qh);
+        }
+    }
+
+    fn shape(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        _id: i32,
+        _major: f64,
+        _minor: f64,
+    ) {
+    }
+
+    fn orientation(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        _id: i32,
+        _orientation: f64,
+    ) {
+    }
+
+    fn cancel(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, _touch: &wl_touch::WlTouch) {
+        let surfaces: Vec<A::SurfaceId> =
+            self.touch_points.drain().map(|(_, p)| p.surface).collect();
+        for surface in surfaces {
+            if self.dispatch_ui_event_deferred(surface, &InputEvent::PointerLeave, qh) {
+                self.present(surface, qh);
+            }
+        }
+    }
+}
+
+impl<A: ShellApp> PrimarySelectionDeviceHandler for Runtime<A> {
+    fn selection(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _primary_selection_device: &ZwpPrimarySelectionDeviceV1,
+    ) {
+    }
+}
+
+impl<A: ShellApp> PrimarySelectionSourceHandler for Runtime<A> {
+    fn send_request(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        source: &ZwpPrimarySelectionSourceV1,
+        _mime: String,
+        mut fd: WritePipe,
+    ) {
+        let Some((active, text)) = &self.primary_source else {
+            return;
+        };
+        if active.inner() != source {
+            return;
+        }
+        let payload = text.clone().into_bytes();
+        if let Err(err) = std::thread::Builder::new()
+            .name("triton-primary-write".into())
+            .spawn(move || {
+                let _ = fd.write_all(&payload);
+            })
+        {
+            tracing::warn!(%err, "failed to spawn primary selection writer thread");
+        }
+    }
+
+    fn cancelled(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        source: &ZwpPrimarySelectionSourceV1,
+    ) {
+        if self
+            .primary_source
+            .as_ref()
+            .is_some_and(|(active, _)| active.inner() == source)
+        {
+            self.primary_source = None;
+        }
     }
 }
 
@@ -1061,29 +1368,36 @@ impl<A: ShellApp> Runtime<A> {
         let Some(input) = self.text_input.as_ref().filter(|_| self.ime_entered) else {
             return;
         };
-        let caret = self
-            .keyboard_surface
-            .and_then(|id| self.hosts.get(&id))
-            .and_then(|host| host.built.caret)
-            .map(|r| {
-                [
-                    r.x.floor() as i32,
-                    r.y.floor() as i32,
-                    r.w.ceil().max(1.0) as i32,
-                    r.h.ceil().max(1.0) as i32,
-                ]
-            });
-        if caret == self.ime_caret {
+        let host = self.keyboard_surface.and_then(|id| self.hosts.get(&id));
+        let sensitive = host.is_some_and(|h| matches!(h.spec.kind, SurfaceKind::Lock));
+        let caret = host.and_then(|h| h.built.caret).map(|r| {
+            [
+                r.x.floor() as i32,
+                r.y.floor() as i32,
+                r.w.ceil().max(1.0) as i32,
+                r.h.ceil().max(1.0) as i32,
+            ]
+        });
+        if caret == self.ime_caret && sensitive == self.ime_sensitive {
             return;
         }
         match caret {
             Some([x, y, w, h]) => {
-                if self.ime_caret.is_none() {
-                    input.enable();
-                    input.set_content_type(
-                        zwp_text_input_v3::ContentHint::None,
-                        zwp_text_input_v3::ContentPurpose::Normal,
-                    );
+                if self.ime_caret.is_none() || sensitive != self.ime_sensitive {
+                    if self.ime_caret.is_none() {
+                        input.enable();
+                    }
+                    if sensitive {
+                        input.set_content_type(
+                            zwp_text_input_v3::ContentHint::SensitiveData,
+                            zwp_text_input_v3::ContentPurpose::Password,
+                        );
+                    } else {
+                        input.set_content_type(
+                            zwp_text_input_v3::ContentHint::None,
+                            zwp_text_input_v3::ContentPurpose::Normal,
+                        );
+                    }
                 }
                 input.set_cursor_rectangle(x, y, w, h);
             }
@@ -1091,12 +1405,12 @@ impl<A: ShellApp> Runtime<A> {
         }
         input.commit();
         self.ime_caret = caret;
+        self.ime_sensitive = sensitive;
     }
 }
 
 /// An input method types into whichever surface has the keyboard, while a
 /// text field there has focus: its committed text arrives as typed text.
-/// What it is still composing is not drawn.
 impl<A: ShellApp> Dispatch2<ZwpTextInputV3, Runtime<A>> for GlobalData {
     fn event(
         &self,
@@ -1110,6 +1424,7 @@ impl<A: ShellApp> Dispatch2<ZwpTextInputV3, Runtime<A>> for GlobalData {
             zwp_text_input_v3::Event::Enter { .. } => {
                 rt.ime_entered = true;
                 rt.ime_caret = None;
+                rt.ime_sensitive = false;
                 rt.sync_text_input();
             }
             zwp_text_input_v3::Event::Leave { .. } => {
@@ -1119,13 +1434,55 @@ impl<A: ShellApp> Dispatch2<ZwpTextInputV3, Runtime<A>> for GlobalData {
                 }
                 rt.ime_entered = false;
                 rt.ime_commit = None;
+                rt.ime_preedit = None;
+                rt.ime_delete_surrounding = None;
+                rt.ime_sensitive = false;
+            }
+            zwp_text_input_v3::Event::PreeditString { text, .. } => {
+                rt.ime_preedit = text.filter(|t| !t.is_empty());
             }
             zwp_text_input_v3::Event::CommitString { text } => rt.ime_commit = text,
+            zwp_text_input_v3::Event::DeleteSurroundingText {
+                before_length,
+                after_length,
+            } => {
+                rt.ime_delete_surrounding = Some((before_length, after_length));
+            }
             zwp_text_input_v3::Event::Done { .. } => {
-                let Some(text) = rt.ime_commit.take().filter(|t| !t.is_empty()) else {
+                let Some(id) = rt.keyboard_surface else {
+                    rt.ime_commit = None;
+                    rt.ime_delete_surrounding = None;
                     return;
                 };
-                let Some(id) = rt.keyboard_surface else {
+                let mods = crate::ui::Modifiers {
+                    caps_lock: rt.modifiers.caps_lock,
+                    ..crate::ui::Modifiers::default()
+                };
+                if let Some((before, after)) = rt.ime_delete_surrounding.take() {
+                    for _ in 0..before.min(64) {
+                        rt.dispatch_ui_event(
+                            id,
+                            &InputEvent::KeyDown {
+                                key: crate::ui::Key::BackSpace,
+                                utf8: None,
+                                modifiers: mods,
+                            },
+                            qh,
+                        );
+                    }
+                    for _ in 0..after.min(64) {
+                        rt.dispatch_ui_event(
+                            id,
+                            &InputEvent::KeyDown {
+                                key: crate::ui::Key::Delete,
+                                utf8: None,
+                                modifiers: mods,
+                            },
+                            qh,
+                        );
+                    }
+                }
+                let Some(text) = rt.ime_commit.take().filter(|t| !t.is_empty()) else {
                     return;
                 };
                 let first = text.chars().next().unwrap_or(' ');
@@ -1133,10 +1490,7 @@ impl<A: ShellApp> Dispatch2<ZwpTextInputV3, Runtime<A>> for GlobalData {
                     key: crate::ui::Key::Char(first),
                     utf8: Some(text),
                     // Typed through the input method: no shortcut is meant.
-                    modifiers: crate::ui::Modifiers {
-                        caps_lock: rt.modifiers.caps_lock,
-                        ..crate::ui::Modifiers::default()
-                    },
+                    modifiers: mods,
                 };
                 rt.dispatch_ui_event(id, &ev, qh);
             }
@@ -1379,7 +1733,12 @@ impl<A: ShellApp> DataDeviceHandler for Runtime<A> {
                 if let Err(err) = std::thread::Builder::new()
                     .name("triton-dnd-read".into())
                     .spawn(move || {
-                        let result = read_uri_list(pipe);
+                        let result = read_pipe_bounded(
+                            pipe,
+                            dnd::MAX_DND_BYTES,
+                            std::time::Duration::from_secs(5),
+                        )
+                        .map(|buf| dnd::parse_uri_list(&String::from_utf8_lossy(&buf)));
                         let _ = tx.send((transfer_id, id, pos, result));
                     })
                 {

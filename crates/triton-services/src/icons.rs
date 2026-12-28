@@ -31,18 +31,24 @@ fn parse_index(text: &str) -> Index {
     let mut index = Index::default();
     let mut section = "";
     let mut listed: HashSet<&str> = HashSet::new();
-    let mut current: Option<Dir> = None;
+    let mut current: Option<(Dir, u32)> = None;
     let mut dirs = Vec::new();
     for line in text.lines().map(str::trim) {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            dirs.extend(current.take());
+            if let Some((mut dir, scale)) = current.take() {
+                dir.size = dir.size.saturating_mul(scale);
+                dirs.push(dir);
+            }
             section = name;
             if section != "Icon Theme" {
-                current = Some(Dir {
-                    path: section.to_owned(),
-                    size: 0,
-                    scalable: false,
-                });
+                current = Some((
+                    Dir {
+                        path: section.to_owned(),
+                        size: 0,
+                        scalable: false,
+                    },
+                    1u32,
+                ));
             }
             continue;
         }
@@ -60,22 +66,25 @@ fn parse_index(text: &str) -> Index {
                 }
                 _ => {}
             }
-        } else if let Some(dir) = &mut current {
+        } else if let Some((dir, scale)) = &mut current {
             match key {
                 "Size" => {
                     let size = value.parse().unwrap_or(0);
                     dir.size = dir.size.max(size);
                 }
                 "Scale" => {
-                    let scale: u32 = value.parse().unwrap_or(1);
-                    dir.size = dir.size.saturating_mul(scale.max(1));
+                    let parsed: u32 = value.parse().unwrap_or(1);
+                    *scale = parsed.max(1);
                 }
                 "Type" => dir.scalable = value == "Scalable",
                 _ => {}
             }
         }
     }
-    dirs.extend(current.take());
+    if let Some((mut dir, scale)) = current.take() {
+        dir.size = dir.size.saturating_mul(scale);
+        dirs.push(dir);
+    }
     index.dirs = dirs
         .into_iter()
         .filter(|d| listed.contains(d.path.as_str()))

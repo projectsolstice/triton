@@ -141,6 +141,33 @@ fn hint_bool(hints: &HashMap<String, OwnedVariant>, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn file_uri_to_path(raw: &str) -> String {
+    let Some(rest) = raw.strip_prefix("file://") else {
+        return raw.to_owned();
+    };
+    let encoded = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !encoded.starts_with('/') {
+        return raw.to_owned();
+    }
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escape = (bytes[i] == b'%')
+            .then(|| encoded.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(byte) = escape {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn image(hints: &HashMap<String, OwnedVariant>) -> Option<NotificationImage> {
     if let Some(pixels) = IMAGE_DATA
         .iter()
@@ -149,9 +176,7 @@ fn image(hints: &HashMap<String, OwnedVariant>) -> Option<NotificationImage> {
         return Some(pixels);
     }
     let path = IMAGE_PATH.iter().find_map(|name| hint_str(hints, name))?;
-    Some(NotificationImage::Named(
-        path.strip_prefix("file://").unwrap_or(&path).to_owned(),
-    ))
+    Some(NotificationImage::Named(file_uri_to_path(&path)))
 }
 
 /// Everything `Notify` received, turned into plain data.
@@ -168,10 +193,20 @@ struct Request {
 
 fn notification(id: u32, request: Request) -> Notification {
     let hints = &request.hints;
-    let urgency = match hints
-        .get("urgency")
-        .and_then(|v| v.downcast_ref::<u8>().ok())
-    {
+    let urgency = match hints.get("urgency").and_then(|v| {
+        v.downcast_ref::<u8>()
+            .ok()
+            .or_else(|| {
+                v.downcast_ref::<u32>()
+                    .ok()
+                    .and_then(|n| u8::try_from(n).ok())
+            })
+            .or_else(|| {
+                v.downcast_ref::<i32>()
+                    .ok()
+                    .and_then(|n| u8::try_from(n).ok())
+            })
+    }) {
         Some(0) => Urgency::Low,
         Some(2) => Urgency::Critical,
         _ => Urgency::Normal,
@@ -201,9 +236,10 @@ fn notification(id: u32, request: Request) -> Notification {
     Notification {
         id,
         app_name: truncate(request.app_name, MAX_SUMMARY),
-        app_icon: (!request.app_icon.is_empty()).then_some(request.app_icon),
+        app_icon: (!request.app_icon.is_empty()).then(|| file_uri_to_path(&request.app_icon)),
         desktop_entry: hint_str(hints, "desktop-entry"),
-        summary: truncate(plain_text(&request.summary), MAX_SUMMARY),
+        // Per the Desktop Notifications spec, `summary` is plain text (only `body` may contain markup).
+        summary: truncate(request.summary, MAX_SUMMARY),
         body: truncate(plain_text(&request.body), MAX_BODY),
         actions,
         default_action,

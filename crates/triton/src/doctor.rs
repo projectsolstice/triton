@@ -167,13 +167,28 @@ fn pam() -> Vec<Finding> {
 }
 
 fn portals(data_dirs: &[&Path]) -> Finding {
-    let has = |name: &str| {
+    let has_portal = |name: &str| {
         data_dirs
             .iter()
             .any(|dir| dir.join("xdg-desktop-portal/portals").join(name).is_file())
     };
-    match (has("gnome.portal"), has("gtk.portal")) {
-        (true, true) => finding(Level::Ok, "portals", "gnome and gtk"),
+    let has_portals_conf = triton_services::xdg::config_home()
+        .into_iter()
+        .chain(std::iter::once(std::path::PathBuf::from("/etc/xdg")))
+        .chain(data_dirs.iter().map(|d| d.to_path_buf()))
+        .any(|dir| {
+            let base = dir.join("xdg-desktop-portal");
+            base.join("niri-portals.conf").is_file() || base.join("portals.conf").is_file()
+        });
+    match (has_portal("gnome.portal"), has_portal("gtk.portal")) {
+        (true, true) if has_portals_conf => {
+            finding(Level::Ok, "portals", "gnome and gtk (portals.conf found)")
+        }
+        (true, true) => finding(
+            Level::Warn,
+            "portals",
+            "gnome and gtk installed, but no niri-portals.conf / portals.conf found",
+        ),
         (false, true) => finding(
             Level::Warn,
             "portals",
@@ -213,13 +228,24 @@ fn units() -> Vec<Finding> {
     } else {
         finding(Level::Warn, "unit", "triton.service is not enabled")
     }];
-    // Both would draw a bar and fight over notifications.
-    if enabled("dms.service") {
-        found.push(finding(
-            Level::Warn,
-            "unit",
-            "dms.service is enabled too: `systemctl --user mask dms.service`",
-        ));
+    // Any of these would draw a competing bar/daemon or fight over notifications/idle.
+    for unit in [
+        "dms.service",
+        "waybar.service",
+        "swaync.service",
+        "mako.service",
+        "dunst.service",
+        "swayidle.service",
+        "hypridle.service",
+        "ironbar.service",
+    ] {
+        if enabled(unit) {
+            found.push(finding(
+                Level::Warn,
+                "unit",
+                format!("{unit} is enabled too: `systemctl --user mask {unit}`"),
+            ));
+        }
     }
     found
 }

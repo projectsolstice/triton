@@ -259,13 +259,23 @@ where
 
 /// Open a URI (e.g. `https://...` or `mailto:...`) via `org.freedesktop.portal.OpenURI`.
 pub fn open_uri(uri: impl AsRef<str>) -> Result<(), PortalError> {
+    open_uri_with_options(uri, None, None)
+}
+
+/// Open a URI via `org.freedesktop.portal.OpenURI`, optionally supplying an
+/// `xdg-foreign-v2` `parent_window` handle and an `xdg-activation-v1` token.
+pub fn open_uri_with_options(
+    uri: impl AsRef<str>,
+    parent_window: Option<String>,
+    activation_token: Option<String>,
+) -> Result<(), PortalError> {
     let uri = uri.as_ref().to_owned();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .map_err(|e| PortalError::Runtime(e.to_string()))?;
-    rt.block_on(open_uri_async(uri))
+    rt.block_on(open_uri_async(uri, parent_window, activation_token))
 }
 
 /// Run [`open_uri`] on a one-shot background thread and deliver the mapped
@@ -282,13 +292,23 @@ where
 /// Reveal a file or open a directory in the user's file manager via
 /// `org.freedesktop.portal.OpenURI.OpenDirectory`.
 pub fn open_directory(path: impl AsRef<Path>) -> Result<(), PortalError> {
+    open_directory_with_options(path, None, None)
+}
+
+/// Open a directory via `org.freedesktop.portal.OpenURI.OpenDirectory`,
+/// optionally supplying a `parent_window` handle and an `activation_token`.
+pub fn open_directory_with_options(
+    path: impl AsRef<Path>,
+    parent_window: Option<String>,
+    activation_token: Option<String>,
+) -> Result<(), PortalError> {
     let path = path.as_ref().to_path_buf();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .map_err(|e| PortalError::Runtime(e.to_string()))?;
-    rt.block_on(open_directory_async(path))
+    rt.block_on(open_directory_async(path, parent_window, activation_token))
 }
 
 /// Run [`open_directory`] on a one-shot background thread and deliver the
@@ -483,22 +503,36 @@ where
     decode_portal_status(code)
 }
 
-async fn open_uri_async(uri: String) -> Result<(), PortalError> {
+async fn open_uri_async(
+    uri: String,
+    parent_window: Option<String>,
+    activation_token: Option<String>,
+) -> Result<(), PortalError> {
     await_portal_status(move |conn, token| async move {
         let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
             .await
             .map_err(|e| PortalError::Dbus(e.to_string()))?;
         let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
         opts.insert("handle_token", Variant::from(token.as_str()));
+        if let Some(ref act) = activation_token
+            && !act.is_empty()
+        {
+            opts.insert("activation_token", Variant::from(act.as_str()));
+        }
+        let parent = parent_window.as_deref().unwrap_or("");
         proxy
-            .call("OpenURI", &("", uri.as_str(), opts))
+            .call("OpenURI", &(parent, uri.as_str(), opts))
             .await
             .map_err(|e| PortalError::Dbus(e.to_string()))
     })
     .await
 }
 
-async fn open_directory_async(path: PathBuf) -> Result<(), PortalError> {
+async fn open_directory_async(
+    path: PathBuf,
+    parent_window: Option<String>,
+    activation_token: Option<String>,
+) -> Result<(), PortalError> {
     let file = File::open(&path).map_err(|e| PortalError::Runtime(e.to_string()))?;
     await_portal_status(move |conn, token| async move {
         let proxy = zbus::Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, OPEN_URI_IFACE)
@@ -506,9 +540,15 @@ async fn open_directory_async(path: PathBuf) -> Result<(), PortalError> {
             .map_err(|e| PortalError::Dbus(e.to_string()))?;
         let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
         opts.insert("handle_token", Variant::from(token.as_str()));
+        if let Some(ref act) = activation_token
+            && !act.is_empty()
+        {
+            opts.insert("activation_token", Variant::from(act.as_str()));
+        }
+        let parent = parent_window.as_deref().unwrap_or("");
         let fd = Fd::from(&file);
         proxy
-            .call("OpenDirectory", &("", fd, opts))
+            .call("OpenDirectory", &(parent, fd, opts))
             .await
             .map_err(|e| PortalError::Dbus(e.to_string()))
     })

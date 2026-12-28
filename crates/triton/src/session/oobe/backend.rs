@@ -43,12 +43,23 @@ pub(super) fn greetd_handoff(sock: &Path, username: &str, password: &Secret) -> 
     let env = [
         "XDG_SESSION_TYPE=wayland".to_owned(),
         "XDG_SESSION_DESKTOP=niri".to_owned(),
+        "XDG_CURRENT_DESKTOP=niri".to_owned(),
     ];
+    let niri_session = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("niri-session"))
+                .find(|p| p.is_file())
+        })
+        .map_or_else(
+            || "/usr/bin/niri-session".to_owned(),
+            |p| p.to_string_lossy().into_owned(),
+        );
     let cmd = vec![
         "systemd-cat".to_owned(),
         "-t".to_owned(),
         "triton-session".to_owned(),
-        "/usr/bin/niri-session".to_owned(),
+        niri_session,
     ];
     Greetd::connect(sock)
         .map_err(|err| err.to_string())?

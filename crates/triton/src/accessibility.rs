@@ -64,21 +64,54 @@ impl A11y {
     }
 
     /// Read GNOME's settings. Blocking: call it off the UI thread.
+    /// Batches reads via `gsettings list-recursively` per schema instead of
+    /// spawning one subprocess per key.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "called off the UI thread when the Accessibility page opens"
+    )]
     pub fn read() -> Self {
-        let get = crate::theme::installed::get_gsettings_key;
         let held = Self::default();
-        let flag = |schema, key, default| get(schema, key).map_or(default, |v| v == "true");
+        let list = |schema: &str| -> std::collections::HashMap<String, String> {
+            let out = std::process::Command::new("gsettings")
+                .args(["list-recursively", schema])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success());
+            let mut map = std::collections::HashMap::new();
+            if let Some(o) = out {
+                for line in String::from_utf8_lossy(&o.stdout).lines() {
+                    let mut parts = line.splitn(3, ' ');
+                    if let (Some(_s), Some(k), Some(v)) = (parts.next(), parts.next(), parts.next())
+                    {
+                        map.insert(k.to_owned(), v.trim().to_owned());
+                    }
+                }
+            }
+            map
+        };
+        let iface = list(INTERFACE);
+        let iface_a11y = list(INTERFACE_A11Y);
+        let mouse = list(MOUSE);
+        let apps = list(APPLICATIONS);
+        let flag = |map: &std::collections::HashMap<String, String>, key: &str, default: bool| {
+            map.get(key).map_or(default, |v| v == "true")
+        };
         Self {
-            high_contrast: flag(INTERFACE_A11Y, "high-contrast", held.high_contrast),
-            large_text: get(INTERFACE, "text-scaling-factor")
+            high_contrast: flag(&iface_a11y, "high-contrast", held.high_contrast),
+            large_text: iface
+                .get("text-scaling-factor")
                 .and_then(|v| v.parse::<f64>().ok())
                 .is_some_and(|f| f > 1.0),
-            scrollbars: !flag(INTERFACE, "overlay-scrolling", !held.scrollbars),
-            cursor_blink: flag(INTERFACE, "cursor-blink", held.cursor_blink),
-            double_click: get(MOUSE, "double-click")
+            scrollbars: !flag(&iface, "overlay-scrolling", !held.scrollbars),
+            cursor_blink: flag(&iface, "cursor-blink", held.cursor_blink),
+            double_click: mouse
+                .get("double-click")
                 .and_then(|v| v.trim_start_matches("int32 ").parse().ok())
                 .unwrap_or(held.double_click),
-            screen_reader: flag(APPLICATIONS, "screen-reader-enabled", held.screen_reader),
+            screen_reader: flag(&apps, "screen-reader-enabled", held.screen_reader),
             has_orca: std::env::var_os("PATH").is_some_and(|path| {
                 std::env::split_paths(&path).any(|dir| dir.join("orca").is_file())
             }),
