@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use kdl::{KdlDocument, KdlNode};
+use kdl::KdlNode;
 
 use crate::niri::files::{self, Found};
 
@@ -212,7 +212,7 @@ impl Layout {
     }
 
     pub(crate) fn parse(&mut self, text: &str) {
-        let Ok(doc) = KdlDocument::parse_v1(text) else {
+        let Ok(doc) = crate::niri::parse_kdl(text) else {
             return;
         };
         self.ours = Values::default();

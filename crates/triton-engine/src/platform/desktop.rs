@@ -103,6 +103,9 @@ pub trait DesktopApp: 'static {
         Vec::new()
     }
 
+    /// Use the exported Wayland handle as the parent for portal dialogs.
+    fn on_portal_parent(&mut self, _id: DesktopWindow, _handle: String) {}
+
     /// Optional callback for [`AppCommand::RequestActivation`] replies.
     fn on_activation_token(
         &mut self,
@@ -200,6 +203,10 @@ macro_rules! impl_shell_wrapper {
                 $now_sr: Instant,
             ) -> Vec<AppCommand<$surface_id, Self::Timer>> {
                 $on_sr
+            }
+
+            fn on_portal_parent(&mut self, id: $surface_id, handle: String) {
+                self.0.on_portal_parent(id, handle);
             }
 
             fn on_activation_token(
@@ -463,6 +470,9 @@ pub trait MultiWindowApp: 'static {
     ) -> Vec<AppCommand<WindowId, Self::Timer>> {
         Vec::new()
     }
+
+    /// Use the exported Wayland handle as the parent for portal dialogs.
+    fn on_portal_parent(&mut self, _id: WindowId, _handle: String) {}
 
     /// Optional callback for [`AppCommand::RequestActivation`] replies.
     fn on_activation_token(

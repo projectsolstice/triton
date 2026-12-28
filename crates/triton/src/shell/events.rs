@@ -86,6 +86,13 @@ impl TritonShell {
     pub(super) fn dispatch_event(&mut self, event: ShellEvent, now: Instant) -> Commands {
         match event {
             ShellEvent::NotSaved(what) => self.system_note(what, now),
+            ShellEvent::WeekStart { formats, day } => {
+                if self.state.catalog.locales.formats != formats {
+                    return Vec::new();
+                }
+                self.state.week_start = day;
+                redraw()
+            }
             ShellEvent::LocalesRead(locales) => {
                 self.state.catalog.locales = *locales;
                 redraw()

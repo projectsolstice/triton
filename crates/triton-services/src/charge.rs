@@ -8,7 +8,17 @@ use tracing::warn;
 
 const FILE: &str = "charge_control_end_threshold";
 /// `$1` the sysfs file, `$2` the percent, `$3` the `tmpfiles.d` entry.
+/// On ThinkPads and similar hardware with `charge_control_start_threshold`,
+/// lowering `end` below `start` fails with `EINVAL` unless `start` is lowered first.
 const SCRIPT: &str = r#"set -e
+start_file="$(dirname "$1")/charge_control_start_threshold"
+if [ -w "$start_file" ]; then
+    cur_start="$(cat "$start_file" 2>/dev/null || echo 0)"
+    if [ "$cur_start" -ge "$2" ] 2>/dev/null; then
+        new_start=$(( $2 > 5 ? $2 - 5 : 0 ))
+        echo "$new_start" > "$start_file"
+    fi
+fi
 echo "$2" > "$1"
 if [ "$2" -lt 100 ]; then
     printf 'w %s - - - - %s\n' "$1" "$2" > "$3"

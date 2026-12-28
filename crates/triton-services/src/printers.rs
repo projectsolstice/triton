@@ -22,8 +22,20 @@ const HELPER_PATH: &str = "/";
 const EVERY: Duration = Duration::from_secs(3);
 /// How long a search for printers listens.
 const SEARCH_SECONDS: i32 = 10;
-/// CUPS's own test page.
-const TEST_PAGE: &str = "/usr/share/cups/data/testprint";
+/// Candidate distro paths for CUPS's built-in test page.
+const TEST_PAGES: &[&str] = &[
+    "/usr/share/cups/data/testprint",
+    "/usr/share/cups/data/default-testpage.pdf",
+    "/usr/share/cups/data/testprint.ps",
+];
+
+/// Minimal PostScript fallback when no distro test page file is installed.
+const FALLBACK_TEST_PAGE_PS: &[u8] = b"%!PS-Adobe-3.0\n\
+/Helvetica findfont 18 scalefont setfont\n\
+72 720 moveto (Triton Printer Test Page) show\n\
+/Helvetica findfont 12 scalefont setfont\n\
+72 690 moveto (If you can read this, CUPS printing works.) show\n\
+showpage\n";
 
 /// The CUPS tools used.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,14 +89,35 @@ impl CupsTools {
     }
 
     async fn test_page(&self, printer: &str) -> bool {
-        let status = tokio::process::Command::new(&self.lp)
+        if let Some(page) = TEST_PAGES
+            .iter()
+            .find(|p| std::path::Path::new(p).is_file())
+        {
+            let status = tokio::process::Command::new(&self.lp)
+                .kill_on_drop(true)
+                .stdin(std::process::Stdio::null())
+                .args(["-d", printer, "-t", "Test page", page])
+                .env("LC_ALL", "C")
+                .output()
+                .await;
+            return status.is_ok_and(|out| out.status.success());
+        }
+        use tokio::io::AsyncWriteExt as _;
+        let Ok(mut child) = tokio::process::Command::new(&self.lp)
             .kill_on_drop(true)
-            .stdin(std::process::Stdio::null())
-            .args(["-d", printer, "-t", "Test page", TEST_PAGE])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .args(["-d", printer, "-t", "Test page", "-"])
             .env("LC_ALL", "C")
-            .output()
-            .await;
-        status.is_ok_and(|out| out.status.success())
+            .spawn()
+        else {
+            return false;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(FALLBACK_TEST_PAGE_PS).await;
+        }
+        child.wait().await.is_ok_and(|s| s.success())
     }
 }
 

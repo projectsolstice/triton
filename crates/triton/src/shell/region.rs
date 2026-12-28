@@ -156,7 +156,18 @@ impl TritonShell {
             open.list = None;
         }
         self.state.catalog.locales.language = language;
-        self.state.catalog.locales.formats = formats;
+        self.state.catalog.locales.formats = formats.clone();
+        if let Some(events) = self.runtime.event_sender.clone()
+            && let Err(err) = std::thread::Builder::new()
+                .name("triton-week-start".into())
+                .spawn(move || {
+                    if let Some(day) = locale::week_start_for(Some(&formats)) {
+                        let _ = events.send(ShellEvent::WeekStart { formats, day });
+                    }
+                })
+        {
+            warn!(%err, "cannot refresh the first day of the week");
+        }
         self.save_locales(now)
     }
 

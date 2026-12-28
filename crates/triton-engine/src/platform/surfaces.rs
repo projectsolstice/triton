@@ -96,6 +96,11 @@ impl<A: ShellApp> Runtime<A> {
         {
             grab.destroy();
         }
+        if self.idle_inhibitor.as_ref().is_some_and(|(s, _)| *s == id)
+            && let Some((_, inhibitor)) = self.idle_inhibitor.take()
+        {
+            inhibitor.destroy();
+        }
         if let Some(host) = self.hosts.remove(&id) {
             if let Some(export) = &host.foreign_export {
                 export.destroy();
@@ -116,6 +121,7 @@ impl<A: ShellApp> Runtime<A> {
     /// Destroy `id` and tell the app.
     pub(super) fn remove_surface(&mut self, id: A::SurfaceId, qh: &QueueHandle<Self>) {
         self.destroy_surface(id);
+        self.sync_idle_inhibit(qh);
         let cmds = self.app.on_surface_removed(id, Instant::now());
         self.apply_commands(cmds, qh);
     }
@@ -566,6 +572,7 @@ impl<A: ShellApp> Runtime<A> {
                 retiring: None,
             },
         );
+        self.sync_idle_inhibit(qh);
         Ok(())
     }
 
@@ -786,6 +793,9 @@ pub(super) fn rebuffer_host<A: ShellApp>(host: &mut SurfaceHost<A>) {
             i32::try_from(lw).unwrap_or(1),
             i32::try_from(lh).unwrap_or(1),
         );
+    } else {
+        let int_scale = host.scale.round().max(1.0) as i32;
+        host.wl_surface().set_buffer_scale(int_scale);
     }
 }
 

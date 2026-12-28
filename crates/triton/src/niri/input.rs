@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use kdl::{KdlDocument, KdlNode};
+use kdl::KdlNode;
 
 use crate::niri::files::{self, Found, node_text, quoted};
 
@@ -33,7 +33,7 @@ impl Section {
 
     fn node(&self, name: &str) -> Option<KdlNode> {
         let (_, line) = self.0.iter().find(|(n, _)| n == name)?;
-        let doc = KdlDocument::parse_v1(line).ok()?;
+        let doc = crate::niri::parse_kdl(line).ok()?;
         doc.nodes().first().cloned()
     }
 
@@ -209,7 +209,7 @@ impl Input {
         if let Ok(text) = std::fs::read_to_string(&ours_path) {
             input.ours = Self::parse(&text);
             input.power_key = power_key(&text);
-            input.hover_focus = KdlDocument::parse_v1(&text)
+            input.hover_focus = crate::niri::parse_kdl(&text)
                 .ok()
                 .and_then(|doc| doc.get("input").map(|n| hover_node(n).is_some()))
                 .unwrap_or(false);
@@ -222,7 +222,7 @@ impl Input {
         Self {
             ours: Self::parse(text),
             power_key: power_key(text),
-            hover_focus: KdlDocument::parse_v1(text)
+            hover_focus: crate::niri::parse_kdl(text)
                 .ok()
                 .and_then(|doc| doc.get("input").map(|n| hover_node(n).is_some()))
                 .unwrap_or(false),
@@ -232,7 +232,7 @@ impl Input {
 
     fn parse(text: &str) -> Sections {
         let mut sections = Sections::default();
-        if let Ok(doc) = KdlDocument::parse_v1(text) {
+        if let Ok(doc) = crate::niri::parse_kdl(text) {
             for node in doc.nodes() {
                 if node.name().value() == "input" {
                     sections.merge(node);
@@ -323,7 +323,7 @@ impl Input {
 
 /// What `triton/input.kdl` says about the power key.
 fn power_key(text: &str) -> PowerKey {
-    let Ok(doc) = KdlDocument::parse_v1(text) else {
+    let Ok(doc) = crate::niri::parse_kdl(text) else {
         return PowerKey::Suspend;
     };
     let off = doc

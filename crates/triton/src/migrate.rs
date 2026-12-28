@@ -286,7 +286,7 @@ fn is_legacy_niri_include(line: &str) -> bool {
 
 fn read_legacy_cursor(path: &Path) -> Option<(String, u8)> {
     let text = fs::read_to_string(path).ok()?;
-    let doc = KdlDocument::parse_v1(&text).ok()?;
+    let doc = crate::niri::parse_kdl(&text).ok()?;
     let cursor = doc.get("cursor")?;
     let mut theme = "default".to_owned();
     let mut size = 24u8;
@@ -312,7 +312,7 @@ fn read_legacy_outputs(path: &Path) -> String {
     let Ok(text) = fs::read_to_string(path) else {
         return String::new();
     };
-    let Ok(doc) = KdlDocument::parse_v1(&text) else {
+    let Ok(doc) = crate::niri::parse_kdl(&text) else {
         return String::new();
     };
     let mut out = String::new();
@@ -359,7 +359,7 @@ fn migrate_v2(config_root: &Path) -> Result<MigrationNote, String> {
     let legacy_layout_path = triton_niri.join("layout.kdl");
     if let Ok(text) = fs::read_to_string(&legacy_layout_path) {
         layout.parse(&text);
-        if let Ok(doc) = KdlDocument::parse_v1(&text) {
+        if let Ok(doc) = crate::niri::parse_kdl(&text) {
             for node in doc.nodes() {
                 if node.name().value() == "window-rule"
                     && node
@@ -548,7 +548,7 @@ struct LegacyChanges {
 impl LegacyChanges {
     /// Parse legacy `shortcuts.kdl`, skipping `spawn "true";` tombstones.
     pub fn parse_shortcuts_kdl(file: &str) -> Result<Self, kdl::KdlError> {
-        let doc = KdlDocument::parse_v1(file)?;
+        let doc = crate::niri::parse_kdl(file)?;
         let mut changes = Self::default();
         for node in doc.nodes() {
             match node.name().value() {
@@ -574,7 +574,7 @@ impl LegacyChanges {
             if let Some(key) = line.strip_prefix(LEGACY_REMOVED) {
                 changes.removed.push(key.to_owned());
             } else if let Some(bind) = line.strip_suffix(LEGACY_YOURS) {
-                match KdlDocument::parse_v1(bind) {
+                match crate::niri::parse_kdl(bind) {
                     Ok(doc) => changes.yours.extend(
                         doc.nodes()
                             .iter()

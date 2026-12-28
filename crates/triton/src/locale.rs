@@ -61,15 +61,39 @@ impl Locales {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
+            .ok()
+            .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                Command::new("locale")
+                    .arg("-a")
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            })
             .unwrap_or_default();
         let languages = iso_names("639-2", "alpha_2");
         let countries = iso_names("3166-1", "alpha_2");
         let all = installed
             .lines()
             .map(str::trim)
-            .filter(|code| code.ends_with(".UTF-8"))
-            .map(|code| (code.to_owned(), describe(code, &languages, &countries)))
+            .filter(|code| {
+                let lower = code.to_ascii_lowercase();
+                lower.ends_with(".utf-8") || lower.ends_with(".utf8")
+            })
+            .map(|code| {
+                let normalized = if let Some(prefix) = code.strip_suffix(".utf8") {
+                    format!("{prefix}.UTF-8")
+                } else {
+                    code.to_owned()
+                };
+                let label = describe(&normalized, &languages, &countries);
+                (normalized, label)
+            })
             .collect();
         let held = std::fs::read_to_string(file(config_home)).unwrap_or_default();
         let value = |key: &str| {
@@ -181,12 +205,25 @@ pub(crate) fn chosen_measurement(config_home: &Path) -> Option<String> {
 
 /// The day the locale starts its week on, 0 for Sunday, worked out as GNOME
 /// does from the C library's `week-1stday` and `first_weekday`.
-#[expect(clippy::disallowed_methods, reason = "once, before the shell starts")]
 pub(crate) fn week_start() -> Option<u8> {
-    let out = std::process::Command::new("locale")
-        .args(["week-1stday", "first_weekday"])
-        .output()
-        .ok()?;
+    week_start_for(None)
+}
+
+/// Same as [`week_start`], optionally overriding `LC_TIME` for a live preview
+/// after the user changes Formats in Settings.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "runs at startup or on the week-start worker"
+)]
+pub(crate) fn week_start_for(lc_time: Option<&str>) -> Option<u8> {
+    let mut cmd = std::process::Command::new("locale");
+    cmd.args(["week-1stday", "first_weekday"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(locale) = lc_time.filter(|s| !s.is_empty()) {
+        cmd.env_remove("LC_ALL").env("LC_TIME", locale);
+    }
+    let out = cmd.output().ok()?;
     week_start_of(&String::from_utf8_lossy(&out.stdout))
 }
 

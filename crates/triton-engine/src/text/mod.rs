@@ -286,16 +286,12 @@ impl GlyphAtlas {
         let [rx, ry, rw, rh] = rect;
         let aw = self.size as usize;
         if is_color {
+            // `swash::scale::image::Content::Color` is 32-bit RGBA, matching our RGBA8 atlas.
+            let row_bytes = (rw as usize) * 4;
             for row in 0..rh {
-                for col in 0..rw {
-                    let si = ((row * rw + col) * 4) as usize;
-                    let di = (((ry + row) as usize) * aw + (rx + col) as usize) * 4;
-                    // swash Color content is BGRA -> convert to RGBA
-                    self.pixels[di] = data[si + 2];
-                    self.pixels[di + 1] = data[si + 1];
-                    self.pixels[di + 2] = data[si];
-                    self.pixels[di + 3] = data[si + 3];
-                }
+                let si = (row as usize) * row_bytes;
+                let di = (((ry + row) as usize) * aw + rx as usize) * 4;
+                self.pixels[di..di + row_bytes].copy_from_slice(&data[si..si + row_bytes]);
             }
         } else {
             for row in 0..rh {
@@ -753,23 +749,29 @@ impl TextEngine {
                 best_dist = dist;
                 chosen_line_i = run.line_i;
                 found_run = true;
-                // Find the glyph boundary closest to `x` in this visual run.
-                let mut local_idx = run.glyphs.first().map_or(0, |g| g.start);
+                // Find the glyph boundary closest to `x` in this visual run (RTL-aware).
+                let first_edge = |g: &cosmic_text::LayoutGlyph| {
+                    if g.level.is_rtl() { g.end } else { g.start }
+                };
+                let last_edge = |g: &cosmic_text::LayoutGlyph| {
+                    if g.level.is_rtl() { g.start } else { g.end }
+                };
+                let mut local_idx = run.glyphs.first().map_or(0, first_edge);
                 if x <= 0.0 {
-                    local_idx = run.glyphs.first().map_or(0, |g| g.start);
+                    local_idx = run.glyphs.first().map_or(0, first_edge);
                 } else {
                     let mut placed = false;
                     for g in run.glyphs {
                         let mid = g.x + g.w * 0.5;
                         if x <= mid {
-                            local_idx = g.start;
+                            local_idx = first_edge(g);
                             placed = true;
                             break;
                         }
-                        local_idx = g.end;
+                        local_idx = last_edge(g);
                     }
                     if !placed {
-                        local_idx = run.glyphs.last().map_or(0, |g| g.end);
+                        local_idx = run.glyphs.last().map_or(0, last_edge);
                     }
                 }
                 chosen_offset = local_idx;
@@ -828,24 +830,35 @@ impl TextEngine {
             if run.glyphs.is_empty() {
                 return (0.0, run.line_top);
             }
-            let run_start = run.glyphs.first().map_or(0, |g| g.start);
-            let run_end = run.glyphs.last().map_or(0, |g| g.end);
-            if local_idx <= run_start {
-                return (run.glyphs[0].x, run.line_top);
+            let run_min = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+            let run_max = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
+            if local_idx <= run_min {
+                let first = run
+                    .glyphs
+                    .iter()
+                    .find(|g| g.start == run_min)
+                    .unwrap_or(&run.glyphs[0]);
+                let x = if first.level.is_rtl() {
+                    first.x + first.w
+                } else {
+                    first.x
+                };
+                return (x, run.line_top);
             }
-            if local_idx <= run_end {
+            if local_idx <= run_max {
                 for g in run.glyphs {
-                    if local_idx <= g.start {
-                        return (g.x, run.line_top);
-                    }
-                    if local_idx <= g.end {
-                        // Inside a multi-byte or ligature cluster: snap to right edge if at end.
+                    if local_idx >= g.start && local_idx <= g.end {
                         let frac = if g.end > g.start {
                             (local_idx - g.start) as f32 / (g.end - g.start) as f32
                         } else {
                             1.0
                         };
-                        return (g.x + g.w * frac, run.line_top);
+                        let x = if g.level.is_rtl() {
+                            g.x + g.w * (1.0 - frac)
+                        } else {
+                            g.x + g.w * frac
+                        };
+                        return (x, run.line_top);
                     }
                 }
             }
@@ -897,15 +910,20 @@ impl TextEngine {
                 let gs = line_base + g.start;
                 let ge = line_base + g.end;
                 if ge > start && gs < end {
-                    let left_frac = if start > gs && ge > gs {
+                    let logical_start = if start > gs && ge > gs {
                         (start - gs) as f32 / (ge - gs) as f32
                     } else {
                         0.0
                     };
-                    let right_frac = if end < ge && ge > gs {
+                    let logical_end = if end < ge && ge > gs {
                         (end - gs) as f32 / (ge - gs) as f32
                     } else {
                         1.0
+                    };
+                    let (left_frac, right_frac) = if g.level.is_rtl() {
+                        (1.0 - logical_end, 1.0 - logical_start)
+                    } else {
+                        (logical_start, logical_end)
                     };
                     x0 = x0.min(g.x + g.w * left_frac);
                     x1 = x1.max(g.x + g.w * right_frac);

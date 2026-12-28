@@ -219,9 +219,14 @@ impl<A: ShellApp> Runtime<A> {
             built.hits.clear();
         }
         let mut changed = false;
-        if host.last_blur != built.blur_rects {
-            update_blur_region(&self.compositor, host.effect.as_ref(), &built.blur_rects);
-            host.last_blur.clone_from(&built.blur_rects);
+        let effective_blur: &[BlurRect] = if self.blur_supported {
+            &built.blur_rects
+        } else {
+            &[]
+        };
+        if host.last_blur != effective_blur {
+            update_blur_region(&self.compositor, host.effect.as_ref(), effective_blur);
+            host.last_blur = effective_blur.to_vec();
             changed = true;
         }
         let shaped = host.spec.shaped_input || host.retiring.is_some();

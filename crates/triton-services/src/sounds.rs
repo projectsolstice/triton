@@ -26,6 +26,12 @@ fn inherits(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Yield `name` followed by progressively shorter hyphen-delimited prefixes
+/// (`a-b-c` → `a-b` → `a`) per the freedesktop sound theme specification.
+fn fallback_names(name: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(name), |cur| cur.rsplit_once('-').map(|(p, _)| p))
+}
+
 /// The file for the first of `names` found in `theme`, searching `roots`
 /// (`…/sounds`) through the themes it inherits, then freedesktop's.
 pub(crate) fn find(names: &[String], theme: &str, roots: &[PathBuf]) -> Option<PathBuf> {
@@ -36,13 +42,15 @@ pub(crate) fn find(names: &[String], theme: &str, roots: &[PathBuf]) -> Option<P
             continue;
         }
         for name in names {
-            for root in roots {
-                let dir = root.join(&theme);
-                for sub in ["stereo", "."] {
-                    for ext in EXTENSIONS {
-                        let file = dir.join(sub).join(format!("{name}.{ext}"));
-                        if file.is_file() {
-                            return Some(file);
+            for candidate in fallback_names(name) {
+                for root in roots {
+                    let dir = root.join(&theme);
+                    for sub in ["stereo", "."] {
+                        for ext in EXTENSIONS {
+                            let file = dir.join(sub).join(format!("{candidate}.{ext}"));
+                            if file.is_file() {
+                                return Some(file);
+                            }
                         }
                     }
                 }

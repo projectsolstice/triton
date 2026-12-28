@@ -257,15 +257,30 @@ where
     });
 }
 
+/// Optional parent and activation context for a portal request.
+#[derive(Debug, Default, Clone)]
+pub struct OpenOptions {
+    pub parent_window: Option<String>,
+    pub activation_token: Option<String>,
+}
+
 /// Open a URI (e.g. `https://...` or `mailto:...`) via `org.freedesktop.portal.OpenURI`.
 pub fn open_uri(uri: impl AsRef<str>) -> Result<(), PortalError> {
+    open_uri_with_options(uri, OpenOptions::default())
+}
+
+/// Open a URI with optional window and activation context.
+pub fn open_uri_with_options(
+    uri: impl AsRef<str>,
+    options: OpenOptions,
+) -> Result<(), PortalError> {
     let uri = uri.as_ref().to_owned();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .map_err(|e| PortalError::Runtime(e.to_string()))?;
-    rt.block_on(open_uri_async(uri))
+    rt.block_on(open_async(OpenTarget::Uri(uri), options))
 }
 
 /// Run [`open_uri`] on a one-shot background thread and deliver the mapped
@@ -282,13 +297,22 @@ where
 /// Reveal a file or open a directory in the user's file manager via
 /// `org.freedesktop.portal.OpenURI.OpenDirectory`.
 pub fn open_directory(path: impl AsRef<Path>) -> Result<(), PortalError> {
+    open_directory_with_options(path, OpenOptions::default())
+}
+
+/// Reveal a file with optional window and activation context.
+pub fn open_directory_with_options(
+    path: impl AsRef<Path>,
+    options: OpenOptions,
+) -> Result<(), PortalError> {
     let path = path.as_ref().to_path_buf();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .map_err(|e| PortalError::Runtime(e.to_string()))?;
-    rt.block_on(open_directory_async(path))
+    let file = File::open(path).map_err(|e| PortalError::Runtime(e.to_string()))?;
+    rt.block_on(open_async(OpenTarget::Reveal(file), options))
 }
 
 /// Run [`open_directory`] on a one-shot background thread and deliver the
@@ -483,23 +507,28 @@ where
     decode_portal_status(code)
 }
 
-async fn open_uri_async(uri: String) -> Result<(), PortalError> {
-    await_portal_status(move |conn, token| async move {
-        let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
-        opts.insert("handle_token", Variant::from(token.as_str()));
-        triton_portal::open(&conn, Target::Uri(&uri), "", opts)
-            .await
-            .map_err(|e| PortalError::Dbus(e.to_string()))
-    })
-    .await
+enum OpenTarget {
+    Uri(String),
+    Reveal(File),
 }
 
-async fn open_directory_async(path: PathBuf) -> Result<(), PortalError> {
-    let file = File::open(&path).map_err(|e| PortalError::Runtime(e.to_string()))?;
+async fn open_async(target: OpenTarget, options: OpenOptions) -> Result<(), PortalError> {
     await_portal_status(move |conn, token| async move {
-        let mut opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        let mut opts = HashMap::new();
         opts.insert("handle_token", Variant::from(token.as_str()));
-        triton_portal::open(&conn, Target::Reveal(&file), "", opts)
+        if let Some(act) = options
+            .activation_token
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            opts.insert("activation_token", Variant::from(act));
+        }
+        let parent = options.parent_window.as_deref().unwrap_or("");
+        let target = match &target {
+            OpenTarget::Uri(uri) => Target::Uri(uri),
+            OpenTarget::Reveal(file) => Target::Reveal(file),
+        };
+        triton_portal::open(&conn, target, parent, opts)
             .await
             .map_err(|e| PortalError::Dbus(e.to_string()))
     })

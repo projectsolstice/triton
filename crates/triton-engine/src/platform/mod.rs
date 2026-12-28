@@ -65,6 +65,9 @@ use smithay_client_toolkit::data_device_manager::data_offer::DragOffer;
 use smithay_client_toolkit::data_device_manager::data_source::CopyPasteSource;
 use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::output::OutputState;
+use smithay_client_toolkit::primary_selection::PrimarySelectionManagerState;
+use smithay_client_toolkit::primary_selection::device::PrimarySelectionDevice;
+use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSource;
 use smithay_client_toolkit::reexports::calloop::channel as calloop_channel;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::reexports::calloop::{
@@ -74,7 +77,7 @@ use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::backend::ObjectId;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
-    wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
+    wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface, wl_touch,
 };
 use smithay_client_toolkit::reexports::client::{Connection, Proxy as _, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
@@ -83,6 +86,10 @@ use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::
 };
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+};
+use smithay_client_toolkit::reexports::protocols::wp::idle_inhibit::zv1::client::{
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+    zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
 use smithay_client_toolkit::reexports::protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
@@ -346,7 +353,14 @@ struct PasteDelivery<Id> {
     text: String,
 }
 
-fn read_pipe_bounded(
+fn preferred_text_mime(mimes: &[String]) -> Option<String> {
+    ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
+        .into_iter()
+        .find(|want| mimes.iter().any(|m| m == want))
+        .map(str::to_owned)
+}
+
+pub(super) fn read_pipe_bounded(
     pipe: smithay_client_toolkit::data_device_manager::ReadPipe,
     max_bytes: usize,
     timeout: std::time::Duration,
@@ -426,6 +440,15 @@ fn read_pipe_bounded(
     Ok(state.buf)
 }
 
+/// Tracked state of a single active `wl_touch` contact point.
+struct TouchPoint<Id> {
+    primary: bool,
+    surface: Id,
+    start: (f32, f32),
+    last: (f32, f32),
+    dragging: bool,
+}
+
 struct Runtime<A: ShellApp> {
     app: A,
     registry_state: RegistryState,
@@ -439,6 +462,12 @@ struct Runtime<A: ShellApp> {
     data_devices: Vec<(wl_seat::WlSeat, DataDevice)>,
     /// Active Wayland clipboard selection owned by this client (`AppCommand::CopyClipboard`).
     clipboard_source: Option<(CopyPasteSource, String)>,
+    /// Primary selection manager (`zwp_primary_selection_v1`) for middle-click paste.
+    primary_selection_manager: Option<PrimarySelectionManagerState>,
+    /// Per-seat primary selection devices.
+    primary_devices: Vec<(wl_seat::WlSeat, PrimarySelectionDevice)>,
+    /// Active primary selection source owned by this client.
+    primary_source: Option<(PrimarySelectionSource, String)>,
     /// Active file drag-and-drop `(data_device_id, surface_id, logical_pos)` accepting `text/uri-list`.
     dnd_active: Option<(ObjectId, A::SurfaceId, (f32, f32))>,
     /// In-flight drop offers keyed by transfer ID so overlapping drops never finish the wrong offer.
@@ -459,8 +488,16 @@ struct Runtime<A: ShellApp> {
     lock_state: SessionLockState,
     lock: LockPhase,
     effect_state: BackgroundEffectState,
+    /// Whether `ext-background-effect-v1` reports `Capability::Blur` (default
+    /// `true` until the compositor explicitly advertises capabilities without it).
+    blur_supported: bool,
     fs_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1>,
+    /// Whether the app currently requests a Wayland idle inhibitor (e.g. Caffeinate).
+    idle_inhibit_wanted: bool,
+    /// Active compositor idle inhibitor and the surface it is attached to.
+    idle_inhibitor: Option<(A::SurfaceId, ZwpIdleInhibitorV1)>,
     pointer_constraints: Option<ZwpPointerConstraintsV1>,
     relative_pointer_manager: Option<ZwpRelativePointerManagerV1>,
     cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
@@ -477,11 +514,17 @@ struct Runtime<A: ShellApp> {
     text_input: Option<smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3>,
     /// Text the input method committed, applied at its `done`.
     ime_commit: Option<String>,
+    /// Preedit composition string from the input method (pending commit).
+    ime_preedit: Option<String>,
+    /// Pending `(before_bytes, after_bytes)` surrounding-text deletion from IME.
+    ime_delete_surrounding: Option<(u32, u32)>,
     /// The text-input object has entered one of our surfaces.
     ime_entered: bool,
     /// The caret last sent to the input method (surface px), `Some` while
     /// the object is enabled: only while a text field has focus.
     ime_caret: Option<[i32; 4]>,
+    /// Last sensitivity flag sent to the input method (`Password` on lock screens).
+    ime_sensitive: bool,
     seat: Option<wl_seat::WlSeat>,
     qh: QueueHandle<Runtime<A>>,
     activation: Option<ActivationState>,
@@ -507,6 +550,9 @@ struct Runtime<A: ShellApp> {
     output_scales: HashMap<String, f32>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
+    touch: Option<wl_touch::WlTouch>,
+    /// Active touch points keyed by Wayland touch id for tap/scroll translation.
+    touch_points: HashMap<i32, TouchPoint<A::SurfaceId>>,
     keyboard_surface: Option<A::SurfaceId>,
     /// The keyboard just entered a surface and `on_modifiers` waits for the
     /// `wl_keyboard.modifiers` that follows `enter` with what is held now.
@@ -573,6 +619,9 @@ impl<A: ShellApp> Runtime<A> {
             .ok();
         let data_device_manager = DataDeviceManagerState::bind(globals, qh)
             .inspect_err(|e| tracing::info!(%e, "wl_data_device_manager unavailable; drag-and-drop disabled"))
+            .ok();
+        let primary_selection_manager = PrimarySelectionManagerState::bind(globals, qh)
+            .inspect_err(|e| tracing::debug!(%e, "zwp_primary_selection_v1 unavailable"))
             .ok();
         let (dnd_tx, dnd_rx) = calloop_channel::sync_channel::<DndPayload<A::SurfaceId>>(64);
         let qh_dnd = qh.clone();
@@ -654,6 +703,9 @@ impl<A: ShellApp> Runtime<A> {
         let inhibit_manager = globals
             .bind::<ZwpKeyboardShortcutsInhibitManagerV1, _, _>(qh, 1..=1, GlobalData)
             .ok();
+        let idle_inhibit_manager = globals
+            .bind::<ZwpIdleInhibitManagerV1, _, _>(qh, 1..=1, GlobalData)
+            .ok();
         let pointer_constraints = globals
             .bind::<ZwpPointerConstraintsV1, _, _>(qh, 1..=1, GlobalData)
             .ok();
@@ -702,6 +754,13 @@ impl<A: ShellApp> Runtime<A> {
                 data_devices.push((seat, dd));
             }
         }
+        let mut primary_devices = Vec::new();
+        if let Some(mgr) = &primary_selection_manager {
+            for seat in seat_state.seats() {
+                let pd = mgr.get_selection_device(qh, &seat);
+                primary_devices.push((seat, pd));
+            }
+        }
 
         Ok(Self {
             app,
@@ -715,6 +774,9 @@ impl<A: ShellApp> Runtime<A> {
             data_device_manager,
             data_devices,
             clipboard_source: None,
+            primary_selection_manager,
+            primary_devices,
+            primary_source: None,
             dnd_active: None,
             dnd_pending_offers: HashMap::new(),
             next_dnd_transfer_id: 1,
@@ -727,8 +789,12 @@ impl<A: ShellApp> Runtime<A> {
             lock_state,
             lock: LockPhase::Unlocked,
             effect_state,
+            blur_supported: true,
             fs_manager,
             inhibit_manager,
+            idle_inhibit_manager,
+            idle_inhibit_wanted: false,
+            idle_inhibitor: None,
             pointer_constraints,
             relative_pointer_manager,
             cursor_shape_manager,
@@ -739,8 +805,11 @@ impl<A: ShellApp> Runtime<A> {
             text_input_manager,
             text_input: None,
             ime_commit: None,
+            ime_preedit: None,
+            ime_delete_surrounding: None,
             ime_entered: false,
             ime_caret: None,
+            ime_sensitive: false,
             seat: None,
             activation: ActivationState::bind(globals, qh)
                 .inspect_err(|e| tracing::info!(%e, "xdg_activation_v1 unavailable"))
@@ -762,6 +831,8 @@ impl<A: ShellApp> Runtime<A> {
             output_scales: HashMap::new(),
             keyboard: None,
             pointer: None,
+            touch: None,
+            touch_points: HashMap::new(),
             keyboard_surface: None,
             report_modifiers_on_enter: false,
             modifiers: XkbModifiers::default(),
@@ -985,6 +1056,12 @@ impl<A: ShellApp> Runtime<A> {
                 }
                 AppCommand::CopyClipboard(text) => self.copy_to_clipboard(text, qh),
                 AppCommand::RequestClipboardPaste(id) => self.request_clipboard_paste(id),
+                AppCommand::SetPrimarySelection(text) => self.set_primary_selection(text, qh),
+                AppCommand::RequestPrimaryPaste(id) => self.request_primary_paste(id),
+                AppCommand::SetIdleInhibit(enabled) => {
+                    self.idle_inhibit_wanted = enabled;
+                    self.sync_idle_inhibit(qh);
+                }
                 AppCommand::SetInputGrab(spec) => self.set_input_grab(spec, qh),
                 AppCommand::SetFullscreen(id, fullscreen) => {
                     if let Some(host) = self.hosts.get(&id)
@@ -1044,10 +1121,17 @@ impl<A: ShellApp> Runtime<A> {
         if let (Some(activation), Some(seat), Some((serial, surface))) =
             (&self.activation, &self.seat, &self.last_input)
         {
+            let app_id = self
+                .surface_id_for_wl(surface)
+                .and_then(|id| self.hosts.get(&id))
+                .and_then(|host| match &host.spec.kind {
+                    SurfaceKind::Window(w) if !w.app_id.is_empty() => Some(w.app_id.clone()),
+                    _ => None,
+                });
             activation.request_token(
                 qh,
                 RequestData {
-                    app_id: None,
+                    app_id,
                     seat_and_serial: Some((seat.clone(), *serial)),
                     surface: surface.is_alive().then(|| surface.clone()),
                     udata: request,
@@ -1068,12 +1152,6 @@ impl<A: ShellApp> Runtime<A> {
     }
 
     fn request_clipboard_paste(&mut self, id: A::SurfaceId) {
-        use std::sync::atomic::Ordering;
-        const MAX_PASTE_INFLIGHT: usize = 4;
-        const MAX_PASTE_BYTES: usize = 4 * 1024 * 1024;
-        const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-
-        let target = self.hosts.get(&id).and_then(|h| h.interaction.focused);
         let dd = self
             .seat
             .as_ref()
@@ -1090,23 +1168,30 @@ impl<A: ShellApp> Runtime<A> {
         let Some(offer) = dd.data().selection_offer() else {
             return;
         };
-        const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
-        let chosen = offer.with_mime_types(|mimes| {
-            TEXT_MIMES
-                .iter()
-                .find(|want| mimes.iter().any(|m| m == **want))
-                .map(|s| (*s).to_owned())
-        });
-        let Some(mime) = chosen else {
-            return;
-        };
+        let mime = offer.with_mime_types(preferred_text_mime);
+        if let Some(mime) = mime {
+            self.receive_paste(id, || offer.receive(mime).ok());
+        }
+    }
+
+    fn receive_paste(
+        &mut self,
+        id: A::SurfaceId,
+        receive: impl FnOnce() -> Option<smithay_client_toolkit::data_device_manager::ReadPipe>,
+    ) {
+        use std::sync::atomic::Ordering;
+        const MAX_PASTE_INFLIGHT: usize = 4;
+        const MAX_PASTE_BYTES: usize = 4 * 1024 * 1024;
+        const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+        let target = self.hosts.get(&id).and_then(|h| h.interaction.focused);
         let prev = self.paste_inflight.fetch_add(1, Ordering::AcqRel);
         if prev >= MAX_PASTE_INFLIGHT {
             self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
             tracing::warn!("dropping clipboard paste request: too many concurrent transfers");
             return;
         }
-        let Ok(pipe) = offer.receive(mime) else {
+        let Some(pipe) = receive() else {
             self.paste_inflight.fetch_sub(1, Ordering::AcqRel);
             return;
         };
@@ -1177,6 +1262,80 @@ impl<A: ShellApp> Runtime<A> {
         );
         source.set_selection(dd, serial);
         self.clipboard_source = Some((source, text));
+    }
+
+    pub(super) fn request_primary_paste(&mut self, id: A::SurfaceId) {
+        let pd = self
+            .seat
+            .as_ref()
+            .and_then(|active| {
+                self.primary_devices
+                    .iter()
+                    .find(|(s, _)| s == active)
+                    .map(|(_, pd)| pd)
+            })
+            .or_else(|| self.primary_devices.first().map(|(_, pd)| pd));
+        let Some(pd) = pd else {
+            return;
+        };
+        let Some(offer) = pd.data().selection_offer() else {
+            return;
+        };
+        let mime = offer.with_mime_types(preferred_text_mime);
+        if let Some(mime) = mime {
+            self.receive_paste(id, || offer.receive(mime).ok());
+        }
+    }
+
+    fn set_primary_selection(&mut self, text: String, qh: &QueueHandle<Self>) {
+        let Some(mgr) = &self.primary_selection_manager else {
+            return;
+        };
+        let pd = self
+            .seat
+            .as_ref()
+            .and_then(|active_seat| {
+                self.primary_devices
+                    .iter()
+                    .find(|(seat, _)| seat == active_seat)
+                    .map(|(_, pd)| pd)
+            })
+            .or_else(|| self.primary_devices.first().map(|(_, pd)| pd));
+        let Some(pd) = pd else {
+            return;
+        };
+        let serial = self.last_input.as_ref().map(|(s, _)| *s).unwrap_or(0);
+        let source = mgr.create_selection_source(
+            qh,
+            ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"],
+        );
+        source.set_selection(pd, serial);
+        self.primary_source = Some((source, text));
+    }
+
+    pub(super) fn sync_idle_inhibit(&mut self, qh: &QueueHandle<Self>) {
+        if !self.idle_inhibit_wanted {
+            if let Some((_, inhibitor)) = self.idle_inhibitor.take() {
+                inhibitor.destroy();
+            }
+            return;
+        }
+        if let Some((surface_id, _)) = &self.idle_inhibitor
+            && self.hosts.contains_key(surface_id)
+        {
+            return;
+        }
+        if let Some((_, old)) = self.idle_inhibitor.take() {
+            old.destroy();
+        }
+        let Some(mgr) = &self.idle_inhibit_manager else {
+            return;
+        };
+        let Some((&surface_id, host)) = self.hosts.iter().next() else {
+            return;
+        };
+        let inhibitor = mgr.create_inhibitor(host.wl_surface(), qh, GlobalData);
+        self.idle_inhibitor = Some((surface_id, inhibitor));
     }
 
     fn flush_app_commands(

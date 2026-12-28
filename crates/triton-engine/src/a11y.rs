@@ -879,15 +879,28 @@ async fn connect_and_embed_atspi(
         .map(|n| n.as_str().to_owned())
         .unwrap_or_default();
 
+    let desktop_parent: Arc<RwLock<Option<(String, zbus::OwnedObjectPath)>>> =
+        Arc::new(RwLock::new(None));
+
     let root_obj = AtspiNodeObject {
         id: A11yNodeId::ROOT,
         app_name: app_name.to_owned(),
         bus_name: bus_name.clone(),
         tree: Arc::clone(&tree),
+        desktop_parent: Arc::clone(&desktop_parent),
     };
     let _ = conn
         .object_server()
         .at("/org/a11y/atspi/accessible/root", root_obj)
+        .await;
+    let _ = conn
+        .object_server()
+        .at(
+            "/org/a11y/atspi/accessible/root",
+            AtspiApplicationObject {
+                app_name: app_name.to_owned(),
+            },
+        )
         .await;
     let _ = conn
         .object_server()
@@ -900,10 +913,49 @@ async fn connect_and_embed_atspi(
         )
         .await;
 
+    // Register any nodes already present in the tree (e.g. after AT-SPI re-enable).
+    let existing_ids: Vec<A11yNodeId> = tree
+        .read()
+        .map(|t| {
+            t.nodes
+                .keys()
+                .copied()
+                .filter(|&id| id != A11yNodeId::ROOT)
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in existing_ids {
+        let path = id.object_path();
+        let _ = conn
+            .object_server()
+            .at(
+                path.as_str(),
+                AtspiNodeObject {
+                    id,
+                    app_name: app_name.to_owned(),
+                    bus_name: bus_name.clone(),
+                    tree: Arc::clone(&tree),
+                    desktop_parent: Arc::clone(&desktop_parent),
+                },
+            )
+            .await;
+        let _ = conn
+            .object_server()
+            .at(
+                path.as_str(),
+                AtspiComponentObject {
+                    id,
+                    tree: Arc::clone(&tree),
+                },
+            )
+            .await;
+    }
+
     // Register this application with the AT-SPI registry using the required
-    // `(so)` structured object reference signature.
-    if let Ok(root_path) = zbus::ObjectPath::try_from("/org/a11y/atspi/accessible/root")
-        && let Err(err) = conn
+    // `(so)` structured object reference signature, retaining the returned
+    // desktop parent so `ROOT.Parent` points back to the registry.
+    if let Ok(root_path) = zbus::ObjectPath::try_from("/org/a11y/atspi/accessible/root") {
+        match conn
             .call_method(
                 Some("org.a11y.atspi.Registry"),
                 "/org/a11y/atspi/accessible/root",
@@ -912,8 +964,20 @@ async fn connect_and_embed_atspi(
                 &((bus_name.as_str(), root_path),),
             )
             .await
-    {
-        tracing::warn!(%err, "AT-SPI Socket.Embed registration failed");
+        {
+            Ok(reply) => {
+                if let Ok(parent_ref) = reply
+                    .body()
+                    .deserialize::<(String, zbus::OwnedObjectPath)>()
+                    && let Ok(mut guard) = desktop_parent.write()
+                {
+                    *guard = Some(parent_ref);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "AT-SPI Socket.Embed registration failed");
+            }
+        }
     }
     Some(conn)
 }
@@ -934,6 +998,8 @@ async fn sync_and_emit_atspi(
         .unwrap_or_else(|_| "Triton".into());
 
     // Register newly mounted child objects so screen readers can traverse them.
+    let empty_parent: Arc<RwLock<Option<(String, zbus::OwnedObjectPath)>>> =
+        Arc::new(RwLock::new(None));
     for &id in &diff.added {
         if id == A11yNodeId::ROOT {
             continue;
@@ -948,6 +1014,7 @@ async fn sync_and_emit_atspi(
                     app_name: app_name.clone(),
                     bus_name: bus_name.clone(),
                     tree: Arc::clone(tree),
+                    desktop_parent: Arc::clone(&empty_parent),
                 },
             )
             .await;
@@ -994,9 +1061,30 @@ async fn sync_and_emit_atspi(
     for &(id, val) in &diff.expanded_changed {
         emit_state_changed(conn, &bus_name, id, "expanded", val).await;
     }
+    for (id, new_name) in &diff.name_changed {
+        emit_property_changed(conn, *id, "accessible-name", new_name).await;
+    }
     if diff.structure_changed {
         emit_children_changed(conn, &bus_name, diff).await;
     }
+}
+
+#[cfg(feature = "portal")]
+async fn emit_property_changed(conn: &zbus::Connection, id: A11yNodeId, prop: &str, value: &str) {
+    let path = id.object_path();
+    let Ok(obj_path) = zbus::ObjectPath::try_from(path.as_str()) else {
+        return;
+    };
+    let props: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
+    let _ = conn
+        .emit_signal(
+            None::<&str>,
+            obj_path,
+            "org.a11y.atspi.Event.Object",
+            "PropertyChange",
+            &(prop, 0i32, 0i32, zbus::Variant::from(value), props),
+        )
+        .await;
 }
 
 #[cfg(feature = "portal")]
@@ -1063,6 +1151,37 @@ struct AtspiNodeObject {
     app_name: String,
     bus_name: String,
     tree: Arc<RwLock<A11yTree>>,
+    desktop_parent: Arc<RwLock<Option<(String, zbus::OwnedObjectPath)>>>,
+}
+
+#[cfg(feature = "portal")]
+struct AtspiApplicationObject {
+    app_name: String,
+}
+
+#[cfg(feature = "portal")]
+#[zbus::interface(name = "org.a11y.atspi.Application")]
+impl AtspiApplicationObject {
+    #[zbus(property)]
+    fn toolkit_name(&self) -> String {
+        "triton".to_owned()
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> String {
+        env!("CARGO_PKG_VERSION").to_owned()
+    }
+
+    #[zbus(property)]
+    fn atspi_version(&self) -> String {
+        "2.1".to_owned()
+    }
+
+    #[zbus(property)]
+    fn id(&self) -> i32 {
+        let _ = &self.app_name;
+        i32::try_from(std::process::id()).unwrap_or(0)
+    }
 }
 
 #[cfg(feature = "portal")]
@@ -1094,6 +1213,12 @@ impl AtspiNodeObject {
 
     #[zbus(property)]
     fn parent(&self) -> (String, zbus::OwnedObjectPath) {
+        if self.id == A11yNodeId::ROOT
+            && let Ok(guard) = self.desktop_parent.read()
+            && let Some(parent_ref) = guard.as_ref()
+        {
+            return parent_ref.clone();
+        }
         let parent_path = self
             .tree
             .read()
@@ -1104,6 +1229,36 @@ impl AtspiNodeObject {
         let owned = zbus::OwnedObjectPath::try_from(parent_path)
             .unwrap_or_else(|_| zbus::OwnedObjectPath::default());
         (self.bus_name.clone(), owned)
+    }
+
+    #[zbus(property)]
+    fn locale(&self) -> String {
+        String::new()
+    }
+
+    fn get_interfaces(&self) -> Vec<String> {
+        let mut ifaces = vec![
+            "org.a11y.atspi.Accessible".to_owned(),
+            "org.a11y.atspi.Component".to_owned(),
+        ];
+        if self.id == A11yNodeId::ROOT {
+            ifaces.push("org.a11y.atspi.Application".to_owned());
+        }
+        ifaces
+    }
+
+    fn get_application(&self) -> (String, zbus::OwnedObjectPath) {
+        let owned = zbus::OwnedObjectPath::try_from("/org/a11y/atspi/accessible/root")
+            .unwrap_or_else(|_| zbus::OwnedObjectPath::default());
+        (self.bus_name.clone(), owned)
+    }
+
+    fn get_attributes(&self) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    fn get_localized_role_name(&self) -> String {
+        self.get_role_name()
     }
 
     fn get_child_at_index(&self, index: i32) -> (String, zbus::OwnedObjectPath) {

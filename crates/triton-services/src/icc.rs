@@ -175,13 +175,19 @@ pub fn read(path: &Path) -> Option<Profile> {
 }
 
 /// Where profiles are kept: the user's own first, then colord's and the
-/// system's, as colord looks.
+/// system's (`XDG_DATA_DIRS`/color/icc), as colord looks.
 pub fn folders() -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = crate::xdg::data_home()
         .map(|d| d.join("icc"))
         .into_iter()
         .collect();
-    folders.extend(["/var/lib/colord/icc", "/usr/share/color/icc"].map(PathBuf::from));
+    folders.push(PathBuf::from("/var/lib/colord/icc"));
+    for dir in crate::xdg::data_dirs() {
+        let color = dir.join("color/icc");
+        if !folders.contains(&color) {
+            folders.push(color);
+        }
+    }
     folders
 }
 

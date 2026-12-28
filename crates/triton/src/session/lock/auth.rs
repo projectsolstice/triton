@@ -97,7 +97,7 @@ fn installed(name: &str) -> bool {
 /// never holds up what was typed. A missing file must never leave no way
 /// back in.
 pub(crate) fn service() -> &'static str {
-    ["triton-lock", "password-auth"]
+    ["triton-lock", "password-auth", "common-auth", "system-auth"]
         .into_iter()
         .find(|name| installed(name))
         .unwrap_or("login")

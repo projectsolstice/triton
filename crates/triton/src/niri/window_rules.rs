@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use kdl::{KdlDocument, KdlNode};
+use kdl::KdlNode;
 
 use super::files::{self, Found, quoted};
 use super::layout::Column;
@@ -374,7 +374,7 @@ impl WindowRulesConfig {
         });
         let rules = std::fs::read_to_string(&ours_path)
             .ok()
-            .and_then(|text| KdlDocument::parse_v1(&text).ok())
+            .and_then(|text| crate::niri::parse_kdl(&text).ok())
             .map(|doc| doc.nodes().iter().filter_map(parse_rule_node).collect())
             .unwrap_or_default();
         Self { rules, external }
@@ -390,7 +390,7 @@ mod tests {
         let defaults = default_window_rules();
         assert_eq!(defaults.len(), 6);
         let rendered = render_rules(&defaults);
-        let doc = KdlDocument::parse_v1(&rendered).expect("parses");
+        let doc = crate::niri::parse_kdl(&rendered).expect("parses");
         let parsed: Vec<WindowRule> = doc.nodes().iter().filter_map(parse_rule_node).collect();
         assert_eq!(parsed, defaults);
     }
@@ -414,7 +414,7 @@ mod tests {
             hidden: true,
         };
         let rendered = rule.render();
-        let doc = KdlDocument::parse_v1(&rendered).expect("parses");
+        let doc = crate::niri::parse_kdl(&rendered).expect("parses");
         let parsed = parse_rule_node(&doc.nodes()[0]).expect("parsed");
         assert_eq!(parsed, rule);
     }

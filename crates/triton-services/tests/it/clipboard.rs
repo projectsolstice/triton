@@ -32,7 +32,11 @@ use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, Resource};
 
 /// What a client of ours pasted back to us, and what it typed.
-struct Compositor(mpsc::Sender<String>, mpsc::Sender<(u32, u32)>);
+struct Compositor(
+    mpsc::Sender<String>,
+    mpsc::Sender<(u32, u32)>,
+    Option<mpsc::Receiver<wayland_server::backend::GlobalId>>,
+);
 
 global!(Compositor, ZwpVirtualKeyboardManagerV1);
 
@@ -91,7 +95,7 @@ impl Dispatch<WlSeat, ()> for Compositor {
 
 impl Dispatch<ExtDataControlManagerV1, ()> for Compositor {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         client: &Client,
         _: &ExtDataControlManagerV1,
         request: ext_data_control_manager_v1::Request,
@@ -105,6 +109,10 @@ impl Dispatch<ExtDataControlManagerV1, ()> for Compositor {
             }
             ext_data_control_manager_v1::Request::GetDataDevice { id, .. } => {
                 let device = init.init(id, ());
+                if let Some(remove) = state.2.take() {
+                    display.remove_global::<Self>(remove.try_recv().expect("first seat"));
+                    return;
+                }
                 let offer = client
                     .create_resource::<ExtDataControlOfferV1, _, Self>(display, 1, ())
                     .expect("offer");
@@ -287,7 +295,7 @@ fn copies_are_kept_offered_again_and_forgotten() {
     let (tx, pasted) = mpsc::channel();
     let (keys, typed) = mpsc::channel();
     let listener = UnixListener::bind(&socket).expect("bind");
-    compositor::serve(listener, Compositor(tx, keys), |display| {
+    compositor::serve(listener, Compositor(tx, keys, None), |display| {
         display.create_global::<Compositor, WlSeat, ()>(1, ());
         display.create_global::<Compositor, ZwlrDataControlManagerV1, ()>(1, ());
         display.create_global::<Compositor, ZwpVirtualKeyboardManagerV1, ()>(1, ());
@@ -330,7 +338,7 @@ fn prefers_ext_data_control_over_zwlr() {
     let (tx, pasted) = mpsc::channel();
     let (keys, _typed) = mpsc::channel();
     let listener = UnixListener::bind(&socket).expect("bind");
-    compositor::serve(listener, Compositor(tx, keys), |display| {
+    compositor::serve(listener, Compositor(tx, keys, None), |display| {
         display.create_global::<Compositor, WlSeat, ()>(1, ());
         // Advertise zwlr first to verify ext is still preferred after registry sync.
         display.create_global::<Compositor, ZwlrDataControlManagerV1, ()>(1, ());
@@ -347,4 +355,32 @@ fn prefers_ext_data_control_over_zwlr() {
         texts(s) == ["from ext shell", "from ext outside"]
     });
     assert_eq!(pasted.recv_timeout(WAIT).as_deref(), Ok("from ext shell"));
+}
+
+#[test]
+fn clipboard_rebinds_to_an_already_advertised_seat() {
+    let Some(bus) = Bus::start() else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("wayland-seats");
+    let (tx, _) = mpsc::channel();
+    let (keys, _) = mpsc::channel();
+    let (send, remove) = mpsc::channel();
+    let listener = UnixListener::bind(&socket).expect("bind");
+    compositor::serve(
+        listener,
+        Compositor(tx, keys, Some(remove)),
+        move |display| {
+            let first = display.create_global::<Compositor, WlSeat, ()>(1, ());
+            send.send(first).expect("seat");
+            display.create_global::<Compositor, WlSeat, ()>(1, ());
+            display.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
+        },
+    );
+    let (_handle, mut events) = start(Config {
+        wayland_socket: Some(socket),
+        ..bus.config()
+    });
+    events.until("selection from replacement seat", |s| {
+        texts(s) == ["from ext outside"]
+    });
 }

@@ -582,6 +582,17 @@ pub enum AppCommand<Id, Timer> {
     /// offer) without blocking the event loop and deliver [`crate::InputEvent::Paste`]
     /// to the focused element on surface `Id`.
     RequestClipboardPaste(Id),
+    /// Publish plain UTF-8 text to the Wayland primary selection
+    /// (`zwp_primary_selection_v1`) for middle-click paste.
+    SetPrimarySelection(String),
+    /// Read UTF-8 text from the Wayland primary selection
+    /// (`zwp_primary_selection_v1`) without blocking and deliver
+    /// [`crate::InputEvent::Paste`] to the focused element on surface `Id`.
+    RequestPrimaryPaste(Id),
+    /// Hold or release a Wayland compositor idle inhibitor
+    /// (`zwp_idle_inhibit_manager_v1`) so compositor idle timers (such as
+    /// `ext-idle-notify-v1`) stay paused while active.
+    SetIdleInhibit(bool),
     /// Capture raw keyboard and/or pointer input on a surface for an embedded
     /// VM viewport or game (`zwp_pointer_constraints_v1`, `zwp_relative_pointer_v1`,
     /// `zwp_keyboard_shortcuts_inhibit_v1`). While active on a surface, keyboard

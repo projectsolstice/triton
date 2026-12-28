@@ -23,11 +23,13 @@ impl TritonShell {
         let wanted = wanted.at(self.wall_now(now));
         let was = self.state.prefs.keep_awake;
         self.state.prefs.keep_awake = wanted;
+        let mut cmds = Vec::new();
         if was.on() != wanted.on() {
             self.hold_keys();
+            cmds.push(AppCommand::SetIdleInhibit(wanted.on()));
         }
         self.remember_prefs();
-        let mut cmds = self.follow_keep_awake(now);
+        cmds.extend(self.follow_keep_awake(now));
         cmds.extend(redraw());
         cmds
     }

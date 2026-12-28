@@ -316,14 +316,23 @@ impl Egl {
             .split_whitespace()
             .any(|ext| ext == "EGL_EXT_buffer_age" || ext == "EGL_KHR_partial_update");
 
-        let has_swap_with_damage = extensions
+        let swap_with_damage_symbol = if extensions
             .split_whitespace()
-            .any(|ext| ext == "EGL_KHR_swap_buffers_with_damage");
-        let swap_with_damage = has_swap_with_damage
-            .then(|| instance.get_proc_address("eglSwapBuffersWithDamageKHR"))
-            .flatten()
+            .any(|ext| ext == "EGL_KHR_swap_buffers_with_damage")
+        {
+            Some("eglSwapBuffersWithDamageKHR")
+        } else if extensions
+            .split_whitespace()
+            .any(|ext| ext == "EGL_EXT_swap_buffers_with_damage")
+        {
+            Some("eglSwapBuffersWithDamageEXT")
+        } else {
+            None
+        };
+        let swap_with_damage = swap_with_damage_symbol
+            .and_then(|sym| instance.get_proc_address(sym))
             .map(|f| {
-                // SAFETY: `eglSwapBuffersWithDamageKHR` has the `SwapWithDamageFn` C signature.
+                // SAFETY: `eglSwapBuffersWithDamage{KHR,EXT}` share the `SwapWithDamageFn` C signature.
                 unsafe { std::mem::transmute::<extern "system" fn(), SwapWithDamageFn>(f) }
             });
         let dmabuf_importer = resolve_dmabuf_importer(&instance, display, &extensions);

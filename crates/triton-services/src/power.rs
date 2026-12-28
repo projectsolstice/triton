@@ -66,14 +66,30 @@ fn profile_list(props: &Props) -> Vec<PowerProfile> {
 }
 
 /// Its changes arrive as `UPower` signals like any other.
-async fn keyboard_light(conn: &Connection) -> Option<KeyboardLight> {
-    let get = async |method| -> Option<u8> {
-        let value: zbus::Result<i32> = dbus::call(conn, UPOWER, KBD_PATH, KBD, method, &()).await;
-        u8::try_from(value.ok()?).ok()
+/// When hardware reports `max_brightness > 255`, scale to `0..=100` for the UI
+/// and remember the raw maximum so `SetBrightness` scales back accurately.
+async fn keyboard_light(conn: &Connection) -> Option<(KeyboardLight, i32)> {
+    let get = async |method| -> Option<i32> {
+        dbus::call(conn, UPOWER, KBD_PATH, KBD, method, &())
+            .await
+            .ok()
     };
-    let max = get("GetMaxBrightness").await.filter(|max| *max > 0)?;
-    let level = get("GetBrightness").await?.min(max);
-    Some(KeyboardLight { level, max })
+    let raw_max = get("GetMaxBrightness").await.filter(|&m| m > 0)?;
+    let raw_level = get("GetBrightness").await?.clamp(0, raw_max);
+    let light = if let Ok(max) = u8::try_from(raw_max) {
+        KeyboardLight {
+            level: u8::try_from(raw_level).unwrap_or(max).min(max),
+            max,
+        }
+    } else {
+        let pct = ((i64::from(raw_level) * 100 + i64::from(raw_max) / 2) / i64::from(raw_max))
+            .clamp(0, 100) as u8;
+        KeyboardLight {
+            level: pct,
+            max: 100,
+        }
+    };
+    Some((light, raw_max))
 }
 
 /// The hold on power saver for a low battery.
@@ -126,12 +142,14 @@ impl Saver {
     }
 }
 
-async fn read(conn: &Connection, charge: &ChargeControl, held: bool) -> Power {
+async fn read(conn: &Connection, charge: &ChargeControl, held: bool) -> (Power, Option<i32>) {
     let critical: zbus::Result<String> =
         dbus::call(conn, UPOWER, UPOWER_PATH, UPOWER, "GetCriticalAction", &()).await;
+    let kbd = keyboard_light(conn).await;
+    let kbd_raw_max = kbd.as_ref().map(|(_, max)| *max);
     let mut power = Power {
         charge_limit: charge.read(),
-        keyboard_light: keyboard_light(conn).await,
+        keyboard_light: kbd.map(|(light, _)| light),
         saver_held: held,
         critical_action: critical.ok().filter(|a| !a.is_empty()),
         ..Power::default()
@@ -148,7 +166,7 @@ async fn read(conn: &Connection, charge: &ChargeControl, held: bool) -> Power {
         }
         Err(err) => debug!(%err, "power profiles unavailable"),
     }
-    power
+    (power, kbd_raw_max)
 }
 
 pub(crate) async fn run(
@@ -166,7 +184,7 @@ pub(crate) async fn run(
     };
     let mut saver = Saver::default();
     let mut restarted = false;
-    let mut state = read(&conn, &charge, saver.held()).await;
+    let (mut state, mut kbd_raw_max) = read(&conn, &charge, saver.held()).await;
     // The password prompt is answered while this waits.
     let (written_tx, mut written) = mpsc::channel(1);
     sink.update(Update::Power(state.clone()));
@@ -226,13 +244,20 @@ pub(crate) async fn run(
                             saver.release(&conn).await;
                         }
                         Command::SetKeyboardLight(level) => {
+                            let raw_level = match kbd_raw_max {
+                                Some(raw_max) if raw_max > 255 => {
+                                    ((i64::from(level.min(100)) * i64::from(raw_max) + 50) / 100)
+                                        .clamp(0, i64::from(raw_max)) as i32
+                                }
+                                _ => i32::from(level),
+                            };
                             let set: zbus::Result<()> = dbus::call(
                                 &conn,
                                 UPOWER,
                                 KBD_PATH,
                                 KBD,
                                 "SetBrightness",
-                                &(i32::from(level),),
+                                &(raw_level,),
                             )
                             .await;
                             if let Err(err) = set {
@@ -256,7 +281,8 @@ pub(crate) async fn run(
                 }
             }
         }
-        let next = read(&conn, &charge, saver.held()).await;
+        let (next, next_raw_max) = read(&conn, &charge, saver.held()).await;
+        kbd_raw_max = next_raw_max;
         if failed_profile.is_some() && failed_profile != next.active_profile {
             sink.event(Event::Failed(Failure::PowerProfile));
         }

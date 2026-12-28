@@ -159,6 +159,14 @@ pub(crate) async fn write(old: &Proxy, proxy: &Proxy) -> std::io::Result<()> {
     for [schema, key, value] in changes(old, proxy) {
         gsettings::write(&schema, &key, &value).await?;
     }
+    // GLib/libproxy ignore per-protocol `https`/`ftp`/`socks` hosts when
+    // `use-same-proxy` is `true` (GNOME's default). Ensure it is `false`
+    // whenever manual per-protocol settings are written.
+    if proxy.mode == ProxyMode::Manual
+        && (!proxy.https.is_empty() || !proxy.ftp.is_empty() || !proxy.socks.is_empty())
+    {
+        let _ = gsettings::write(SCHEMA, "use-same-proxy", "false").await;
+    }
     Ok(())
 }
 

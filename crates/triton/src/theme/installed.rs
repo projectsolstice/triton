@@ -110,13 +110,51 @@ fn with_key(text: &str, key: &str, value: &str) -> String {
 /// Set the icon theme in GTK's own files, which Triton's icons also follow.
 /// `false` when one of them could not be written.
 pub fn write_gtk_icon_theme(config: &Path, name: &str) -> bool {
+    update_gtk(config, &[("gtk-icon-theme-name", name)])
+}
+
+fn update_gtk(config: &Path, changes: &[(&str, &str)]) -> bool {
+    // Icon and cursor updates can be scheduled by separate workers.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let mut written = true;
     for version in ["gtk-3.0", "gtk-4.0"] {
         let path = config.join(version).join("settings.ini");
-        let held = std::fs::read_to_string(&path).unwrap_or_default();
-        let new = with_key(&held, "gtk-icon-theme-name", name);
+        let mut new = match std::fs::read_to_string(&path) {
+            Ok(held) => held,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => {
+                warn!(%err, path = %path.display(), "cannot read GTK settings");
+                written = false;
+                continue;
+            }
+        };
+        for &(key, value) in changes {
+            new = with_key(&new, key, value);
+        }
         if let Err((_, path, err)) = atomic_write(&path, &new, "settings.ini") {
-            warn!(%err, path = %path.display(), "failed to set the icon theme");
+            warn!(%err, path = %path.display(), "failed to update GTK settings");
+            written = false;
+        }
+    }
+    written
+}
+
+/// Set the cursor theme and size in GTK's `settings.ini` files and
+/// `~/.icons/default/index.theme` (for XWayland / Qt / non-gsettings apps).
+pub fn write_gtk_cursor(config: &Path, theme: &str, size: u8) -> bool {
+    let mut written = update_gtk(
+        config,
+        &[
+            ("gtk-cursor-theme-name", theme),
+            ("gtk-cursor-theme-size", &size.to_string()),
+        ],
+    );
+    if let Some(home) = std::env::var_os("HOME") {
+        let path = std::path::PathBuf::from(home).join(".icons/default/index.theme");
+        let content = format!("[Icon Theme]\nInherits={theme}\n");
+        if let Err((_, path, err)) = atomic_write(&path, &content, "index.theme") {
+            warn!(%err, path = %path.display(), "failed to write ~/.icons/default/index.theme");
             written = false;
         }
     }

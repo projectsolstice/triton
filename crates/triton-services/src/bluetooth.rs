@@ -147,12 +147,19 @@ async fn run_command(conn: &Connection, adapter: &str, command: &Command) -> zbu
         Command::TrustDevice(device, on) => {
             dbus::set_property(conn, SERVICE, device, DEVICE, "Trusted", Variant::from(*on)).await
         }
-        // BlueZ unpairs it and drops what it kept.
+        // BlueZ unpairs it and drops what it kept. Derive the device's own
+        // parent adapter path (e.g. `/org/bluez/hci1` from `/org/bluez/hci1/dev_...`)
+        // so multi-adapter setups remove from the right adapter.
         Command::ForgetDevice(device) => {
             let path = zbus::ObjectPath::try_from(device.as_str())?;
+            let owner_adapter = device
+                .rsplit_once('/')
+                .map(|(parent, _)| parent)
+                .filter(|p| p.starts_with("/org/bluez/"))
+                .unwrap_or(adapter);
             conn.call_method(
                 Some(SERVICE),
-                adapter,
+                owner_adapter,
                 Some(ADAPTER),
                 "RemoveDevice",
                 &(path,),
