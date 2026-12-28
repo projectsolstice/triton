@@ -138,7 +138,14 @@ impl TritonShell {
             );
         }
         self.state.wallpaper.per_output.clear();
-        let cmds = self.set_wallpaper(path, None, now);
+        let cmds = self.set_wallpaper(path.clone(), None, now);
+        if self
+            .theme_sync
+            .as_ref()
+            .is_some_and(|cfg| cfg.apply_gsettings)
+        {
+            self.sync_wallpaper_uri(&path);
+        }
         self.sync_external_theme();
         cmds
     }
@@ -407,6 +414,13 @@ impl TritonShell {
         }
     }
 
+    fn sync_wallpaper_uri(&mut self, path: &Path) {
+        let uri = file_uri(path);
+        for key in ["picture-uri", "picture-uri-dark"] {
+            self.desktop_setting("org.gnome.desktop.background", key, &uri);
+        }
+    }
+
     /// Schedule an external desktop theme sync (GTK3/4 `gtk.css`,
     /// `triton/theme.kdl`, and `gsettings`), debounced when running under an
     /// event loop so rapid wallpaper/accent/output changes coalesce into one
@@ -430,6 +444,7 @@ impl TritonShell {
         if self.previewing_wallpaper() {
             return;
         }
+        let from_portal = std::mem::take(&mut self.portal_theme_pending);
         self.keep_for_screens();
         if self.state.backend != BackendMode::RealServices {
             return;
@@ -476,6 +491,9 @@ impl TritonShell {
             "Could not give apps the new colors",
             work,
         );
+        if from_portal {
+            return;
+        }
         // GTK 3 only reads the shell's colours through adw-gtk3.
         if cfg.apply_gsettings && Path::new("/usr/share/themes/adw-gtk3").is_dir() {
             let theme = match self.state.theme.variant {
@@ -489,6 +507,9 @@ impl TritonShell {
             self.desktop_setting(crate::accessibility::INTERFACE, "color-scheme", scheme);
             let accent = pipeline::accent_color_name(self.state.theme.scheme.primary);
             self.desktop_setting(crate::accessibility::INTERFACE, "accent-color", accent);
+            if let Some(path) = &self.state.wallpaper.default_path {
+                self.sync_wallpaper_uri(&path.clone());
+            }
         }
     }
 
@@ -508,6 +529,21 @@ impl TritonShell {
 }
 
 static LATEST_KEEP: AtomicU64 = AtomicU64::new(0);
+
+/// Encode a filesystem path as a `file://` URI for `org.gnome.desktop.background`.
+fn file_uri(path: &Path) -> String {
+    use std::fmt::Write as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(byte as char);
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
 
 /// Keep an already-decoded wallpaper for the lock and login screens on a
 /// thread of its own (QOI encode only, no re-decode). Only the latest wish is

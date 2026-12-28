@@ -15,5 +15,6 @@ mod night_light;
 mod notifications;
 mod on_demand;
 mod polkit;
+mod portals;
 mod thunderbolt;
 mod tray;

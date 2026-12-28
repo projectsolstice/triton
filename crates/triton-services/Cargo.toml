@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+triton-portal.workspace = true
 calcard.workspace = true
 jiff.workspace = true
 futures-util = { workspace = true, features = ["std"] }

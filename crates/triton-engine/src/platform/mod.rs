@@ -99,6 +99,10 @@ use smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::cli
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
     wp_viewport, wp_viewporter,
 };
+use smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::{
+    zxdg_exported_v2::ZxdgExportedV2, zxdg_exporter_v2::ZxdgExporterV2,
+};
+use smithay_client_toolkit::reexports::protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 use smithay_client_toolkit::registry::RegistryState;
 use smithay_client_toolkit::seat::keyboard::{
     Keysym, Modifiers as XkbModifiers,
@@ -244,6 +248,8 @@ struct SurfaceHost<A: ShellApp> {
     viewport: Option<wp_viewport::WpViewport>,
     fractional: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     effect: Option<ExtBackgroundEffectSurfaceV1>,
+    /// `xdg-foreign-v2` export for toplevel windows (`parent_window` in XDG portals).
+    foreign_export: Option<ZxdgExportedV2>,
     logical: (u32, u32),
     buffer: (u32, u32),
     scale: f32,
@@ -487,6 +493,8 @@ struct Runtime<A: ShellApp> {
     keymap: Option<xkb::Keymap>,
     layout: u32,
     viewporter: Option<wp_viewporter::WpViewporter>,
+    toplevel_icon_manager: Option<XdgToplevelIconManagerV1>,
+    xdg_exporter: Option<ZxdgExporterV2>,
 
     egl: Egl,
     wl_egl: WlEgl,
@@ -665,11 +673,19 @@ impl<A: ShellApp> Runtime<A> {
         let viewporter = globals
             .bind::<wp_viewporter::WpViewporter, _, _>(qh, 1..=1, GlobalData)
             .ok();
+        let toplevel_icon_manager = globals
+            .bind::<XdgToplevelIconManagerV1, _, _>(qh, 1..=1, GlobalData)
+            .ok();
+        let xdg_exporter = globals
+            .bind::<ZxdgExporterV2, _, _>(qh, 1..=1, GlobalData)
+            .ok();
 
         tracing::info!(
             fractional_scale = fs_manager.is_some(),
             viewporter = viewporter.is_some(),
             bg_effect = effect_state.ext_background_effect_manager_v1().is_ok(),
+            toplevel_icon = toplevel_icon_manager.is_some(),
+            xdg_foreign = xdg_exporter.is_some(),
             "bound Wayland globals"
         );
 
@@ -734,6 +750,8 @@ impl<A: ShellApp> Runtime<A> {
             keymap: None,
             layout: 0,
             viewporter,
+            toplevel_icon_manager,
+            xdg_exporter,
             egl,
             wl_egl,
             gpu: None,

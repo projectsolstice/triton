@@ -95,12 +95,14 @@ impl TritonShell {
         Vec::new()
     }
 
-    /// Keep logind from the keys Settings gives to someone else.
+    /// Keep logind from the keys Settings gives to someone else, and hold an
+    /// `idle` inhibitor while Caffeinate is on.
     pub(super) fn hold_keys(&mut self) {
         self.tell(Command::HoldKeys {
             power: self.state.input.power_key != PowerKey::Suspend,
             lid: !self.state.prefs.lid_suspends
                 || (self.state.prefs.keep_awake.on() && self.state.prefs.keep_awake_lid),
+            idle: self.state.prefs.keep_awake.on(),
         });
     }
 

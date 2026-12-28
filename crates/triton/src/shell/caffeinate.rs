@@ -104,7 +104,8 @@ mod tests {
         }));
         assert!(shell.sent_commands().contains(&Command::HoldKeys {
             power: false,
-            lid: true
+            lid: true,
+            idle: true,
         }));
         // Still on a minute in; off once the half hour is up.
         let _ = shell.on_timer(TimerTag::KeepAwake, start + Duration::from_secs(60));
@@ -115,7 +116,8 @@ mod tests {
             shell.sent_commands().last(),
             Some(&Command::HoldKeys {
                 power: false,
-                lid: false
+                lid: false,
+                idle: false,
             })
         );
     }

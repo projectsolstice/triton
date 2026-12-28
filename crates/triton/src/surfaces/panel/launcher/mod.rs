@@ -74,20 +74,15 @@ fn run_effects(run: Run, state: &ShellState) -> Vec<Effect> {
         Run::FocusWindow(id) => Effect::Niri(NiriAction::FocusWindow(id)),
         Run::CloseWindow(id) => Effect::Niri(NiriAction::CloseWindow(id)),
         Run::App(id, action) => {
-            let command = state
-                .apps
-                .iter()
-                .find(|app| app.id == id)
-                .and_then(|app| app.command(action.as_deref(), state.terminal.as_deref()));
-            let Some(command) = command else {
-                tracing::warn!(id, "cannot run this application: no terminal for it");
+            let Some(app) = state.apps.iter().find(|app| app.id == id) else {
+                tracing::warn!(id, "cannot run this application: unknown desktop id");
                 return Vec::new();
             };
-            return vec![
-                Effect::Niri(NiriAction::Spawn(command)),
-                Effect::Launched(id),
-                Effect::Close,
-            ];
+            let Some(launch) = state.launch(app, action) else {
+                tracing::warn!(id, "cannot run this application: no executable command");
+                return Vec::new();
+            };
+            return vec![Effect::Launch(id, launch), Effect::Close];
         }
         Run::PinToDock(id) => return vec![Effect::PinToDock(id)],
         Run::UnpinFromDock(id) => return vec![Effect::UnpinFromDock(id)],

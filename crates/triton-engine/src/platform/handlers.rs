@@ -41,6 +41,14 @@ use smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::{
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
     wp_viewport, wp_viewporter,
 };
+use smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::{
+    zxdg_exported_v2::{self, ZxdgExportedV2},
+    zxdg_exporter_v2::{self, ZxdgExporterV2},
+};
+use smithay_client_toolkit::reexports::protocols::xdg::toplevel_icon::v1::client::{
+    xdg_toplevel_icon_manager_v1::{self, XdgToplevelIconManagerV1},
+    xdg_toplevel_icon_v1::{self, XdgToplevelIconV1},
+};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers as XkbModifiers, RawModifiers,
@@ -1179,6 +1187,63 @@ impl<A: ShellApp> Dispatch2<wp_viewport::WpViewport, Runtime<A>> for SurfaceTag<
         _: &Connection,
         _: &QueueHandle<Runtime<A>>,
     ) {
+    }
+}
+
+impl<A: ShellApp> Dispatch2<XdgToplevelIconManagerV1, Runtime<A>> for GlobalData {
+    fn event(
+        &self,
+        _: &mut Runtime<A>,
+        _: &XdgToplevelIconManagerV1,
+        _: xdg_toplevel_icon_manager_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<Runtime<A>>,
+    ) {
+    }
+}
+
+impl<A: ShellApp> Dispatch2<XdgToplevelIconV1, Runtime<A>> for GlobalData {
+    fn event(
+        &self,
+        _: &mut Runtime<A>,
+        _: &XdgToplevelIconV1,
+        _: xdg_toplevel_icon_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<Runtime<A>>,
+    ) {
+    }
+}
+
+impl<A: ShellApp> Dispatch2<ZxdgExporterV2, Runtime<A>> for GlobalData {
+    fn event(
+        &self,
+        _: &mut Runtime<A>,
+        _: &ZxdgExporterV2,
+        _: zxdg_exporter_v2::Event,
+        _: &Connection,
+        _: &QueueHandle<Runtime<A>>,
+    ) {
+    }
+}
+
+impl<A: ShellApp> Dispatch2<ZxdgExportedV2, Runtime<A>> for SurfaceTag<A::SurfaceId> {
+    fn event(
+        &self,
+        rt: &mut Runtime<A>,
+        export: &ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        _: &Connection,
+        _: &QueueHandle<Runtime<A>>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event
+            && rt
+                .hosts
+                .get(&self.0)
+                .and_then(|host| host.foreign_export.as_ref())
+                == Some(export)
+        {
+            rt.app.on_portal_parent(self.0, format!("wayland:{handle}"));
+        }
     }
 }
 

@@ -498,7 +498,25 @@ pub struct ShellState {
     pub(crate) alert: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Launch {
+    Activate { id: String, action: Option<String> },
+    Spawn(Vec<String>),
+}
+
 impl ShellState {
+    pub(crate) fn launch(&self, app: &App, action: Option<String>) -> Option<Launch> {
+        if app.dbus {
+            Some(Launch::Activate {
+                id: app.id.clone(),
+                action,
+            })
+        } else {
+            app.command(action.as_deref(), self.terminal.as_deref())
+                .map(Launch::Spawn)
+        }
+    }
+
     /// The sensor turns the built-in screen: there is one and the rotation is
     /// not locked. Its orientation is then not a choice (GNOME greys it out).
     pub fn auto_rotating(&self) -> bool {

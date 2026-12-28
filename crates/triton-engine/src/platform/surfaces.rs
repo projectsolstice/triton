@@ -97,6 +97,9 @@ impl<A: ShellApp> Runtime<A> {
             grab.destroy();
         }
         if let Some(host) = self.hosts.remove(&id) {
+            if let Some(export) = &host.foreign_export {
+                export.destroy();
+            }
             let _ = self.egl.make_current(None);
             self.egl.destroy_surface(host.egl_surface);
             drop(host);
@@ -385,6 +388,14 @@ impl<A: ShellApp> Runtime<A> {
                 window.set_title(w.title.clone());
                 window.set_app_id(w.app_id.clone());
                 window.set_min_size(w.min_size);
+                if !w.app_id.is_empty()
+                    && let Some(mgr) = &self.toplevel_icon_manager
+                {
+                    let icon = mgr.create_icon(qh, GlobalData);
+                    icon.set_name(w.app_id.clone());
+                    mgr.set_icon(window.xdg_toplevel(), Some(&icon));
+                    icon.destroy();
+                }
                 if !self
                     .hosts
                     .values()
@@ -474,6 +485,13 @@ impl<A: ShellApp> Runtime<A> {
             );
         }
         let effect = self.effect_state.get_background_effect(&surface, qh).ok();
+        let foreign_export = if matches!(role, Role::Window(_)) {
+            self.xdg_exporter
+                .as_ref()
+                .map(|exporter| exporter.export_toplevel(&surface, qh, tag))
+        } else {
+            None
+        };
 
         // Initialize the shared GLES3 renderer on the dummy/surfaceless context
         // so Mesa does not prematurely allocate a backbuffer for `egl_surface`
@@ -509,6 +527,7 @@ impl<A: ShellApp> Runtime<A> {
                 viewport,
                 fractional,
                 effect,
+                foreign_export,
                 logical: initial_logical,
                 buffer: initial_buffer,
                 scale: initial_scale,
