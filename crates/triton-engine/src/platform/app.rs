@@ -407,6 +407,25 @@ pub struct ViewContext<'a> {
     pub images: &'a ImageStore,
 }
 
+impl ViewContext<'_> {
+    pub fn desktop_preferences(&self) -> crate::DesktopPreferences {
+        self.state.preferences.clone()
+    }
+
+    pub fn can_maximize(&self) -> bool {
+        self.state
+            .decoration
+            .is_none_or(|(_, _, maximize)| maximize)
+    }
+
+    /// None when the compositor owns the frame, or a tiled/fullscreen window
+    /// has no chrome. Otherwise returns support for minimize and maximize.
+    pub fn client_window_controls(&self) -> Option<(bool, bool)> {
+        let (client, minimize, maximize) = self.state.decoration.unwrap_or((true, true, true));
+        (client && !self.window_tiled && !self.window_fullscreen).then_some((minimize, maximize))
+    }
+}
+
 /// The interaction and animation state borrowed by interactive widgets.
 pub struct WidgetContext<'a> {
     pub interaction: &'a InteractionState,
@@ -617,6 +636,13 @@ pub enum AppCommand<Id, Timer> {
 
 /// Application trait implemented by Triton shell surfaces in 100% safe Rust.
 pub trait ShellApp: 'static {
+    /// Desktop adapters opt into startup activation and the Settings portal.
+    const DESKTOP_APP: bool = false;
+
+    /// Stable storage key for a persistent toplevel. Shell surfaces are transient.
+    fn window_state_key(&self, _id: Self::SurfaceId) -> Option<&'static str> {
+        None
+    }
     type SurfaceId: Copy + Eq + Hash + Send + Sync + fmt::Debug + 'static;
     type Message: fmt::Debug + 'static;
     /// Names the app's timers (see [`AppCommand::ScheduleTimer`]).
@@ -800,6 +826,10 @@ pub trait ShellApp: 'static {
     /// rendered frame.
     fn sync_images(&mut self, _images: &mut ImageStore) {}
 
+    /// Consume the latest streaming images immediately before building a
+    /// surface. Unlike sync_images, this never runs just to process input.
+    fn sync_frame_images(&mut self, _images: &mut ImageStore) {}
+
     /// Called once right before the event loop exits, with per-surface metrics.
     fn on_exit(&mut self, _metrics: &HashMap<Self::SurfaceId, SurfaceMetrics>) {}
 }
@@ -841,7 +871,7 @@ impl<E> EventSender<E> {
 /// Pass to [`super::run_with_events`] for live Wayland execution, or drain
 /// deterministically inside [`crate::HeadlessSession::drain_events`].
 pub struct EventReceiver<E> {
-    pub(super) rx: calloop_channel::Channel<E>,
+    pub(crate) rx: calloop_channel::Channel<E>,
 }
 
 impl<E> fmt::Debug for EventReceiver<E> {

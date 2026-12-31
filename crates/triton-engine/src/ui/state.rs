@@ -42,6 +42,8 @@ pub enum EngineAction {
     ScrollIntoView(NodeKey),
     /// Begin an interactive compositor window move (`xdg_toplevel::move_`).
     StartWindowMove,
+    /// Ask the compositor for its native menu at surface-local coordinates.
+    ShowWindowMenu(i32, i32),
     /// Begin an interactive compositor window resize (`xdg_toplevel::resize`).
     StartWindowResize(ResizeEdge),
     /// Toggle maximized state on the current desktop window.
@@ -63,6 +65,9 @@ pub enum EngineAction {
 /// drops entries for widgets that left the tree.
 #[derive(Default)]
 pub struct WidgetStateStore {
+    pub(crate) preferences: crate::DesktopPreferences,
+    pub(crate) window_menu: Option<bool>,
+    pub(crate) decoration: Option<(bool, bool, bool)>,
     entries: HashMap<(NodeKey, TypeId), Box<dyn Any>>,
     seen: HashSet<NodeKey>,
     next_redraw_at: Option<Instant>,
@@ -259,6 +264,16 @@ impl LocalEventCtx<'_> {
     /// Begin an interactive CSD window drag-to-move on the current toplevel.
     pub fn start_window_move(&mut self) {
         self.actions.push(EngineAction::StartWindowMove);
+    }
+
+    /// Invoke the compositor menu during the triggering pointer press.
+    pub fn show_window_menu(&mut self, (x, y): (f32, f32)) {
+        if self.state.window_menu != Some(false) {
+            self.actions.push(EngineAction::ShowWindowMenu(
+                x.round() as i32,
+                y.round() as i32,
+            ));
+        }
     }
 
     /// Begin an interactive CSD window resize from `edge` on the current toplevel.

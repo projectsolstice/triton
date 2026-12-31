@@ -933,7 +933,32 @@ impl<A: ShellApp> WindowHandler for Runtime<A> {
         let Some(id) = self.surface_id_for_wl(window.wl_surface()) else {
             return;
         };
-        let cur = self.hosts.get(&id).map_or((1, 1), |h| h.logical);
+        let focused = configure.is_activated();
+        // SCTK is_tiled() requires all four edges. Half-tiled windows may
+        // omit an edge and still belong to the compositor's layout.
+        let tiled = configure.is_tiled_top()
+            || configure.is_tiled_bottom()
+            || configure.is_tiled_left()
+            || configure.is_tiled_right();
+        let fullscreen = configure.is_fullscreen();
+        let maximized = configure.is_maximized();
+        let cur = self.hosts.get(&id).map_or((1, 1), |host| {
+            let size = if !maximized
+                && !fullscreen
+                && !tiled
+                && (host.window_maximized || host.window_fullscreen || host.window_tiled)
+                && let Some(saved) = &host.saved_window
+            {
+                (saved.geometry.width, saved.geometry.height)
+            } else {
+                host.logical
+            };
+            let min = match &host.spec.kind {
+                SurfaceKind::Window(w) => w.min_size,
+                _ => None,
+            };
+            super::lifecycle::fit_window(size, configure.suggested_bounds, min)
+        });
         let w = configure
             .new_size
             .0
@@ -942,13 +967,30 @@ impl<A: ShellApp> WindowHandler for Runtime<A> {
             .new_size
             .1
             .map_or(cur.1, std::num::NonZeroU32::get);
-        let focused = configure.is_activated();
-        let tiled = configure.is_tiled();
-        let fullscreen = configure.is_fullscreen();
-        let maximized = configure.is_maximized();
         if let Some(host) = self.hosts.get_mut(&id) {
             host.window_focused = focused;
             host.window_tiled = tiled;
+            if let Some(saved) = &mut host.saved_window {
+                if !tiled
+                    && !fullscreen
+                    && !maximized
+                    && (configure.new_size == (None, None) || configure.is_resizing())
+                {
+                    saved.allow_client_size();
+                }
+                saved.configure((w, h), tiled, fullscreen, maximized);
+            }
+            use smithay_client_toolkit::{
+                reexports::csd_frame::WindowManagerCapabilities as Caps,
+                shell::xdg::window::DecorationMode,
+            };
+            host.widget_state.window_menu =
+                Some(configure.capabilities.contains(Caps::WINDOW_MENU));
+            host.widget_state.decoration = Some((
+                configure.decoration_mode == DecorationMode::Client,
+                configure.capabilities.contains(Caps::MINIMIZE),
+                configure.capabilities.contains(Caps::MAXIMIZE),
+            ));
             host.window_fullscreen = fullscreen;
             host.window_maximized = maximized;
             host.pending_fullscreen = None;
@@ -956,6 +998,10 @@ impl<A: ShellApp> WindowHandler for Runtime<A> {
         }
         self.resize_host(id, w, h);
         self.present(id, qh);
+        // Activation must target a mapped toplevel, and a launch token is single-use.
+        if let (Some(activation), Some(token)) = (&self.activation, self.startup_token.take()) {
+            activation.activate::<Self>(window.wl_surface(), token);
+        }
     }
 }
 

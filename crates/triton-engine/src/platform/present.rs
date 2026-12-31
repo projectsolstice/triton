@@ -9,6 +9,7 @@ impl<A: ShellApp> Runtime<A> {
         self.text.begin_frame();
         // Let the app stage image inserts/updates/removals before view + paint.
         self.sync_app_images();
+        self.app.sync_frame_images(&mut self.images);
 
         let (logical, scale, sizing, is_layer) = {
             let Some(host) = self.hosts.get_mut(&id) else {
@@ -36,10 +37,10 @@ impl<A: ShellApp> Runtime<A> {
             let Some(host) = self.hosts.get_mut(&id) else {
                 return;
             };
-            host.animator.begin_frame(now, self.reduce_motion);
-            let _ = host
-                .interaction
-                .step_scroll_physics(now, self.reduce_motion);
+            host.widget_state.preferences = self.preferences.clone();
+            let reduce_motion = self.reduce_motion || self.preferences.reduced_motion;
+            host.animator.begin_frame(now, reduce_motion);
+            let _ = host.interaction.step_scroll_physics(now, reduce_motion);
             host.widget_state.begin_frame();
             let mut ctx = ViewContext {
                 now,
@@ -255,6 +256,12 @@ impl<A: ShellApp> Runtime<A> {
             return false;
         }
         self.egl.set_swap_interval(0);
+        if let Some(gpu) = &mut self.gpu {
+            gpu.sync_images(&mut self.images);
+        }
+        if self.try_scanout(id, qh) {
+            return true;
+        }
         let age = self.egl.buffer_age(egl_surface);
         let surface_size = (
             i32::try_from(bw).unwrap_or(i32::MAX),
@@ -283,6 +290,7 @@ impl<A: ShellApp> Runtime<A> {
                 &mut self.images,
                 Some(dmg),
             );
+            gpu.release_reads(&self.egl, &self.draw_list);
         }
         // Attach the next vsync frame callback BEFORE `eglSwapBuffers` so the
         // buffer attach and frame callback commit atomically in ONE commit.

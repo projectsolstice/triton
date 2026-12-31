@@ -55,9 +55,7 @@ impl<M> std::fmt::Debug for SearchField<M> {
     }
 }
 
-/// The launcher search pill: Wave icon disc (the
-/// `.hx` grammar — 9-lobe SDF, never a circle), veil background, `primary`
-/// focus ring, live caret, optional trailing clear button and [`keycap`] hint.
+/// Search field with a leading glyph, live caret, optional clear button and key hint.
 pub fn search_field<M: 'static>(
     theme: &Theme,
     interaction: &InteractionState,
@@ -68,21 +66,12 @@ pub fn search_field<M: 'static>(
     let state = &*super::composing(state, interaction, spec.key);
     let focused = interaction.is_focused(spec.key);
     let (border_w, border_col) = field_border(focused, false, theme);
-    let disc_bg = theme.scheme.primary_container;
-    let disc_fg = theme.scheme.on_primary_container;
-
-    let disc = box_()
-        .size(metric::search::DISC, metric::search::DISC)
-        .items_center()
-        .justify_center()
-        .wave()
-        .bg(disc_bg)
-        .child(icon(
-            Icon::Search,
-            IconStyle::Outlined,
-            SIZE.icon_m,
-            disc_fg,
-        ));
+    let disc = icon(
+        Icon::Search,
+        IconStyle::Outlined,
+        SIZE.icon_m,
+        theme.scheme.on_surface_variant,
+    );
 
     let shown = if state.value.is_empty() {
         spec.placeholder.clone()
@@ -100,7 +89,7 @@ pub fn search_field<M: 'static>(
             0.0,
             metric::field::SEARCH_END,
             0.0,
-            metric::field::INSET_DISC,
+            metric::field::SEARCH_END,
         ))
         .gap(metric::field::GAP)
         .items_center()

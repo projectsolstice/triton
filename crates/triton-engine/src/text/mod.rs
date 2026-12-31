@@ -445,6 +445,7 @@ impl AtlasUpload<'_> {
 /// Text shaping, font database, and LRU/resettable glyph atlas.
 #[derive(Debug)]
 pub struct TextEngine {
+    desktop: crate::DesktopPreferences,
     font_system: FontSystem,
     swash: SwashCache,
     runs: HashMap<u64, CachedRun>,
@@ -520,12 +521,34 @@ impl TextEngine {
         self.font_epoch = next_font_epoch();
     }
 
+    pub fn set_desktop_fonts(&mut self, prefs: &crate::DesktopPreferences) {
+        if self.desktop.font == prefs.font
+            && self.desktop.monospace == prefs.monospace
+            && self.desktop.text_scale_percent == prefs.text_scale_percent
+        {
+            return;
+        }
+        self.desktop = prefs.clone();
+        self.runs.clear();
+        self.ellipsized.clear();
+        self.font_epoch = next_font_epoch();
+    }
+
+    fn font_scale(&self, spec: &FontSpec) -> f32 {
+        if spec.family.starts_with("Triton Symbols") {
+            1.
+        } else {
+            f32::from(self.desktop.text_scale_percent.unwrap_or(100)) / 100.
+        }
+    }
+
     pub(crate) fn font_epoch(&self) -> u64 {
         self.font_epoch
     }
 
     fn with_font_system(font_system: FontSystem) -> Self {
         Self {
+            desktop: Default::default(),
             font_system,
             swash: SwashCache::new(),
             runs: HashMap::new(),
@@ -864,7 +887,10 @@ impl TextEngine {
             }
             fallback = Some((run.line_w, run.line_top));
         }
-        fallback.unwrap_or((0.0, target_line as f32 * spec.line_height.max(1.0)))
+        fallback.unwrap_or((
+            0.0,
+            target_line as f32 * spec.line_height.max(1.0) * self.font_scale(spec),
+        ))
     }
 
     /// Compute local logical selection rectangles for `range` in `text` (with
@@ -1092,11 +1118,21 @@ impl TextEngine {
             run.last_frame = self.frame_gen;
             return key;
         }
-        let metrics = Metrics::new(spec.size.max(1.0), spec.line_height.max(1.0));
+        let scale = self.font_scale(spec);
+        let metrics = Metrics::new(
+            (spec.size * scale).max(1.0),
+            (spec.line_height * scale).max(1.0),
+        );
+        let family = match spec.family {
+            "Google Sans Flex" => self.desktop.font.as_deref(),
+            "JetBrains Mono" => self.desktop.monospace.as_deref(),
+            _ => None,
+        }
+        .unwrap_or(spec.family);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         buffer.set_size(&mut self.font_system, max_width, None);
         let mut attrs = Attrs::new()
-            .family(Family::Name(spec.family))
+            .family(Family::Name(family))
             .weight(Weight(spec.weight));
         if spec.letter_spacing.abs() > 0.01 {
             attrs = attrs.letter_spacing(spec.letter_spacing / spec.size.max(1.0));
@@ -1118,7 +1154,7 @@ impl TextEngine {
             line_count += 1;
         }
         if line_count == 0 {
-            height = spec.line_height;
+            height = spec.line_height * scale;
         }
 
         self.runs.insert(

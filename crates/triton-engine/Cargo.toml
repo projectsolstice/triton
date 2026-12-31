@@ -15,6 +15,8 @@ default = ["portal"]
 portal = ["dep:triton-portal", "dep:futures-util", "dep:tokio", "dep:zbus"]
 
 [dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 triton-portal = { workspace = true, optional = true }
 cosmic-text = { workspace = true, features = ["std", "swash"] }
 etagere.workspace = true

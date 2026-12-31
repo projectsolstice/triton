@@ -210,85 +210,83 @@ pub fn header_bar<M: 'static>(
         s.on_surface_variant.with_alpha(0.55)
     };
 
-    let center_widget = spec.center.or_else(|| {
-        spec.title.map(|t| {
-            col()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .min_w(0.0)
-                .child(text(t, TypeStyle::TITLE_M, title_ink).truncate())
-                .child_opt(
-                    spec.subtitle
-                        .map(|sub| text(sub, TypeStyle::BODY_S, sub_ink).truncate()),
-                )
-        })
-    });
+    // Custom content such as search can be as tall as the bar itself.
+    // Let the slot contribute its intrinsic height plus a vertical inset.
+    let center_widget = spec
+        .center
+        .map(|child| col().py(SPACE[1]).child(child))
+        .or_else(|| {
+            spec.title.map(|t| {
+                col()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .min_w(0.0)
+                    .child(text(t, TypeStyle::TITLE_M, title_ink).truncate())
+                    .child_opt(
+                        spec.subtitle
+                            .map(|sub| text(sub, TypeStyle::BODY_S, sub_ink).truncate()),
+                    )
+            })
+        });
 
-    // Window controls (Minimize / Maximize-Restore / Close) wired straight to EngineAction.
+    let mut start_items = spec.start;
     let mut end_items = spec.end;
-    if spec.show_window_controls {
-        let btn_size = match spec.density {
+    if spec.show_window_controls
+        && let Some((minimize, maximize)) = ctx.client_window_controls()
+    {
+        use triton_engine::WindowButton;
+        let layout = ctx.desktop_preferences().buttons;
+        let size = match spec.density {
             Density::Default => ButtonSize::M,
             Density::Compact => ButtonSize::S,
         };
-        let controls = row()
-            .items_center()
-            .gap(SPACE[0])
-            .child(
-                icon_button(
+        let mut group = |buttons: [Option<WindowButton>; 3]| {
+            let mut controls = row().items_center().gap(SPACE[0]);
+            let mut visible = false;
+            for button in buttons.into_iter().flatten() {
+                let (id, icon, label) = match button {
+                    WindowButton::Minimize if minimize => ("win-min", Icon::Remove, "Minimize"),
+                    WindowButton::Maximize if maximize && maximized => {
+                        ("win-max", Icon::ContentCopy, "Restore")
+                    }
+                    WindowButton::Maximize if maximize => ("win-max", Icon::Rectangle, "Maximize"),
+                    WindowButton::Close => ("win-close", Icon::Close, "Close"),
+                    _ => continue,
+                };
+                let control = icon_button(
                     theme,
                     ctx.widgets(),
                     IconButton {
-                        key: key.child("win-min"),
-                        icon: Icon::Remove,
-                        size: btn_size,
+                        key: key.child(id),
+                        icon,
+                        size,
                         tone: ButtonTone::Text,
                         ..IconButton::default()
                     },
                 )
-                .on_click_local(|cx| cx.minimize_window()),
-            )
-            .child(
-                icon_button(
-                    theme,
-                    ctx.widgets(),
-                    IconButton {
-                        key: key.child("win-max"),
-                        icon: if maximized {
-                            Icon::CloseFullscreen
-                        } else {
-                            Icon::OpenInFull
-                        },
-                        size: btn_size,
-                        tone: ButtonTone::Text,
-                        ..IconButton::default()
-                    },
-                )
-                .on_click_local(|cx| cx.toggle_maximized()),
-            )
-            .child(
-                icon_button(
-                    theme,
-                    ctx.widgets(),
-                    IconButton {
-                        key: key.child("win-close"),
-                        icon: Icon::Close,
-                        size: btn_size,
-                        tone: ButtonTone::Text,
-                        ..IconButton::default()
-                    },
-                )
-                .on_click_local(|cx| cx.close_window()),
-            );
-        end_items.push(controls);
+                .semantic_label(label)
+                .on_click_local(move |cx| match button {
+                    WindowButton::Minimize => cx.minimize_window(),
+                    WindowButton::Maximize => cx.toggle_maximized(),
+                    WindowButton::Close => cx.close_window(),
+                });
+                controls = controls.child(control);
+                visible = true;
+            }
+            visible.then_some(controls)
+        };
+        if let Some(left) = group(layout.left) {
+            start_items.insert(0, left);
+        }
+        end_items.extend(group(layout.right));
     }
 
     let start_slot = row()
         .items_center()
         .gap(SPACE[1])
         .flex_shrink(0.0)
-        .children(spec.start);
+        .children(start_items);
 
     let end_slot = row()
         .items_center()
@@ -301,7 +299,7 @@ pub fn header_bar<M: 'static>(
     let inner = if compact {
         row()
             .w_full()
-            .h(h)
+            .min_h(h)
             .px(pad_x)
             .gap(SPACE[1])
             .items_center()
@@ -322,7 +320,7 @@ pub fn header_bar<M: 'static>(
         // intrinsic width so buttons never overlap a long title or subtitle.
         row()
             .w_full()
-            .h(h)
+            .min_h(h)
             .px(pad_x)
             .gap(SPACE[1])
             .items_center()
@@ -342,6 +340,10 @@ pub fn header_bar<M: 'static>(
     let mut surface = col().id(key).w_full().flex_shrink(0.0).child(inner);
 
     if spec.draggable {
+        if !ctx.window_fullscreen {
+            surface = surface.on_secondary_click_local(|pos, cx| cx.show_window_menu(pos));
+        }
+        let can_maximize = ctx.can_maximize() && !ctx.window_fullscreen;
         surface = surface
             .input_opaque()
             .on_drag_local(move |ev, cx| {
@@ -358,7 +360,7 @@ pub fn header_bar<M: 'static>(
                 let is_double = st.last_click.is_some_and(|prev| {
                     click_now.saturating_duration_since(prev) <= DOUBLE_CLICK_WINDOW
                 });
-                if is_double {
+                if is_double && can_maximize {
                     st.last_click = None;
                     cx.toggle_maximized();
                 } else {

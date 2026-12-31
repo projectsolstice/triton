@@ -731,6 +731,10 @@ fn application_window_handles_shortcuts_fullscreen_and_tiled_resize_handles() {
     let win_key = NodeKey::named("app-win");
 
     let build = |ctx: &mut ViewContext<'_>, allow_fs: bool| {
+        assert_eq!(
+            ctx.client_window_controls().is_some(),
+            !ctx.window_tiled && !ctx.window_fullscreen
+        );
         application_window(
             &theme,
             ctx,
@@ -865,6 +869,15 @@ fn live_theme_watcher_reloads_palette_and_reduce_motion_from_disk() {
     assert_eq!(watcher.theme().variant, triton_design::color::Variant::Dark);
     assert!(!watcher.reduce_motion());
 
+    let light = triton_engine::DesktopPreferences {
+        color: triton_engine::ColorPreference::Light,
+        ..Default::default()
+    };
+    assert_eq!(watcher.for_desktop(light.clone()), *watcher.theme());
+    std::fs::remove_file(&path).unwrap();
+    assert!(watcher.poll());
+    assert_eq!(watcher.for_desktop(light.clone()), Theme::light());
+
     write_palette("light", true);
     assert!(watcher.poll());
     assert_eq!(
@@ -919,6 +932,21 @@ fn header_bar_prevents_center_overlap_and_double_click_uses_event_time() {
     // Two slow clicks WITHOUT an intervening render must NOT maximize.
     let bar_r = session.frame().rect_of(hb_key).expect("bar rect");
     let (cx, cy) = (bar_r.x + bar_r.w * 0.5, bar_r.y + bar_r.h * 0.5);
+    session.dispatch(&InputEvent::PointerDown {
+        x: cx,
+        y: cy,
+        button: PointerButton::BTN_RIGHT,
+    });
+    assert_eq!(
+        session.window_menu_requests(),
+        &[(cx.round() as i32, cy.round() as i32)]
+    );
+    session.dispatch(&InputEvent::PointerUp {
+        x: cx,
+        y: cy,
+        button: PointerButton::BTN_RIGHT,
+    });
+    assert_eq!(session.move_requests(), 0);
     let click_at = |s: &mut HeadlessSession<Msg>| {
         s.dispatch(&InputEvent::PointerMove { x: cx, y: cy });
         s.dispatch(&InputEvent::PointerDown {
@@ -1532,4 +1560,97 @@ fn area_chart_stretches_across_full_container_width() {
         "area_chart path ({max_path_w:.1}px) must match host width ({:.1}px)",
         host_rect.w
     );
+}
+
+#[test]
+fn watcher_notifies_when_palette_directory_appears() {
+    use triton_engine::{ColorPreference, DesktopPreferences};
+    let light = DesktopPreferences {
+        color: ColorPreference::Light,
+        ..Default::default()
+    };
+    let root = std::env::temp_dir().join(format!("triton-live-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("triton/palette.json");
+    let mut watcher = LiveThemeWatcher::from_path(path.clone());
+    assert_eq!(watcher.for_desktop(light.clone()), Theme::light());
+    assert_eq!(
+        LiveThemeWatcher::fixed(Theme::dark(), false).for_desktop(light.clone()),
+        Theme::dark()
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    watcher.subscribe(move || tx.send(()).is_ok()).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let next = root.join("palette.tmp");
+    std::fs::write(&next, "{}").unwrap();
+    std::fs::rename(&next, &path).unwrap();
+    rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+    watcher.poll();
+    assert_eq!(watcher.for_desktop(light.clone()), Theme::light());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "run inside a Flatpak with read access to an exported host palette"]
+fn flatpak_uses_host_palette_and_reloads_atomic_updates() {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert!(std::env::var_os("FLATPAK_ID").is_some());
+    let path = Theme::palette_path().unwrap();
+    let expected = std::env::var_os("HOST_XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"))
+        .join("triton/palette.json");
+    assert_eq!(path, expected);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let exported = Theme::from_palette_json(&raw).unwrap();
+    assert_eq!(*LiveThemeWatcher::new().theme(), exported);
+    println!(
+        "Loaded {} with primary {:?}",
+        path.display(),
+        exported.scheme.primary
+    );
+
+    // Exercise the same watcher with a private copy. Never change host preferences.
+    let tmp = std::env::temp_dir().join(format!("palette-check-{}", std::process::id()));
+    std::fs::create_dir(&tmp).unwrap();
+    let copy = tmp.join("palette.json");
+    std::fs::write(&copy, &raw).unwrap();
+    let mut watcher = LiveThemeWatcher::from_path(copy.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    watcher.subscribe(move || tx.send(()).is_ok()).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    json["variant"] = (if json["variant"] == "dark" {
+        "light"
+    } else {
+        "dark"
+    })
+    .into();
+    std::fs::write(tmp.join("incoming"), json.to_string()).unwrap();
+    std::fs::rename(tmp.join("incoming"), copy).unwrap();
+    rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+    assert!(watcher.poll());
+    assert_ne!(watcher.theme().variant, exported.variant);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn desktop_accents_keep_readable_foregrounds() {
+    use triton_design::color::contrast;
+    for color in [
+        triton_engine::ColorPreference::Light,
+        triton_engine::ColorPreference::Dark,
+    ] {
+        let theme = LiveThemeWatcher::from_paths(None, None).for_desktop(
+            triton_engine::DesktopPreferences {
+                color,
+                accent: Some([126, 126, 126]),
+                high_contrast: true,
+                ..Default::default()
+            },
+        );
+        let s = theme.scheme;
+        assert!(contrast(s.primary, s.surface) >= 7.);
+        assert!(contrast(s.on_primary, s.primary) >= 7.);
+        assert!(contrast(s.on_surface, s.surface) >= 20.);
+    }
 }

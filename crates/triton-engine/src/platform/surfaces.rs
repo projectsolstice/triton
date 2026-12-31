@@ -102,6 +102,14 @@ impl<A: ShellApp> Runtime<A> {
             inhibitor.destroy();
         }
         if let Some(host) = self.hosts.remove(&id) {
+            if let Some(saved) = &host.saved_window
+                && let Err(err) = saved.save()
+            {
+                tracing::warn!(%err,"could not save window state");
+            }
+            if let Some(plane) = &host.scanout {
+                plane.remove_images(&mut self.images);
+            }
             if let Some(export) = &host.foreign_export {
                 export.destroy();
             }
@@ -358,6 +366,15 @@ impl<A: ShellApp> Runtime<A> {
         };
         let initial_scale = self.initial_scale_for(target_output.as_ref());
         let initial_logical = self.compute_initial_size(&spec, target_output.as_ref());
+        let saved_window = match &spec.kind {
+            SurfaceKind::Window(w) => self.app.window_state_key(id).and_then(|key| {
+                lifecycle::SavedWindow::open(&w.app_id, key, initial_logical, w.min_size)
+            }),
+            _ => None,
+        };
+        let initial_logical = saved_window
+            .as_ref()
+            .map_or(initial_logical, |s| (s.geometry.width, s.geometry.height));
         let wl = self.compositor.create_surface(qh);
         let role = match &spec.kind {
             SurfaceKind::Layer => {
@@ -394,6 +411,9 @@ impl<A: ShellApp> Runtime<A> {
                 window.set_title(w.title.clone());
                 window.set_app_id(w.app_id.clone());
                 window.set_min_size(w.min_size);
+                if saved_window.as_ref().is_some_and(|s| s.geometry.maximized) {
+                    window.set_maximized();
+                }
                 if !w.app_id.is_empty()
                     && let Some(mgr) = &self.toplevel_icon_manager
                 {
@@ -526,6 +546,7 @@ impl<A: ShellApp> Runtime<A> {
         self.hosts.insert(
             id,
             SurfaceHost {
+                scanout: None,
                 spec,
                 role,
                 window,
@@ -539,6 +560,7 @@ impl<A: ShellApp> Runtime<A> {
                 scale: initial_scale,
                 configured: false,
                 window_focused: true,
+                saved_window,
                 window_tiled: false,
                 window_fullscreen: false,
                 window_maximized: false,

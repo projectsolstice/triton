@@ -17,6 +17,7 @@ use std::fs;
 use std::hash::Hash;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
@@ -181,7 +182,7 @@ pub fn application_window<M: 'static>(
     let key = spec.key;
     let s = &theme.scheme;
 
-    let flat_edges = ctx.window_tiled || ctx.window_fullscreen || ctx.window_maximized;
+    let flat_edges = ctx.client_window_controls().is_none() || ctx.window_maximized;
     let radius = if flat_edges { RADII.tiled } else { RADII.lg };
 
     let mut surface = col()
@@ -347,10 +348,7 @@ fn attach_resize_handles<M: 'static>(root: Element<M>, key: NodeKey) -> Element<
 
 /// Default path to Triton's persisted preferences JSON (`$XDG_CONFIG_HOME/triton/config.json`).
 fn default_config_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    let base = crate::theme::desktop_dir("XDG_CONFIG_HOME", ".config")?;
     Some(base.join("triton").join("config.json"))
 }
 
@@ -360,9 +358,10 @@ fn default_config_path() -> Option<PathBuf> {
 pub struct LiveThemeWatcher {
     palette_path: Option<PathBuf>,
     config_path: Option<PathBuf>,
-    palette_stamp: Option<(Option<SystemTime>, u64)>,
-    config_stamp: Option<(Option<SystemTime>, u64)>,
+    palette_stamp: Option<(Option<SystemTime>, u64, u64)>,
+    config_stamp: Option<(Option<SystemTime>, u64, u64)>,
     theme: Theme,
+    has_palette: bool,
     reduce_motion: bool,
 }
 
@@ -392,6 +391,7 @@ impl LiveThemeWatcher {
             config_path,
             palette_stamp: None,
             config_stamp: None,
+            has_palette: false,
             theme: Theme::dark(),
             reduce_motion: false,
         };
@@ -409,12 +409,62 @@ impl LiveThemeWatcher {
             palette_stamp: None,
             config_stamp: None,
             theme,
+            has_palette: true,
             reduce_motion,
         }
     }
 
     pub fn theme(&self) -> &Theme {
         &self.theme
+    }
+
+    /// Prefer an exported or fixed palette over a generic desktop preference.
+    pub fn for_desktop(&self, prefs: triton_engine::DesktopPreferences) -> Theme {
+        use triton_design::color::{Color, Variant, contrast};
+        let mut theme = if !self.has_palette && prefs.color == triton_engine::ColorPreference::Light
+        {
+            Theme::light()
+        } else {
+            self.theme
+        };
+        let (bg, fg) = if theme.variant == Variant::Dark {
+            (Color::BLACK, Color::WHITE)
+        } else {
+            (Color::WHITE, Color::BLACK)
+        };
+        let s = &mut theme.scheme;
+        if prefs.high_contrast {
+            s.surface = bg;
+            s.on_surface = fg;
+            s.on_surface_variant = fg;
+            s.outline = fg;
+            s.outline_variant = fg;
+        }
+        if !self.has_palette
+            && let Some([r, g, b]) = prefs.accent
+        {
+            s.primary = Color::from_rgb8(r, g, b);
+        }
+        if prefs.high_contrast || (!self.has_palette && prefs.accent.is_some()) {
+            let target = if prefs.high_contrast { 7. } else { 4.5 };
+            while contrast(s.primary, s.surface) < target && contrast(fg, s.surface) >= target {
+                s.primary = s.primary.lerp(fg, 0.1);
+            }
+            s.on_primary = if contrast(s.primary, Color::BLACK) > contrast(s.primary, Color::WHITE)
+            {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            };
+            s.primary_container = bg.lerp(s.primary, 0.24);
+            s.on_primary_container = fg;
+        }
+        theme
+    }
+
+    /// Integrate file changes into a custom event loop. Call poll on delivery.
+    pub fn subscribe(&self, notify: impl Fn() -> bool + Send + 'static) -> std::io::Result<()> {
+        spawn_theme_inotify(self.watched_paths(), notify)
     }
 
     pub fn reduce_motion(&self) -> bool {
@@ -438,14 +488,15 @@ impl LiveThemeWatcher {
         if let Some(path) = &self.palette_path
             && let Ok(meta) = fs::metadata(path)
         {
-            let stamp = (meta.modified().ok(), meta.len());
+            let stamp = (meta.modified().ok(), meta.len(), meta.ino());
             if self.palette_stamp != Some(stamp)
                 && let Ok(raw) = fs::read_to_string(path)
             {
                 self.palette_stamp = Some(stamp);
                 if let Some(next) = Theme::from_palette_json(&raw)
-                    && next != self.theme
+                    && (!self.has_palette || next != self.theme)
                 {
+                    self.has_palette = true;
                     self.theme = next;
                     changed = true;
                 }
@@ -464,25 +515,47 @@ impl LiveThemeWatcher {
             }
         }
 
+        if self.has_palette
+            && self
+                .palette_path
+                .as_ref()
+                .is_some_and(|p| matches!(p.try_exists(), Ok(false)))
+        {
+            self.palette_stamp = None;
+            self.has_palette = false;
+            self.theme = Theme::dark();
+            if self.config_path.is_none() {
+                self.reduce_motion = false;
+            }
+            changed = true;
+        }
         if let Some(path) = &self.config_path
             && let Ok(meta) = fs::metadata(path)
         {
-            let stamp = (meta.modified().ok(), meta.len());
+            let stamp = (meta.modified().ok(), meta.len(), meta.ino());
             if self.config_stamp != Some(stamp)
                 && let Ok(raw) = fs::read_to_string(path)
             {
                 self.config_stamp = Some(stamp);
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw)
-                    && let Some(rm) = json
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let rm = json
                         .get("appearance")
                         .and_then(|a| a.get("reduce_motion"))
                         .and_then(serde_json::Value::as_bool)
-                    && rm != self.reduce_motion
-                {
+                        .unwrap_or(false);
+                    changed |= self.reduce_motion != rm;
                     self.reduce_motion = rm;
-                    changed = true;
                 }
             }
+        } else if self.config_stamp.is_some()
+            && self
+                .config_path
+                .as_ref()
+                .is_some_and(|path| matches!(path.try_exists(), Ok(false)))
+        {
+            self.config_stamp = None;
+            changed |= self.reduce_motion;
+            self.reduce_motion = false;
         }
 
         changed
@@ -499,6 +572,11 @@ pub trait TritonApp: 'static {
     type Timer: Copy + Eq + Hash + fmt::Debug + 'static;
 
     fn window(&self) -> (WindowSpec, (u32, u32));
+
+    /// Use None for temporary or fixed-size windows.
+    fn window_state_key(&self) -> Option<&'static str> {
+        Some("main")
+    }
 
     fn view(&self, theme: &Theme, ctx: &mut ViewContext<'_>) -> Element<Self::Message>;
 
@@ -526,6 +604,9 @@ pub trait TritonApp: 'static {
     fn is_animating(&self, _now: Instant) -> bool {
         false
     }
+
+    /// Exported Wayland parent for native dialogs.
+    fn on_portal_parent(&mut self, _id: DesktopWindow, _handle: String) {}
 
     fn on_start(&mut self, _now: Instant) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
         Vec::new()
@@ -625,12 +706,16 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
     type Message = A::Message;
     type Timer = A::Timer;
 
+    fn window_state_key(&self) -> Option<&'static str> {
+        self.app.window_state_key()
+    }
+
     fn window(&self) -> (WindowSpec, (u32, u32)) {
         self.app.window()
     }
 
     fn view(&self, ctx: &mut ViewContext<'_>) -> Element<Self::Message> {
-        let theme = self.theme_watcher.theme();
+        let theme = &self.theme_watcher.for_desktop(ctx.desktop_preferences());
         let inner = self.app.view(theme, ctx);
         if self.app.wrap_window() {
             let win = ApplicationWindow::new(NodeKey::named("triton-app-window"), inner)
@@ -651,6 +736,10 @@ impl<A: TritonApp> DesktopApp for ApplicationHost<A> {
 
     fn is_animating(&self, now: Instant) -> bool {
         self.app.is_animating(now)
+    }
+
+    fn on_portal_parent(&mut self, id: DesktopWindow, handle: String) {
+        self.app.on_portal_parent(id, handle);
     }
 
     fn on_start(&mut self, now: Instant) -> Vec<AppCommand<DesktopWindow, Self::Timer>> {
@@ -717,6 +806,12 @@ pub trait TritonMultiWindowApp: 'static {
 
     fn windows(&self) -> Vec<(triton_engine::WindowId, WindowSpec, (u32, u32))>;
 
+    /// Assign stable names to additional persistent windows. Transient IDs
+    /// should never become state file entries.
+    fn window_state_key(&self, id: triton_engine::WindowId) -> Option<&'static str> {
+        (id == triton_engine::WindowId::PRIMARY).then_some("main")
+    }
+
     fn view(
         &self,
         id: triton_engine::WindowId,
@@ -742,6 +837,9 @@ pub trait TritonMultiWindowApp: 'static {
     fn is_animating(&self, _id: triton_engine::WindowId, _now: Instant) -> bool {
         false
     }
+
+    /// Exported Wayland parent for native dialogs.
+    fn on_portal_parent(&mut self, _id: triton_engine::WindowId, _handle: String) {}
 
     fn on_start(&mut self, _now: Instant) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
         Vec::new()
@@ -862,6 +960,10 @@ impl<A: TritonMultiWindowApp> triton_engine::MultiWindowApp for MultiWindowHost<
     type Message = A::Message;
     type Timer = A::Timer;
 
+    fn window_state_key(&self, id: triton_engine::WindowId) -> Option<&'static str> {
+        self.app.window_state_key(id)
+    }
+
     fn windows(&self) -> Vec<(triton_engine::WindowId, WindowSpec, (u32, u32))> {
         self.app.windows()
     }
@@ -871,7 +973,7 @@ impl<A: TritonMultiWindowApp> triton_engine::MultiWindowApp for MultiWindowHost<
         id: triton_engine::WindowId,
         ctx: &mut ViewContext<'_>,
     ) -> Element<Self::Message> {
-        let theme = self.theme_watcher.theme();
+        let theme = &self.theme_watcher.for_desktop(ctx.desktop_preferences());
         let inner = self.app.view(id, theme, ctx);
         if self.app.wrap_window(id) {
             let key = NodeKey::named("triton-app-window").child(id.raw());
@@ -893,6 +995,10 @@ impl<A: TritonMultiWindowApp> triton_engine::MultiWindowApp for MultiWindowHost<
 
     fn is_animating(&self, id: triton_engine::WindowId, now: Instant) -> bool {
         self.app.is_animating(id, now)
+    }
+
+    fn on_portal_parent(&mut self, id: triton_engine::WindowId, handle: String) {
+        self.app.on_portal_parent(id, handle);
     }
 
     fn on_start(&mut self, now: Instant) -> Vec<AppCommand<triton_engine::WindowId, Self::Timer>> {
@@ -968,22 +1074,34 @@ impl<A: TritonMultiWindowApp> triton_engine::MultiWindowApp for MultiWindowHost<
 
 fn spawn_theme_inotify(
     paths: Vec<PathBuf>,
-    tx: triton_engine::EventSender<()>,
+    notify: impl Fn() -> bool + Send + 'static,
 ) -> std::io::Result<()> {
     let queue = inotify::init(CreateFlags::CLOEXEC)?;
-    let mut wanted: Vec<(i32, OsString)> = Vec::new();
-    for file in &paths {
-        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
-            continue;
-        };
-        if !dir.is_dir() {
-            continue;
+    // For a first login the palette directory may not exist yet. Watch just
+    // the next missing component, then advance the watch when it appears.
+    let arm = |queue: &std::os::fd::OwnedFd, paths: &[PathBuf]| {
+        let mut wanted = Vec::<(i32, OsString)>::new();
+        for file in paths {
+            for child in file.ancestors() {
+                let (Some(dir), Some(name)) = (child.parent(), child.file_name()) else {
+                    break;
+                };
+                let flags = WatchFlags::CLOSE_WRITE
+                    | WatchFlags::MOVED_TO
+                    | WatchFlags::MOVED_FROM
+                    | WatchFlags::CREATE
+                    | WatchFlags::DELETE
+                    | WatchFlags::DELETE_SELF
+                    | WatchFlags::MOVE_SELF;
+                if let Ok(watch) = inotify::add_watch(queue, dir, flags) {
+                    wanted.push((watch, name.to_owned()));
+                    break;
+                }
+            }
         }
-        let flags = WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO;
-        if let Ok(watch) = inotify::add_watch(&queue, dir, flags) {
-            wanted.push((watch, name.to_owned()));
-        }
-    }
+        wanted
+    };
+    let mut wanted = arm(&queue, &paths);
     if wanted.is_empty() {
         return Ok(());
     }
@@ -991,20 +1109,28 @@ fn spawn_theme_inotify(
         .name("triton-theme-watch".to_owned())
         .spawn(move || {
             let mut buffer = [MaybeUninit::uninit(); 4096];
-            let mut events = inotify::Reader::new(queue, &mut buffer);
+            let mut events = inotify::Reader::new(&queue, &mut buffer);
             loop {
                 let event = match events.next() {
                     Ok(ev) => ev,
                     Err(rustix::io::Errno::INTR) => continue,
                     Err(_) => return,
                 };
-                let Some(name) = event.file_name() else {
-                    continue;
-                };
-                let name = OsStr::from_bytes(name.to_bytes());
-                if wanted.iter().any(|(wd, w)| *wd == event.wd() && w == name)
-                    && tx.send(()).is_err()
+                let name = event.file_name().map(|n| OsStr::from_bytes(n.to_bytes()));
+                if !wanted
+                    .iter()
+                    .any(|(wd, w)| *wd == event.wd() && name.is_none_or(|name| name == w))
                 {
+                    continue;
+                }
+                let next = arm(&queue, &paths);
+                for (old, _) in &wanted {
+                    if !next.iter().any(|(wd, _)| wd == old) {
+                        let _ = inotify::remove_watch(&queue, *old);
+                    }
+                }
+                wanted = next;
+                if !notify() {
                     return;
                 }
             }
@@ -1015,17 +1141,19 @@ fn spawn_theme_inotify(
 /// Run a standalone [`TritonApp`] with batteries-included, zero-idle-CPU
 /// inotify live system theme & `reduce_motion` watching.
 pub fn run_triton_app<A: TritonApp>(app: A) -> Result<(), EngineError> {
-    let host = ApplicationHost::new(app);
+    let mut host = ApplicationHost::new(app);
     let (tx, rx) = event_channel::<()>();
-    let _ = spawn_theme_inotify(host.theme_watcher.watched_paths(), tx);
+    let _ = host.theme_watcher.subscribe(move || tx.send(()).is_ok());
+    host.theme_watcher.poll();
     run_desktop_with_events(host, rx, |host, (), _now| host.reload_theme())
 }
 
 /// Run a multi-window [`TritonMultiWindowApp`] with batteries-included,
 /// zero-idle-CPU inotify live system theme & `reduce_motion` watching.
 pub fn run_triton_multi_window<A: TritonMultiWindowApp>(app: A) -> Result<(), EngineError> {
-    let host = MultiWindowHost::new(app);
+    let mut host = MultiWindowHost::new(app);
     let (tx, rx) = event_channel::<()>();
-    let _ = spawn_theme_inotify(host.theme_watcher.watched_paths(), tx);
+    let _ = host.theme_watcher.subscribe(move || tx.send(()).is_ok());
+    host.theme_watcher.poll();
     triton_engine::run_multi_window_with_events(host, rx, |host, (), _now| host.reload_theme())
 }
