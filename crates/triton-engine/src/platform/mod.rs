@@ -27,6 +27,7 @@ pub(crate) mod memory;
 pub(crate) mod outputs;
 mod present;
 mod region;
+pub(crate) mod scanout;
 mod surfaces;
 pub(crate) mod wl_egl;
 
@@ -222,6 +223,26 @@ where
             .map_err(|e| EngineError::EventLoop(format!("insert EventReceiver: {e}")))?;
     }
 
+    #[cfg(feature = "portal")]
+    let _settings_lifetime = if A::DESKTOP_APP {
+        let (tx, rx) = event_channel::<crate::DesktopPreferences>();
+        let settings_qh = qh.clone();
+        loop_handle
+            .insert_source(rx.rx, move |event, (), rt: &mut Runtime<A>| {
+                if let calloop_channel::Event::Msg(prefs) = event {
+                    rt.text.set_desktop_fonts(&prefs);
+                    rt.preferences = prefs;
+                    for host in rt.hosts.values_mut() {
+                        redraw(host, &settings_qh);
+                    }
+                }
+            })
+            .map_err(|err| EngineError::EventLoop(format!("desktop settings: {err}")))?;
+        crate::preferences::portal::start(tx).ok()
+    } else {
+        None
+    };
+
     runtime.started = true;
     runtime.notify_outputs(&qh, true, None);
 
@@ -248,6 +269,7 @@ where
 // ── Internal multi-surface Wayland/EGL runtime ──────────────────────────────
 
 struct SurfaceHost<A: ShellApp> {
+    scanout: Option<scanout::Plane>,
     spec: SurfaceSpec,
     role: Role,
     window: EglWindow,
@@ -262,6 +284,7 @@ struct SurfaceHost<A: ShellApp> {
     scale: f32,
     configured: bool,
     window_focused: bool,
+    saved_window: Option<lifecycle::SavedWindow>,
     window_tiled: bool,
     window_fullscreen: bool,
     window_maximized: bool,
@@ -450,6 +473,7 @@ struct TouchPoint<Id> {
 }
 
 struct Runtime<A: ShellApp> {
+    scanout_globals: Option<scanout::Globals>,
     app: A,
     registry_state: RegistryState,
     output_state: OutputState,
@@ -546,6 +570,7 @@ struct Runtime<A: ShellApp> {
     images: ImageStore,
     draw_list: DrawList,
 
+    startup_token: Option<String>,
     hosts: HashMap<A::SurfaceId, SurfaceHost<A>>,
     output_scales: HashMap<String, f32>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -569,6 +594,7 @@ struct Runtime<A: ShellApp> {
     /// The timer that reaps lingering surfaces, and when it fires.
     linger_timer: Option<(Instant, RegistrationToken)>,
     /// Global reduced-motion flag forwarded to every surface's `Animator`.
+    preferences: crate::DesktopPreferences,
     reduce_motion: bool,
     a11y: crate::a11y::A11yBridge,
     /// True once initial startup roundtrips complete and `on_outputs_changed` can fire.
@@ -769,6 +795,7 @@ impl<A: ShellApp> Runtime<A> {
             output_state: OutputState::new(globals, qh),
             seat_state,
             compositor,
+            scanout_globals: scanout::Globals::bind(globals, qh),
             layer_shell,
             xdg_shell,
             data_device_manager,
@@ -827,6 +854,13 @@ impl<A: ShellApp> Runtime<A> {
             text,
             images: ImageStore::new(),
             draw_list: DrawList::default(),
+            startup_token: if A::DESKTOP_APP {
+                std::env::var("XDG_ACTIVATION_TOKEN")
+                    .ok()
+                    .filter(|t| !t.trim().is_empty() && !t.contains('\0'))
+            } else {
+                None
+            },
             hosts: HashMap::new(),
             output_scales: HashMap::new(),
             keyboard: None,
@@ -842,6 +876,7 @@ impl<A: ShellApp> Runtime<A> {
             timer_token: None,
             redraw_timer: None,
             linger_timer: None,
+            preferences: Default::default(),
             reduce_motion: false,
             a11y: crate::a11y::A11yBridge::new("Triton"),
             started: false,
@@ -1506,6 +1541,16 @@ impl<A: ShellApp> Runtime<A> {
                     if let Some(host) = self.hosts.get_mut(&id) {
                         host.interaction.request_scroll_into_view(key);
                         dirty = true;
+                    }
+                }
+                EngineAction::ShowWindowMenu(x, y) => {
+                    if let (Some(seat), Some((serial, source))) = (&self.seat, &self.last_input)
+                        && let Some(host) = self.hosts.get(&id)
+                        && let Role::Window(window) = &host.role
+                        && host.wl_surface() == source
+                        && host.widget_state.window_menu == Some(true)
+                    {
+                        window.show_window_menu(seat, *serial, (x, y));
                     }
                 }
                 EngineAction::StartWindowMove => {

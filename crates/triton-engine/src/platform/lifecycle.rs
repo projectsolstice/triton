@@ -459,6 +459,103 @@ impl WindowStateStore {
     }
 }
 
+/// A nonzero configure dimension is authoritative. For axes left to the
+/// client, fit the remembered size to the compositor's current work area.
+pub(super) fn fit_window(
+    size: (u32, u32),
+    bounds: Option<(u32, u32)>,
+    min: Option<(u32, u32)>,
+) -> (u32, u32) {
+    let (bw, bh) = bounds.unwrap_or_default();
+    let (mw, mh) = min.unwrap_or((1, 1));
+    let fit = |value: u32, limit: u32, floor: u32| {
+        let value = if limit == 0 { value } else { value.min(limit) };
+        value.max(floor).max(1)
+    };
+    (fit(size.0, bw, mw), fit(size.1, bh, mh))
+}
+
+/// Track the normal size independently of compositor-managed geometry.
+/// No file writes during interactive resize. Merge on close so sibling windows
+/// in the same app can close in either order.
+pub(super) struct SavedWindow {
+    path: PathBuf,
+    key: &'static str,
+    pub geometry: WindowGeometry,
+    changed: bool,
+    client_sized: bool,
+}
+
+impl SavedWindow {
+    pub fn open(
+        app_id: &str,
+        key: &'static str,
+        fallback: (u32, u32),
+        min: Option<(u32, u32)>,
+    ) -> Option<Self> {
+        if matches!(app_id, "" | "." | "..") {
+            return None;
+        }
+        let path = WindowStateStore::default_path(app_id)?;
+        Some(Self::load(path, key, fallback, min))
+    }
+
+    fn load(
+        path: PathBuf,
+        key: &'static str,
+        fallback: (u32, u32),
+        min: Option<(u32, u32)>,
+    ) -> Self {
+        let geometry = WindowStateStore::from_path(path.clone())
+            .get(key, min)
+            .filter(|g| g.width <= 16384 && g.height <= 16384)
+            .unwrap_or_else(|| {
+                WindowGeometry {
+                    width: fallback.0,
+                    height: fallback.1,
+                    maximized: false,
+                }
+                .clamped(min)
+            });
+        Self {
+            path,
+            key,
+            geometry,
+            changed: false,
+            client_sized: false,
+        }
+    }
+
+    /// A compositor may assign the entire initial size without advertising
+    /// tiled edges. Wait for a client-sized configure or an interactive resize
+    /// before accepting that session's normal dimensions as a user preference.
+    pub fn allow_client_size(&mut self) {
+        self.client_sized = true;
+    }
+
+    pub fn configure(&mut self, size: (u32, u32), tiled: bool, fullscreen: bool, maximized: bool) {
+        if tiled || fullscreen {
+            return;
+        }
+        let before = self.geometry;
+        if !maximized && self.client_sized {
+            (self.geometry.width, self.geometry.height) = size;
+        }
+        self.geometry.maximized = maximized;
+        self.changed |= self.geometry != before;
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        if self.changed {
+            let mut store = WindowStateStore::from_path(self.path.clone());
+            store.entries.insert(self.key.to_owned(), self.geometry);
+            store.dirty = true;
+            store.save()?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +630,54 @@ mod tests {
         drop(guard);
         assert!(!sock.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fit_restored_geometry_to_new_work_area() {
+        assert_eq!(fit_window((1280, 1600), Some((0, 900)), None), (1280, 900));
+        assert_eq!(
+            fit_window((990, 810), Some((650, 700)), Some((760, 520))),
+            (760, 700)
+        );
+    }
+
+    #[test]
+    fn saving_sibling_windows_preserves_floating_size_and_maximize() {
+        let dir = std::env::temp_dir().join(format!("triton-geometry-{}", std::process::id()));
+        let path = dir.join("windows.json");
+        let mut main = SavedWindow::load(path.clone(), "main", (900, 600), None);
+        let mut tools = SavedWindow::load(path.clone(), "tools", (600, 500), None);
+        main.configure((1800, 1100), false, false, false);
+        assert_eq!(main.geometry.width, 900);
+        main.allow_client_size();
+        tools.allow_client_size();
+        main.configure((1200, 800), false, false, false);
+        main.configure((1920, 1080), false, false, true);
+        main.configure((2560, 1440), false, true, false);
+        tools.configure((720, 640), false, false, false);
+        tools.configure((960, 1080), true, false, false);
+        assert!(!path.exists());
+        main.save().unwrap();
+        tools.save().unwrap();
+        let main = SavedWindow::load(path.clone(), "main", (900, 600), None);
+        assert_eq!(
+            main.geometry,
+            WindowGeometry {
+                width: 1200,
+                height: 800,
+                maximized: true
+            }
+        );
+        let tools = SavedWindow::load(path, "tools", (600, 500), Some((800, 400)));
+        assert_eq!(
+            tools.geometry,
+            WindowGeometry {
+                width: 800,
+                height: 640,
+                maximized: false
+            }
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

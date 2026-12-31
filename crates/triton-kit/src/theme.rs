@@ -20,6 +20,27 @@ pub struct Theme {
     pub variant: Variant,
 }
 
+// Flatpak redirects XDG directories into the app's private storage. Read
+// only from host paths already visible under the sandbox's filesystem grants.
+pub(crate) fn desktop_dir(key: &str, fallback: &str) -> Option<PathBuf> {
+    let flatpak = env::var_os("FLATPAK_ID").is_some();
+    let variable = if flatpak {
+        format!("HOST_{key}")
+    } else {
+        key.to_owned()
+    };
+    desktop_root(
+        env::var_os(variable).map(PathBuf::from),
+        env::var_os("HOME").map(PathBuf::from),
+        fallback,
+    )
+}
+
+fn desktop_root(root: Option<PathBuf>, home: Option<PathBuf>, fallback: &str) -> Option<PathBuf> {
+    root.filter(|v| v.is_absolute())
+        .or_else(|| home.filter(|v| v.is_absolute()).map(|h| h.join(fallback)))
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Self::dark()
@@ -45,21 +66,11 @@ impl Theme {
     /// (`$XDG_STATE_HOME/triton/palette.json`, falling back to
     /// `$HOME/.local/state/triton/palette.json`).
     pub fn palette_path() -> Option<PathBuf> {
-        if let Ok(state_home) = env::var("XDG_STATE_HOME")
-            && !state_home.is_empty()
-        {
-            return Some(
-                PathBuf::from(state_home)
-                    .join(TRITON_PALETTE_DIR)
-                    .join(TRITON_PALETTE_FILE),
-            );
-        }
-        env::var("HOME").ok().filter(|h| !h.is_empty()).map(|home| {
-            PathBuf::from(home)
-                .join(".local/state")
+        Some(
+            desktop_dir("XDG_STATE_HOME", ".local/state")?
                 .join(TRITON_PALETTE_DIR)
-                .join(TRITON_PALETTE_FILE)
-        })
+                .join(TRITON_PALETTE_FILE),
+        )
     }
 
     /// Load the active Triton system theme from [`Self::palette_path()`],

@@ -43,6 +43,7 @@ pub struct HeadlessSession<M> {
     window_fullscreen: bool,
     window_maximized: bool,
     close_requested: bool,
+    menu_requests: Vec<(i32, i32)>,
     move_requests: u32,
     resize_requests: Vec<ResizeEdge>,
     minimize_requests: u32,
@@ -84,6 +85,7 @@ impl<M> HeadlessSession<M> {
             window_fullscreen: false,
             window_maximized: false,
             close_requested: false,
+            menu_requests: Vec::new(),
             move_requests: 0,
             resize_requests: Vec::new(),
             minimize_requests: 0,
@@ -169,6 +171,10 @@ impl<M> HeadlessSession<M> {
 
     pub fn close_requested(&self) -> bool {
         self.close_requested
+    }
+
+    pub fn window_menu_requests(&self) -> &[(i32, i32)] {
+        &self.menu_requests
     }
 
     pub fn move_requests(&self) -> u32 {
@@ -391,6 +397,7 @@ impl<M> HeadlessSession<M> {
         sizing: SurfaceSize,
     ) -> &BuiltFrame<M> {
         app.sync_images(&mut self.images);
+        app.sync_frame_images(&mut self.images);
         if let SurfaceSize::Fixed(w, h)
         | SurfaceSize::StableExtent {
             width: w,
@@ -540,6 +547,7 @@ impl<M> HeadlessSession<M> {
                     self.interaction.request_scroll_into_view(key);
                     dirty = true;
                 }
+                EngineAction::ShowWindowMenu(x, y) => self.menu_requests.push((x, y)),
                 EngineAction::StartWindowMove => {
                     self.move_requests += 1;
                 }

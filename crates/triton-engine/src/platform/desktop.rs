@@ -35,6 +35,11 @@ pub trait DesktopApp: 'static {
     /// Window metadata (`title`, `app_id`, `min_size`) and initial logical `(width, height)`.
     fn window(&self) -> (WindowSpec, (u32, u32));
 
+    /// Use None for temporary or fixed-size windows.
+    fn window_state_key(&self) -> Option<&'static str> {
+        Some("main")
+    }
+
     /// Build the declarative UI tree for the window.
     fn view(&self, ctx: &mut ViewContext<'_>) -> Element<Self::Message>;
 
@@ -142,6 +147,10 @@ pub trait DesktopApp: 'static {
     /// Optional hook to sync images in the engine's [`ImageStore`].
     fn sync_images(&mut self, _images: &mut ImageStore) {}
 
+    /// Consume the latest streaming images immediately before building a
+    /// surface. Unlike sync_images, this never runs just to process input.
+    fn sync_frame_images(&mut self, _images: &mut ImageStore) {}
+
     /// Called once right before the event loop exits, with window frame metrics.
     fn on_exit(&mut self, _metrics: Option<&SurfaceMetrics>) {}
 }
@@ -175,6 +184,7 @@ macro_rules! impl_shell_wrapper {
         }
 
         impl<A: $trait_bound> ShellApp for $wrapper<A> {
+            const DESKTOP_APP: bool = true;
             type SurfaceId = $surface_id;
             type Message = A::Message;
             type Timer = A::Timer;
@@ -222,6 +232,10 @@ macro_rules! impl_shell_wrapper {
                 self.0.sync_images(images);
             }
 
+            fn sync_frame_images(&mut self, images: &mut ImageStore) {
+                self.0.sync_frame_images(images);
+            }
+
             fn on_exit(&mut $self_ex, $metrics_ex: &HashMap<$surface_id, SurfaceMetrics>) {
                 $on_ex
             }
@@ -229,6 +243,9 @@ macro_rules! impl_shell_wrapper {
     };
 
     (@per_surface false, $surface_id:ty) => {
+        fn window_state_key(&self, _id: $surface_id) -> Option<&'static str> {
+            self.0.window_state_key()
+        }
         fn view(&self, _id: $surface_id, ctx: &mut ViewContext<'_>) -> Element<Self::Message> {
             self.0.view(ctx)
         }
@@ -265,6 +282,9 @@ macro_rules! impl_shell_wrapper {
     };
 
     (@per_surface true, $surface_id:ty) => {
+        fn window_state_key(&self, id: $surface_id) -> Option<&'static str> {
+            self.0.window_state_key(id)
+        }
         fn view(&self, id: $surface_id, ctx: &mut ViewContext<'_>) -> Element<Self::Message> {
             self.0.view(id, ctx)
         }
@@ -377,6 +397,12 @@ pub trait MultiWindowApp: 'static {
     /// with its [`WindowSpec`] and initial logical `(width, height)`.
     /// Adding an ID creates a new window; removing an ID closes it cleanly.
     fn windows(&self) -> Vec<(WindowId, WindowSpec, (u32, u32))>;
+
+    /// Assign stable names to additional persistent windows. Transient IDs
+    /// should never become state file entries.
+    fn window_state_key(&self, id: WindowId) -> Option<&'static str> {
+        (id == WindowId::PRIMARY).then_some("main")
+    }
 
     /// Build the declarative UI tree for window `id`.
     fn view(&self, id: WindowId, ctx: &mut ViewContext<'_>) -> Element<Self::Message>;
@@ -516,6 +542,10 @@ pub trait MultiWindowApp: 'static {
 
     /// Optional hook to sync images in the engine's [`ImageStore`].
     fn sync_images(&mut self, _images: &mut ImageStore) {}
+
+    /// Consume the latest streaming images immediately before building a
+    /// surface. Unlike sync_images, this never runs just to process input.
+    fn sync_frame_images(&mut self, _images: &mut ImageStore) {}
 
     /// Called once right before the event loop exits, with per-window metrics.
     fn on_exit(&mut self, _metrics: &HashMap<WindowId, SurfaceMetrics>) {}

@@ -9,6 +9,7 @@
 pub(crate) mod corner_lut;
 mod draw_list;
 mod offscreen;
+mod scanout;
 mod shaders;
 
 use std::collections::HashMap;
@@ -31,15 +32,50 @@ use crate::platform::egl::DmaBufImporter;
 use crate::style::Rgba;
 use crate::text::{AtlasUpload, TextEngine};
 
+/// SCM_RIGHTS creates fresh fd numbers on each flip. Identify the underlying
+/// objects instead, including every plane and all EGL import parameters.
+/// Crop and orientation are applied at draw time.
+#[derive(Debug, PartialEq, Eq)]
+struct ImportKey {
+    size: (u32, u32),
+    fourcc: u32,
+    modifier: u64,
+    planes: Vec<(u64, u64, u32, u32)>,
+}
+
+impl ImportKey {
+    fn new(data: &DmaBufData) -> Option<Self> {
+        let planes = data
+            .planes
+            .iter()
+            .map(|p| {
+                let stat = rustix::fs::fstat(&p.fd).ok()?;
+                Some((stat.st_dev, stat.st_ino, p.offset, p.stride))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            size: (data.width, data.height),
+            fourcc: data.fourcc,
+            modifier: data.modifier,
+            planes,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct ExternalImage {
+    key: Option<ImportKey>,
+    // Pin each inode until eviction, including while the texture is idle.
+    buffer: DmaBufData,
+}
+
 /// Uploaded `RGBA8` or external DMA-BUF texture backing one [`ImageId`].
 #[derive(Debug)]
 struct ImageTexture {
     tex: glow::Texture,
     width: u32,
     height: u32,
-    /// `true` when backed by an external `EGLImage` DMA-BUF (never overwrite via
-    /// `glTexSubImage2D`; reallocate private storage when transitioning to CPU RGBA).
-    is_dmabuf: bool,
+    external: Option<ExternalImage>,
 }
 
 /// Scratch FBO + RGBA8 texture pair used for in-window frosted-glass backdrop blur.
@@ -79,6 +115,8 @@ pub struct Gpu {
     image_bo: glow::Buffer,
     corner_lut_tex: glow::Texture,
     image_textures: HashMap<ImageId, ImageTexture>,
+    // Two idle bindings per image for triple buffering, bounded across windows.
+    idle_imports: Vec<(ImageId, ImageTexture)>,
     dmabuf_importer: Option<DmaBufImporter>,
     view_loc_quad: Option<glow::UniformLocation>,
     fade_rect_loc_quad: Option<glow::UniformLocation>,
@@ -264,6 +302,7 @@ impl Gpu {
                 image_bo,
                 corner_lut_tex,
                 image_textures: HashMap::new(),
+                idle_imports: Vec::new(),
                 dmabuf_importer: None,
             })
         }
@@ -287,6 +326,7 @@ impl Gpu {
     /// Delete the textures of `store`'s queued removals.
     unsafe fn delete_images(&mut self, store: &mut ImageStore) {
         for id in store.drain_deletions() {
+            self.release_imports(id);
             if let Some(entry) = self.image_textures.remove(&id) {
                 // SAFETY: Caller holds a current GLES3 context.
                 unsafe { self.gl.delete_texture(entry.tex) };
@@ -296,8 +336,7 @@ impl Gpu {
 
     /// Drain the [`ImageStore`]'s pending GPU deletions, CPU uploads, and
     /// zero-copy DMA-BUF imports into `image_textures`. Same-size CPU updates
-    /// reuse the existing texture via `glTexSubImage2D`, and DMA-BUF updates
-    /// rebind in place via `glEGLImageTargetTexture2DOES`.
+    /// reuse the existing texture. Rotating DMA-BUF streams reuse EGL imports.
     ///
     /// Requires a current GLES3 context on the calling thread.
     pub fn sync_images(&mut self, store: &mut ImageStore) {
@@ -308,12 +347,67 @@ impl Gpu {
                 self.upload_image(id, &data);
             }
             for (id, dmabuf) in store.drain_dmabufs() {
-                self.upload_dmabuf(id, &dmabuf);
+                self.upload_dmabuf(id, dmabuf);
             }
         }
     }
 
-    unsafe fn upload_dmabuf(&mut self, id: ImageId, data: &DmaBufData) {
+    fn release_imports(&mut self, id: ImageId) {
+        self.idle_imports.retain(|(owner, entry)| {
+            if *owner != id {
+                return true;
+            }
+            // SAFETY: Called only from image sync with this GPU current.
+            unsafe { self.gl.delete_texture(entry.tex) };
+            false
+        });
+    }
+
+    fn activate_import(&mut self, id: ImageId, new: ImageTexture) {
+        let Some(old) = self.image_textures.insert(id, new) else {
+            return;
+        };
+        let discard = if old.external.is_none() {
+            old
+        } else {
+            let mut matching = self
+                .idle_imports
+                .iter()
+                .enumerate()
+                .filter(|(_, (owner, _))| *owner == id);
+            let first = matching.next().map(|(idx, _)| idx);
+            let victim = if matching.next().is_some() {
+                first
+            } else {
+                (self.idle_imports.len() >= 6).then_some(0)
+            };
+            self.idle_imports.push((id, old));
+            let Some(idx) = victim else { return };
+            self.idle_imports.remove(idx).1
+        };
+        // SAFETY: This GPU's GL context is current during upload.
+        unsafe { self.gl.delete_texture(discard.tex) };
+    }
+
+    unsafe fn upload_dmabuf(&mut self, id: ImageId, data: DmaBufData) {
+        let key = ImportKey::new(&data);
+        if let Some(wanted) = &key {
+            let matches = |texture: &ImageTexture| {
+                texture.external.as_ref().and_then(|e| e.key.as_ref()) == Some(wanted)
+            };
+            if self.image_textures.get(&id).is_some_and(matches) {
+                return;
+            }
+            if let Some(idx) = self
+                .idle_imports
+                .iter()
+                .position(|(owner, t)| *owner == id && matches(t))
+            {
+                let (_, texture) = self.idle_imports.remove(idx);
+                self.activate_import(id, texture);
+                return;
+            }
+        }
         let Some(importer) = self.dmabuf_importer else {
             tracing::warn!(
                 ?id,
@@ -361,7 +455,7 @@ impl Gpu {
             );
             // Drain any pre-existing GL error before binding the external image.
             while gl.get_error() != glow::NO_ERROR {}
-            let res = importer.bind_to_current_texture_2d(data).and_then(|()| {
+            let res = importer.bind_to_current_texture_2d(&data).and_then(|()| {
                 let gl_err = gl.get_error();
                 if gl_err == glow::NO_ERROR {
                     Ok(())
@@ -374,17 +468,15 @@ impl Gpu {
             gl.bind_texture(glow::TEXTURE_2D, None);
             match res {
                 Ok(()) => {
-                    if let Some(old) = self.image_textures.insert(
+                    self.activate_import(
                         id,
                         ImageTexture {
                             tex,
                             width: w,
                             height: h,
-                            is_dmabuf: true,
+                            external: Some(ExternalImage { key, buffer: data }),
                         },
-                    ) {
-                        gl.delete_texture(old.tex);
-                    }
+                    );
                 }
                 Err(err) => {
                     tracing::error!(?id, %err, "DMA-BUF EGLImage import failed");
@@ -395,6 +487,7 @@ impl Gpu {
     }
 
     unsafe fn upload_image(&mut self, id: ImageId, data: &ImageData) {
+        self.release_imports(id);
         let gl = &self.gl;
         let w = data.width.max(1);
         let h = data.height.max(1);
@@ -404,10 +497,10 @@ impl Gpu {
                 tex,
                 width,
                 height,
-                is_dmabuf,
+                ref external,
             }) = self.image_textures.get(&id)
             {
-                if !is_dmabuf && width == w && height == h {
+                if external.is_none() && width == w && height == h {
                     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                     gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
                     gl.tex_sub_image_2d(
@@ -474,7 +567,7 @@ impl Gpu {
                     tex,
                     width: w,
                     height: h,
-                    is_dmabuf: false,
+                    external: None,
                 },
             );
         }
@@ -1262,6 +1355,9 @@ impl Drop for Gpu {
             for (_, entry) in self.image_textures.drain() {
                 self.gl.delete_texture(entry.tex);
             }
+            for (_, entry) in self.idle_imports.drain(..) {
+                self.gl.delete_texture(entry.tex);
+            }
             self.gl.delete_texture(self.corner_lut_tex);
             self.gl.delete_buffer(self.unit_vbo);
             self.gl.delete_buffer(self.quad_bo);
@@ -1358,5 +1454,40 @@ mod tests {
         assert_eq!(std::mem::size_of::<QuadInstance>(), 6 * 16);
         assert_eq!(std::mem::size_of::<GlyphInstance>(), 4 * 16);
         assert_eq!(std::mem::size_of::<ImageInstance>(), 8 * 16);
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use crate::image::DmaBufPlane;
+    use rustix::fs::{MemfdFlags, memfd_create};
+
+    #[test]
+    fn rotating_buffer_identity_uses_storage_and_layout() {
+        let fd = memfd_create(c"frame", MemfdFlags::CLOEXEC).unwrap();
+        let frame = || {
+            DmaBufData::single_plane(
+                64,
+                64,
+                1,
+                0,
+                true,
+                DmaBufPlane {
+                    fd: fd.try_clone().unwrap(),
+                    stride: 256,
+                    offset: 0,
+                },
+            )
+            .unwrap()
+        };
+        let key = ImportKey::new(&frame()).unwrap();
+        let mut other = frame().with_crop(0, 0, 32, 32);
+        assert_eq!(ImportKey::new(&other).unwrap(), key);
+        other.planes[0].stride = 512;
+        assert_ne!(ImportKey::new(&other).unwrap(), key);
+        other.planes[0].stride = 256;
+        other.planes[0].fd = memfd_create(c"other", MemfdFlags::CLOEXEC).unwrap();
+        assert_ne!(ImportKey::new(&other).unwrap(), key);
     }
 }

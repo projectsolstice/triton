@@ -56,6 +56,8 @@ pub mod image;
 mod platform;
 #[cfg(feature = "portal")]
 pub mod portal;
+#[cfg(feature = "portal")]
+pub mod services;
 pub mod style;
 mod text;
 mod timer;
@@ -77,6 +79,7 @@ pub use image::{
     DRM_FORMAT_MOD_INVALID, DmaBufData, DmaBufPlane, ImageData, ImageFit, ImageId, ImageStore,
     ImageStyle,
 };
+mod preferences;
 pub use platform::memory::{trim_allocator, tune_allocator};
 pub use platform::{
     ActivationPayload, AppCommand, DesktopApp, DesktopShell, DesktopWindow, EventReceiver,
@@ -94,6 +97,7 @@ pub use portal::{
     open_uri, save_file_dialog, spawn_file_dialog, spawn_open_directory, spawn_open_uri,
     spawn_save_file_dialog,
 };
+pub use preferences::{ButtonLayout, ColorPreference, DesktopPreferences, WindowButton};
 pub use style::{Corners, DropShadow, Edges, FontSpec, Rect, Rgba, SubtreeTransform};
 pub use text::{ShapedHitMap, TextEngine};
 pub use triton_design::motion::{Easing, Motion, Spring};

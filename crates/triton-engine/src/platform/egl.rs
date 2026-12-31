@@ -235,6 +235,7 @@ fn resolve_dmabuf_importer(
 /// Process-wide EGL display and GLES3 context.
 pub struct Egl {
     instance: egl::DynamicInstance<egl::EGL1_5>,
+    dup_fence: Option<DupFence>,
     display: egl::Display,
     context: egl::Context,
     config: egl::Config,
@@ -344,6 +345,7 @@ impl Egl {
         );
 
         Ok(Self {
+            dup_fence: resolve_fence(&instance, &extensions),
             instance,
             display,
             context,
@@ -434,6 +436,7 @@ impl Egl {
         let dmabuf_importer = resolve_dmabuf_importer(&instance, display, &extensions);
 
         Ok(Self {
+            dup_fence: resolve_fence(&instance, &extensions),
             instance,
             display,
             context,
@@ -642,6 +645,43 @@ impl Drop for Egl {
         }
         let _ = self.instance.destroy_context(self.display, self.context);
         let _ = self.instance.terminate(self.display);
+    }
+}
+
+type DupFence = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
+fn resolve_fence(instance: &egl::DynamicInstance<egl::EGL1_5>, ext: &str) -> Option<DupFence> {
+    if !ext
+        .split_whitespace()
+        .any(|s| s == "EGL_ANDROID_native_fence_sync")
+    {
+        return None;
+    }
+    let f = instance.get_proc_address("eglDupNativeFenceFDANDROID")?;
+    // SAFETY: the advertised extension defines this entry point and ABI.
+    Some(unsafe { std::mem::transmute::<extern "system" fn(), DupFence>(f) })
+}
+
+impl Egl {
+    pub(crate) fn read_fence(&self, gl: &glow::Context) -> Option<std::os::fd::OwnedFd> {
+        use glow::HasContext;
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let dup = self.dup_fence?;
+        const NATIVE_FENCE: u32 = 0x3144;
+        // SAFETY: runtime holds this display's context current. Flush submits
+        // the fence without waiting. The dup remains valid after EGL teardown.
+        unsafe {
+            let sync = self
+                .instance
+                .create_sync(self.display, NATIVE_FENCE, &[egl::ATTRIB_NONE])
+                .ok()?;
+            gl.flush();
+            let fd = dup(self.display.as_ptr(), sync.as_ptr());
+            let _ = self.instance.destroy_sync(self.display, sync);
+            if fd < 0 {
+                return None;
+            }
+            Some(OwnedFd::from_raw_fd(fd))
+        }
     }
 }
 

@@ -466,6 +466,17 @@ where
     let conn = zbus::Connection::session()
         .await
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
+    request_result(conn, call).await.map(|_| ())
+}
+
+pub(crate) async fn request_result<F, Fut>(
+    conn: zbus::Connection,
+    call: F,
+) -> Result<HashMap<String, OwnedVariant>, PortalError>
+where
+    F: FnOnce(zbus::Connection, String) -> Fut,
+    Fut: std::future::Future<Output = Result<OwnedObjectPath, PortalError>>,
+{
     let unique_name = conn
         .unique_name()
         .ok_or_else(|| PortalError::Dbus("session bus connection has no unique name".into()))?
@@ -499,12 +510,13 @@ where
     };
 
     let signal = active_responses.next().await.ok_or(PortalError::Closed)?;
-    let (code, _results): (u32, HashMap<String, OwnedVariant>) = signal
+    let (code, results): (u32, HashMap<String, OwnedVariant>) = signal
         .body()
         .deserialize()
         .map_err(|e| PortalError::Dbus(e.to_string()))?;
 
-    decode_portal_status(code)
+    decode_portal_status(code)?;
+    Ok(results)
 }
 
 enum OpenTarget {

@@ -193,7 +193,7 @@ pub mod scrollbar {
 }
 
 pub mod search {
-    pub const CLEAR: f32 = 24.0;
+    pub const CLEAR: f32 = 28.0;
     pub const DISC: f32 = 32.0;
     pub const HEIGHT: f32 = 44.0;
 }

@@ -1026,7 +1026,8 @@ impl<A: ShellApp> HeadlessDesktop<A> {
                         None => at,
                     });
                 }
-                EngineAction::StartWindowMove
+                EngineAction::ShowWindowMenu(..)
+                | EngineAction::StartWindowMove
                 | EngineAction::StartWindowResize(_)
                 | EngineAction::MinimizeWindow => {}
             }
