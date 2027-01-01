@@ -325,13 +325,33 @@ pub fn sync_config_files_for(
     bar_mode: crate::state::BarMode,
     caps: crate::niri::version::NiriCapabilities,
 ) -> Result<ThemeSyncPaths, ThemePipelineError> {
-    let (gtk3, gtk4) = write_gtk_css(config_root, scheme, variant)?;
-    crate::theme::apps::write(config_root, scheme)
-        .map_err(|(op, path, source)| ThemePipelineError::Io { op, path, source })?;
-    crate::theme::terminal::write(config_root, scheme, variant)
-        .map_err(|(op, path, source)| ThemePipelineError::Io { op, path, source })?;
+    let mut first_err: Option<ThemePipelineError> = None;
+    let gtk = match write_gtk_css(config_root, scheme, variant) {
+        Ok(paths) => Some(paths),
+        Err(err) => {
+            first_err.get_or_insert(err);
+            None
+        }
+    };
+    if let Err((op, path, source)) = crate::theme::apps::write(config_root, scheme) {
+        first_err.get_or_insert(ThemePipelineError::Io { op, path, source });
+    }
+    if let Err((op, path, source)) = crate::theme::terminal::write(config_root, scheme, variant) {
+        first_err.get_or_insert(ThemePipelineError::Io { op, path, source });
+    }
     let niri_theme =
-        owned::write_theme_for(&config_root.join("niri"), scheme, variant, bar_mode, caps)?;
+        match owned::write_theme_for(&config_root.join("niri"), scheme, variant, bar_mode, caps) {
+            Ok(path) => Some(path),
+            Err(err) => {
+                first_err.get_or_insert(err.into());
+                None
+            }
+        };
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    let (gtk3, gtk4) = gtk.expect("gtk written without error");
+    let niri_theme = niri_theme.expect("niri theme written without error");
     Ok(ThemeSyncPaths {
         gtk3,
         gtk4,

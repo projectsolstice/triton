@@ -117,7 +117,7 @@ fn kde_groups(s: &Scheme) -> Vec<Group> {
         (
             "Selection",
             s.primary_container,
-            s.primary,
+            s.primary_container,
             s.on_primary_container,
         ),
     ];
@@ -173,23 +173,28 @@ fn merge_ini(text: &str, groups: &[Group]) -> String {
         for (key, value) in keys {
             let end = lines[start + 1..]
                 .iter()
-                .position(|l| l.starts_with('['))
+                .position(|l| l.trim_start().starts_with('['))
                 .map_or(lines.len(), |at| start + 1 + at);
             let set = format!("{key}={value}");
-            match (start + 1..end).find(|&i| {
-                lines[i]
-                    .split_once('=')
-                    .is_some_and(|(k, _)| k.trim() == *key)
-            }) {
-                Some(at) => lines[at] = set,
-                None => {
-                    // Before the blank line that closes the group.
-                    let mut at = end;
-                    while at > start + 1 && lines[at - 1].is_empty() {
-                        at -= 1;
-                    }
-                    lines.insert(at, set);
+            let matches: Vec<usize> = (start + 1..end)
+                .filter(|&i| {
+                    lines[i]
+                        .split_once('=')
+                        .is_some_and(|(k, _)| k.trim() == *key)
+                })
+                .collect();
+            if let Some(&first) = matches.first() {
+                lines[first] = set;
+                for &dup in matches[1..].iter().rev() {
+                    lines.remove(dup);
                 }
+            } else {
+                // Before the blank line that closes the group.
+                let mut at = end;
+                while at > start + 1 && lines[at - 1].is_empty() {
+                    at -= 1;
+                }
+                lines.insert(at, set);
             }
         }
     }
@@ -212,28 +217,43 @@ pub(crate) fn write(
     config_root: &Path,
     scheme: &Scheme,
 ) -> Result<(), (&'static str, PathBuf, std::io::Error)> {
+    let mut first_err = None;
     let mut updates = vec![(config_root.join("kdeglobals"), kde_groups(scheme))];
     let qt6ct = config_root.join("qt6ct");
     if qt6ct.is_dir() {
         let colors = qt6ct.join("colors").join("triton.conf");
-        fs_util::atomic_write(&colors, &qt6ct_colors(scheme), "triton.conf")?;
-        let appearance = (
-            "Appearance".to_owned(),
-            vec![
-                ("color_scheme_path", colors.display().to_string()),
-                ("custom_palette", "true".to_owned()),
-            ],
-        );
-        updates.push((qt6ct.join("qt6ct.conf"), vec![appearance]));
-    }
-    for (file, groups) in updates {
-        let was = read_or_empty(&file)?;
-        let now = merge_ini(&was, &groups);
-        if now != was {
-            fs_util::atomic_write(&file, &now, "colors")?;
+        if let Err(err) = fs_util::atomic_write(&colors, &qt6ct_colors(scheme), "triton.conf") {
+            first_err.get_or_insert(err);
+        } else {
+            let appearance = (
+                "Appearance".to_owned(),
+                vec![
+                    ("color_scheme_path", colors.display().to_string()),
+                    ("custom_palette", "true".to_owned()),
+                ],
+            );
+            updates.push((qt6ct.join("qt6ct.conf"), vec![appearance]));
         }
     }
-    Ok(())
+    for (file, groups) in updates {
+        let was = match read_or_empty(&file) {
+            Ok(was) => was,
+            Err(err) => {
+                first_err.get_or_insert(err);
+                continue;
+            }
+        };
+        let now = merge_ini(&was, &groups);
+        if now != was
+            && let Err(err) = fs_util::atomic_write(&file, &now, "colors")
+        {
+            first_err.get_or_insert(err);
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -288,13 +308,73 @@ mod tests {
     }
 
     #[test]
-    fn invalid_utf8_config_is_not_clobbered() {
+    fn invalid_utf8_config_is_not_clobbered_and_qt6ct_still_updates() {
         let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("qt6ct")).expect("qt6ct");
         let kde = dir.path().join("kdeglobals");
         let bad = vec![0xff, 0xfe, 0x00];
         std::fs::write(&kde, &bad).expect("write invalid utf8");
         let err = write(dir.path(), &Scheme::DARK).expect_err("must fail on unreadable config");
         assert_eq!(err.0, "read");
         assert_eq!(std::fs::read(&kde).expect("read back"), bad);
+        assert!(
+            dir.path().join("qt6ct/colors/triton.conf").is_file(),
+            "qt6ct palette should still update when kdeglobals is unreadable"
+        );
+        assert!(
+            dir.path().join("qt6ct/qt6ct.conf").is_file(),
+            "qt6ct.conf should still update when kdeglobals is unreadable"
+        );
+    }
+
+    #[test]
+    fn kde_selection_backgrounds_meet_wcag_aa_contrast() {
+        fn parse_rgb(s: &str) -> triton_design::color::Color {
+            let mut parts = s.split(',').map(|p| p.trim().parse::<u8>().unwrap());
+            triton_design::color::Color::from_rgb8(
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+            )
+        }
+        fn luminance(c: triton_design::color::Color) -> f32 {
+            let lin = |ch: f32| {
+                if ch <= 0.03928 {
+                    ch / 12.92
+                } else {
+                    ((ch + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        }
+        fn contrast(a: triton_design::color::Color, b: triton_design::color::Color) -> f32 {
+            let (l1, l2) = (luminance(a), luminance(b));
+            (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+        }
+
+        for (label, scheme) in [("dark", &Scheme::DARK), ("light", &Scheme::LIGHT)] {
+            let groups = kde_groups(scheme);
+            let (_, keys) = groups
+                .iter()
+                .find(|(name, _)| name == "Colors:Selection")
+                .expect("Colors:Selection");
+            let get = |k: &str| parse_rgb(&keys.iter().find(|(name, _)| *name == k).expect(k).1);
+            let fg = get("ForegroundNormal");
+            for bg_key in ["BackgroundNormal", "BackgroundAlternate"] {
+                let ratio = contrast(fg, get(bg_key));
+                assert!(
+                    ratio >= 4.5,
+                    "{label} Colors:Selection {bg_key} contrast {ratio:.2}:1 < 4.5:1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn merge_ini_deduplicates_keys_and_handles_indented_sections() {
+        let input = "[Appearance]\nfoo=old1\nfoo=old2\n  [Other]\nfoo=keep\n";
+        let groups = vec![("Appearance".to_owned(), vec![("foo", "new".to_owned())])];
+        let out = merge_ini(input, &groups);
+        assert_eq!(out, "[Appearance]\nfoo=new\n  [Other]\nfoo=keep\n");
     }
 }
