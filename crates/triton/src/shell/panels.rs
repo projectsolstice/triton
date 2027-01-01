@@ -336,6 +336,7 @@ impl TritonShell {
 
     /// Start the exit; the surface unmounts once it settles.
     pub(super) fn close_panel(&mut self, now: Instant) -> Commands {
+        self.launcher_from_overview = false;
         let Some(panel) = self.state.panel.as_mut().filter(|p| p.is_open()) else {
             return Vec::new();
         };

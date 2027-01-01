@@ -472,12 +472,30 @@ pub fn sync_config_files_for_bar(
     variant: Variant,
     bar_mode: crate::state::BarMode,
 ) -> Result<ThemeSyncPaths, ThemePipelineError> {
+    sync_config_files_for(
+        config_root,
+        scheme,
+        variant,
+        bar_mode,
+        crate::niri::version::NiriCapabilities::default(),
+    )
+}
+
+/// Like [`sync_config_files_for_bar`], tailoring `triton/theme.kdl` to `caps`.
+pub fn sync_config_files_for(
+    config_root: &Path,
+    scheme: &Scheme,
+    variant: Variant,
+    bar_mode: crate::state::BarMode,
+    caps: crate::niri::version::NiriCapabilities,
+) -> Result<ThemeSyncPaths, ThemePipelineError> {
     let (gtk3, gtk4) = write_gtk_css(config_root, scheme, variant)?;
     crate::theme::apps::write(config_root, scheme)
         .map_err(|(op, path, source)| ThemePipelineError::Io { op, path, source })?;
     crate::theme::terminal::write(config_root, scheme, variant)
         .map_err(|(op, path, source)| ThemePipelineError::Io { op, path, source })?;
-    let niri_theme = owned::write_theme(&config_root.join("niri"), scheme, variant, bar_mode)?;
+    let niri_theme =
+        owned::write_theme_for(&config_root.join("niri"), scheme, variant, bar_mode, caps)?;
     Ok(ThemeSyncPaths {
         gtk3,
         gtk4,

@@ -405,6 +405,8 @@ pub struct ShellState {
     pub windows: Vec<WindowInfo>,
     pub focused_window: Option<FocusedWindow>,
     pub overview_open: bool,
+    /// Running + installed niri version capabilities (26.04 compatibility floor).
+    pub niri_caps: crate::niri::version::NiriCapabilities,
     /// Screen captures in progress, as niri reports them.
     pub casts: Vec<ScreenCast>,
     /// The workspace preview, while it shows or leaves.
@@ -552,6 +554,7 @@ impl ShellState {
             windows: Vec::new(),
             focused_window: None,
             overview_open: false,
+            niri_caps: crate::niri::version::NiriCapabilities::default(),
             casts: Vec::new(),
             preview: None,
             switcher: None,
@@ -842,6 +845,11 @@ pub enum ShellEvent {
     /// The niri event stream is back after [`Self::NiriLost`], starting from
     /// a full snapshot.
     NiriBack,
+    /// The running niri compositor reported its version over IPC (`None` when a
+    /// connect/reconnect probe fails, falling back to the 26.04 baseline).
+    NiriVersion(Option<crate::niri::version::NiriVersion>),
+    /// Runtime touchpad toggle state changed via niri's `toggle-touchpad` (26.12+).
+    TouchpadToggled(bool),
     /// Something a background thread could not write down.
     NotSaved(&'static str),
     /// The writer thread ran a job.

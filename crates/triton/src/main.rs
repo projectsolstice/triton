@@ -258,6 +258,7 @@ fn run_daemon(args: &DaemonArgs) -> Result<()> {
     // `--real-services`. The fake dev backend never touches niri config, GTK
     // CSS, or host `gsettings`.
     if args.backend == BackendMode::RealServices {
+        app.set_niri_caps(triton::niri::version::NiriCapabilities::detect_for_install());
         install_niri_config(&app);
         configure_theme_sync(&mut app);
         app.use_locale_week();

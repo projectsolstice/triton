@@ -19,6 +19,7 @@ pub(crate) mod outputs;
 pub mod owned;
 pub mod rules;
 pub mod shortcuts;
+pub mod version;
 pub mod window_rules;
 
 use std::path::Path;
@@ -43,6 +44,8 @@ pub struct NiriFiles {
     pub window_rules: window_rules::WindowRulesConfig,
     /// The cursor theme and size.
     pub cursor: (String, u8),
+    /// Installed `niri --version`, read off the event loop.
+    pub installed_version: Option<version::NiriVersion>,
 }
 
 impl NiriFiles {
@@ -56,6 +59,7 @@ impl NiriFiles {
             layout: layout::Layout::read(dir),
             window_rules: window_rules::WindowRulesConfig::read(dir),
             cursor: owned::read_cursor(dir),
+            installed_version: version::detect_installed(),
         }
     }
 }

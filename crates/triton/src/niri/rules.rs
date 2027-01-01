@@ -7,14 +7,26 @@ use triton_design::color::{Color, Scheme, Variant};
 use triton_design::material::Material;
 
 use super::owned::GENERATED_HEADER;
+use super::version::NiriCapabilities;
 use crate::state::{BarMode, SurfaceRole};
 use crate::surfaces::panel::PanelKind;
 
-/// Render `triton/theme.kdl` from a [`Scheme`], [`Variant`], and [`BarMode`].
+/// Render `triton/theme.kdl` from a [`Scheme`], [`Variant`], and [`BarMode`]
+/// (niri 26.04 compatibility floor).
 pub fn render_theme(scheme: &Scheme, variant: Variant, bar_mode: BarMode) -> String {
+    render_theme_for(scheme, variant, bar_mode, NiriCapabilities::default())
+}
+
+/// Render `triton/theme.kdl` with version-gated rules for `caps`.
+pub fn render_theme_for(
+    scheme: &Scheme,
+    variant: Variant,
+    bar_mode: BarMode,
+    caps: NiriCapabilities,
+) -> String {
     let mut out = String::from(GENERATED_HEADER);
     render_colors_body(&mut out, scheme);
-    render_layer_rules_body(&mut out, variant, bar_mode);
+    render_layer_rules_body(&mut out, variant, bar_mode, caps);
     // Alt+Tab is Triton's switcher, not niri's.
     out.push_str("recent-windows {\n    off\n}\n");
     out
@@ -77,11 +89,16 @@ overview {{
 /// Render `triton/layer-rules.kdl` from [`triton_design::MaterialSpec`] values.
 pub fn render_layer_rules(variant: Variant, bar_mode: BarMode) -> String {
     let mut out = String::from(GENERATED_HEADER);
-    render_layer_rules_body(&mut out, variant, bar_mode);
+    render_layer_rules_body(&mut out, variant, bar_mode, NiriCapabilities::default());
     out
 }
 
-fn render_layer_rules_body(out: &mut String, variant: Variant, bar_mode: BarMode) {
+fn render_layer_rules_body(
+    out: &mut String,
+    variant: Variant,
+    bar_mode: BarMode,
+    caps: NiriCapabilities,
+) {
     let bar_material = match bar_mode {
         BarMode::Pinned => Material::Mica,
         BarMode::Autohide | BarMode::Hidden => Material::Glass,
@@ -108,7 +125,7 @@ fn render_layer_rules_body(out: &mut String, variant: Variant, bar_mode: BarMode
         SurfaceRole::Background.namespace()
     );
     for (namespace, material) in surfaces {
-        render_layer_rule(out, namespace, material, variant);
+        render_layer_rule(out, namespace, material, variant, caps);
     }
 }
 
@@ -117,9 +134,18 @@ fn render_layer_rules_body(out: &mut String, variant: Variant, bar_mode: BarMode
 /// No `shadow` or `geometry-corner-radius`: niri draws those around the whole
 /// layer surface, which is larger than anything Triton paints on it, and every
 /// surface already draws its own shadows.
-fn render_layer_rule(out: &mut String, namespace: &str, material: Material, variant: Variant) {
+fn render_layer_rule(
+    out: &mut String,
+    namespace: &str,
+    material: Material,
+    variant: Variant,
+    caps: NiriCapabilities,
+) {
     out.push_str("layer-rule {\n");
     let _ = writeln!(out, "    match namespace=\"^{namespace}$\"");
+    if caps.has_26_12_kdl() && namespace == PanelKind::Launcher.namespace() {
+        out.push_str("    focus-on-type-in-overview true\n");
+    }
     // Full-screen scrims cover the screen: what blurs behind them is what was
     // there, not niri's default of the wallpaper alone.
     let xray = if namespace == PanelKind::PowerMenu.namespace() {
@@ -148,4 +174,31 @@ fn hex8(color: Color) -> String {
         channel(color.b),
         channel(color.a)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::niri::version::NiriVersion;
+
+    #[test]
+    fn focus_on_type_in_overview_is_gated_on_26_12() {
+        let old = render_theme_for(
+            &Scheme::DARK,
+            Variant::Dark,
+            BarMode::Autohide,
+            NiriCapabilities::fixed(NiriVersion::V26_04),
+        );
+        assert!(!old.contains("focus-on-type-in-overview"));
+
+        let new = render_theme_for(
+            &Scheme::DARK,
+            Variant::Dark,
+            BarMode::Autohide,
+            NiriCapabilities::fixed(NiriVersion::V26_12),
+        );
+        assert!(new.contains(
+            "match namespace=\"^triton-launcher$\"\n    focus-on-type-in-overview true\n"
+        ));
+    }
 }

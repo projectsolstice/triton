@@ -42,6 +42,7 @@ use tracing::{debug, info, warn};
 use triton_engine::EventSender;
 
 use crate::displays::{Display, SCALE_UNIT, Setup};
+use crate::niri::version::NiriVersion;
 use crate::state::ShellEvent;
 
 mod stream;
@@ -122,6 +123,8 @@ pub enum NiriAction {
     NextLayout,
     /// Name a workspace, or with `None` take its name away.
     NameWorkspace { id: u64, name: Option<String> },
+    /// Nudge offscreen windows to redraw (e.g. after a dark/light switch, niri 26.12+).
+    ForceSendFrameCallbacks,
 }
 
 impl NiriAction {
@@ -159,6 +162,7 @@ impl NiriAction {
             Self::NameWorkspace { id, name: None } => wire::Action::UnsetWorkspaceName {
                 reference: Some(wire::WorkspaceRef::Id(*id)),
             },
+            Self::ForceSendFrameCallbacks => wire::Action::ForceSendFrameCallbacks {},
             // Both ask first; see `action_loop`.
             Self::ConfigureOutput { output, setup } => return configure(output, *setup, None),
             Self::ReadDisplays => return vec![wire::Request::Outputs],
@@ -256,6 +260,7 @@ fn configure_output(socket_path: &Path, output: &str, setup: Setup) -> Result<()
 #[derive(Debug)]
 enum ActionMsg {
     Run(NiriAction),
+    QueryVersion,
     Stop,
 }
 
@@ -315,6 +320,7 @@ impl NiriIpc {
         let (action_tx, action_rx) = mpsc::sync_channel::<ActionMsg>(ACTION_QUEUE_CAP);
 
         let action_events = events.clone();
+        let version_tx = action_tx.clone();
         let mut state = StreamState::new();
         let mut lost = false;
         let follower = follow(
@@ -323,6 +329,10 @@ impl NiriIpc {
             move |heard| match heard {
                 Heard::Connected => {
                     state = StreamState::new();
+                    if version_tx.try_send(ActionMsg::QueryVersion).is_err() {
+                        // Queue saturated: drop back to unknown until a probe succeeds.
+                        let _ = events.send(ShellEvent::NiriVersion(None));
+                    }
                     !std::mem::take(&mut lost) || StreamState::push(&events, ShellEvent::NiriBack)
                 }
                 Heard::Event(event) => state.apply(event, &events),
@@ -607,6 +617,24 @@ pub(crate) fn follow_layouts(
     Ok(())
 }
 
+/// Probe the running niri compositor's version over `$NIRI_SOCKET`, if set and
+/// reachable. Used during startup/install before the event stream connects so
+/// newly seeded KDL never exceeds the running compositor's version.
+pub fn probe_running_version() -> Option<NiriVersion> {
+    let path = std::env::var_os(NIRI_SOCKET_ENV).filter(|p| !p.is_empty())?;
+    query_version(Path::new(&path))
+}
+
+fn query_version(socket_path: &Path) -> Option<NiriVersion> {
+    let stream = connect_stream(socket_path).ok()?;
+    let mut stream = BufReader::new(stream);
+    let reply = send_request(&mut stream, &wire::Request::Version)
+        .ok()?
+        .ok()?;
+    let text = reply.get("Version")?.as_str()?;
+    NiriVersion::parse(text)
+}
+
 fn query_displays(socket_path: &Path) -> Result<Vec<Display>, NiriIpcError> {
     let stream = connect_stream(socket_path)?;
     let mut stream = BufReader::new(stream);
@@ -659,6 +687,10 @@ fn action_loop(
                     warn!(action = ?action, error = %err, "niri action dispatch failed");
                 }
             }
+            Ok(ActionMsg::QueryVersion) => {
+                let version = query_version(socket_path);
+                let _ = events.send(ShellEvent::NiriVersion(version));
+            }
             Ok(ActionMsg::Stop) | Err(_) => break,
         }
     }
@@ -686,16 +718,25 @@ mod tests {
         \"name\":null,\"output\":\"eDP-1\",\"is_urgent\":false,\"is_active\":true,\
         \"is_focused\":true,\"active_window_id\":null}]}}";
 
-    /// Answer one `EventStream` request on a connection from `listener`.
+    /// Answer one `EventStream` request on a connection from `listener`,
+    /// replying to any `Version` probes along the way.
     fn accept(listener: &UnixListener) -> UnixStream {
-        let (mut stream, _) = listener.accept().expect("accept client");
-        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read EventStream");
-        stream
-            .write_all(b"{\"Ok\":\"Handled\"}\n")
-            .expect("write EventStream reply");
-        stream
+        loop {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read request");
+            if line.trim() == "\"Version\"" {
+                stream
+                    .write_all(b"{\"Ok\":{\"Version\":\"26.12 (test)\"}}\n")
+                    .expect("write Version reply");
+                continue;
+            }
+            stream
+                .write_all(b"{\"Ok\":\"Handled\"}\n")
+                .expect("write EventStream reply");
+            return stream;
+        }
     }
 
     /// Wait until what `rx` has given is what `wanted` waits for.

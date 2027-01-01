@@ -9,12 +9,13 @@ use serde_json::{Map, Value};
 use tracing::warn;
 use triton_design::color::{Scheme, Variant};
 
-use crate::niri::binds::default_binds;
+use crate::niri::binds::default_binds_for;
 use crate::niri::files;
 use crate::niri::input::Input;
 use crate::niri::layout::Layout;
 use crate::niri::owned::{self, GENERATED_HEADER};
 use crate::niri::shortcuts::{Bind, bind_from, remove_bind, section_binds, set_bind};
+use crate::niri::version::NiriCapabilities;
 use crate::niri::window_rules::{self, default_window_rules, parse_rule_node};
 use crate::notice_apps::write_apps_to_map;
 use crate::prefs::read_json;
@@ -397,7 +398,7 @@ fn migrate_v2(config_root: &Path) -> Result<MigrationNote, String> {
         .map_err(|err| format!("write window-rules.kdl: {err}"))?;
 
     // 3. Binds: Dux Shell defaults + custom binds from shortcuts.kdl/binds.kdl -> triton/binds.kdl
-    let mut binds = default_binds();
+    let caps = NiriCapabilities::detect_for_install();
     let legacy_changes = if let Ok(text) = fs::read_to_string(triton_niri.join("shortcuts.kdl")) {
         LegacyChanges::parse_shortcuts_kdl(&text).unwrap_or_default()
     } else if let Ok(text) = fs::read_to_string(triton_niri.join("binds.kdl")) {
@@ -405,13 +406,24 @@ fn migrate_v2(config_root: &Path) -> Result<MigrationNote, String> {
     } else {
         LegacyChanges::default()
     };
-    for removed in &legacy_changes.removed {
-        remove_bind(&mut binds, removed);
+    let build_binds = |c: NiriCapabilities| {
+        let mut binds = default_binds_for(c);
+        for removed in &legacy_changes.removed {
+            remove_bind(&mut binds, removed);
+        }
+        for bind in &legacy_changes.yours {
+            set_bind(&mut binds, bind.clone(), None);
+        }
+        binds
+    };
+    let binds = build_binds(caps);
+    if caps.has_26_12_kdl() {
+        let fallback = build_binds(NiriCapabilities::default());
+        owned::write_binds_with_fallback(&niri_dir, &binds, &fallback)
+            .map_err(|err| format!("write binds.kdl: {err}"))?;
+    } else {
+        owned::write_binds(&niri_dir, &binds).map_err(|err| format!("write binds.kdl: {err}"))?;
     }
-    for bind in legacy_changes.yours {
-        set_bind(&mut binds, bind, None);
-    }
-    owned::write_binds(&niri_dir, &binds).map_err(|err| format!("write binds.kdl: {err}"))?;
 
     // 4. Theme: colors.kdl + layer-rules.kdl + recent-windows { off; } -> triton/theme.kdl
     let colors_path = triton_niri.join("colors.kdl");
@@ -429,8 +441,14 @@ fn migrate_v2(config_root: &Path) -> Result<MigrationNote, String> {
         fs_util::atomic_write(&theme_path, &theme, "triton.kdl")
             .map_err(|(op, p, err)| format!("{op} {}: {err}", p.display()))?;
     } else {
-        owned::write_theme(&niri_dir, &Scheme::DARK, Variant::Dark, BarMode::default())
-            .map_err(|err| format!("write theme.kdl: {err}"))?;
+        owned::write_theme_for(
+            &niri_dir,
+            &Scheme::DARK,
+            Variant::Dark,
+            BarMode::default(),
+            caps,
+        )
+        .map_err(|err| format!("write theme.kdl: {err}"))?;
     }
 
     // 5. Rewrite config.kdl replacing old includes with the 4 new include lines.

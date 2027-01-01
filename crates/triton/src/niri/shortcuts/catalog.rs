@@ -233,3 +233,27 @@ pub const NIRI_ACTIONS: &[ActionSpec] = &[
         category: Category::System,
     },
 ];
+
+/// Actions introduced in niri 26.12 (rejected by niri 26.04 `niri validate`).
+pub const NIRI_26_12_ACTIONS: &[ActionSpec] = &[
+    ActionSpec {
+        label: "Move Column to New Workspace Above",
+        action_kdl: "move-column-to-new-workspace-above;",
+        category: Category::Workspaces,
+    },
+    ActionSpec {
+        label: "Move Column to New Workspace Below",
+        action_kdl: "move-column-to-new-workspace-below;",
+        category: Category::Workspaces,
+    },
+    ActionSpec {
+        label: "Move Window to New Workspace Above",
+        action_kdl: "move-window-to-new-workspace-above;",
+        category: Category::Workspaces,
+    },
+    ActionSpec {
+        label: "Move Window to New Workspace Below",
+        action_kdl: "move-window-to-new-workspace-below;",
+        category: Category::Workspaces,
+    },
+];

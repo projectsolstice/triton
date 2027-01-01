@@ -25,9 +25,12 @@ impl TritonShell {
         Some(sync.config_root.join("niri"))
     }
 
-    fn keep_shortcuts(&mut self, binds: Vec<Bind>) -> Commands {
+    fn keep_shortcuts(&mut self, binds: Vec<Bind>, fallback: Option<Vec<Bind>>) -> Commands {
         self.state.triton_binds = binds.clone();
-        let write = move |dir: PathBuf| owned::write_binds(&dir, &binds);
+        let write = move |dir: PathBuf| match fallback.as_deref() {
+            Some(base) => owned::write_binds_with_fallback(&dir, &binds, base),
+            None => owned::write_binds(&dir, &binds),
+        };
         let failed = "Could not save the keyboard shortcut";
         self.write_niri(Target::Niri, "binds.kdl", failed, write);
         Vec::new()
@@ -57,13 +60,34 @@ impl TritonShell {
         now: std::time::Instant,
     ) -> Commands {
         let was = self.recording();
+        let caps = self.state.niri_caps;
+        let baseline_fallback = if caps.has_26_12_kdl() {
+            match &msg {
+                ShortcutMsg::ConfirmResetAll => Some(crate::niri::binds::default_binds()),
+                ShortcutMsg::Reset(key) => {
+                    let mut base = self.state.triton_binds.clone();
+                    if let Some(def) = crate::niri::binds::default_binds()
+                        .into_iter()
+                        .find(|b| b.at(key))
+                    {
+                        crate::niri::shortcuts::set_bind(&mut base, def, Some(key));
+                    } else {
+                        crate::niri::shortcuts::remove_bind(&mut base, key);
+                    }
+                    Some(base)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let Some(open) = self.state.settings.as_mut() else {
             return Vec::new();
         };
         let (next, service) =
             open.shortcuts
-                .update(msg, &self.state.niri_binds, &self.state.triton_binds);
-        let mut cmds = self.shortcuts_changed(was, next);
+                .update_for(msg, &self.state.niri_binds, &self.state.triton_binds, caps);
+        let mut cmds = self.shortcuts_changed(was, next, baseline_fallback);
         if let Some(command) = service {
             cmds.extend(self.send(command, now));
         }
@@ -95,7 +119,7 @@ impl TritonShell {
             &self.state.system.global_shortcuts.apps,
             app_name,
         );
-        let mut cmds = self.shortcuts_changed(was, next);
+        let mut cmds = self.shortcuts_changed(was, next, None);
         if let Some(command) = service {
             cmds.extend(self.send(command, now));
         }
@@ -103,9 +127,14 @@ impl TritonShell {
         cmds
     }
 
-    fn shortcuts_changed(&mut self, was_recording: bool, next: Option<Vec<Bind>>) -> Commands {
+    fn shortcuts_changed(
+        &mut self,
+        was_recording: bool,
+        next: Option<Vec<Bind>>,
+        fallback: Option<Vec<Bind>>,
+    ) -> Commands {
         let mut cmds = match next {
-            Some(binds) => self.keep_shortcuts(binds),
+            Some(binds) => self.keep_shortcuts(binds, fallback),
             None => Vec::new(),
         };
         let recording = self.recording();

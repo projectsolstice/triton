@@ -3,7 +3,7 @@
 
 mod catalog;
 
-pub use catalog::{ActionSpec, NIRI_ACTIONS, TRITON_ACTIONS};
+pub use catalog::{ActionSpec, NIRI_26_12_ACTIONS, NIRI_ACTIONS, TRITON_ACTIONS};
 use std::path::Path;
 
 use kdl::{KdlNode, KdlValue};
@@ -92,6 +92,19 @@ impl Bind {
         out
     }
 
+    /// Whether this bind uses compound `press {}` / `release {}` blocks or
+    /// multiple top-level action nodes (niri 26.12+).
+    pub fn is_compound(&self) -> bool {
+        let Ok(doc) = crate::niri::parse_kdl(&self.action) else {
+            return false;
+        };
+        let nodes = doc.nodes();
+        nodes.len() > 1
+            || nodes
+                .iter()
+                .any(|n| matches!(n.name().value(), "press" | "release") && n.children().is_some())
+    }
+
     /// What it is called: its overlay title, or what it does in words.
     pub fn name(&self) -> String {
         if let Some(Some(title)) = &self.title {
@@ -99,6 +112,23 @@ impl Bind {
             return plain
                 .strip_prefix("Triton: ")
                 .map_or(plain.clone(), str::to_owned);
+        }
+        if self.is_compound()
+            && let Ok(doc) = crate::niri::parse_kdl(&self.action)
+        {
+            let parts: Vec<String> = doc
+                .nodes()
+                .iter()
+                .filter_map(|node| {
+                    let phase = node.name().value();
+                    let first = node.children()?.nodes().first()?;
+                    let verb = capitalised(&first.name().value().replace('-', " "));
+                    Some(format!("{}: {verb}", capitalised(phase)))
+                })
+                .collect();
+            if !parts.is_empty() {
+                return parts.join(" / ");
+            }
         }
         let words = self.words();
         match words.split_first() {
@@ -220,29 +250,126 @@ fn capitalised(words: &str) -> String {
     out
 }
 
+/// Normalize a generic modifier spelling to its canonical lowercase token.
+fn canonical_modifier(part: &str) -> Option<&'static str> {
+    Some(match part {
+        "mod" | "win" | "super" => "super",
+        "ctrl" | "control" => "ctrl",
+        "alt" => "alt",
+        "shift" => "shift",
+        "mod5" | "iso_level3_shift" => "iso_level3_shift",
+        "mod3" | "iso_level5_shift" => "iso_level5_shift",
+        _ => return None,
+    })
+}
+
+/// If `trigger` is a specific modifier keysym (e.g. `super_l`), return the
+/// generic modifier it implies (`super`). In niri 26.12+, `Super+Super_L` and
+/// `Super_L` are equivalent spellings of the same bind.
+fn implied_modifier(trigger: &str) -> Option<&'static str> {
+    Some(match trigger {
+        "super_l" | "super_r" => "super",
+        "control_l" | "control_r" => "ctrl",
+        "alt_l" | "alt_r" => "alt",
+        "shift_l" | "shift_r" => "shift",
+        "iso_level3_shift" => "iso_level3_shift",
+        "iso_level5_shift" => "iso_level5_shift",
+        _ => return None,
+    })
+}
+
+/// Parsed canonical representation of a niri keybind spec, shared by identity
+/// (`key_id`) and non-transitive overlap checks (`keys_conflict`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CanonicalKey {
+    mods: Vec<String>,
+    /// `None` when the bind is generic-modifier-only (e.g. `Mod`, `Alt+Shift`).
+    trigger: Option<String>,
+}
+
+impl CanonicalKey {
+    fn parse(key: &str) -> Option<Self> {
+        let mut parts: Vec<String> = key
+            .split('+')
+            .map(|part| part.trim().to_ascii_lowercase())
+            .filter(|part| !part.is_empty())
+            .collect();
+        let trigger = parts.pop()?;
+        for part in &mut parts {
+            if let Some(canon) = canonical_modifier(part) {
+                *part = canon.to_owned();
+            }
+        }
+        // Generic-modifier-only binds (e.g. `Alt+Shift` / `Shift+Alt`, or `Mod` / `Super`)
+        // are order-independent in niri 26.12+.
+        if let Some(trigger_mod) = canonical_modifier(&trigger) {
+            parts.push(trigger_mod.to_owned());
+            parts.sort_unstable();
+            parts.dedup();
+            return Some(Self {
+                mods: parts,
+                trigger: None,
+            });
+        }
+        // `Super+Super_L` and `Super_L` are equivalent in niri 26.12+.
+        if let Some(implied) = implied_modifier(&trigger) {
+            parts.retain(|p| p != implied);
+        }
+        parts.sort_unstable();
+        parts.dedup();
+        Some(Self {
+            mods: parts,
+            trigger: Some(trigger),
+        })
+    }
+
+    fn id(&self) -> String {
+        match &self.trigger {
+            None => self.mods.join("+"),
+            Some(trigger) if self.mods.is_empty() => trigger.clone(),
+            Some(trigger) => format!("{}+{trigger}", self.mods.join("+")),
+        }
+    }
+
+    fn effective_modifier_set(&self) -> Option<Vec<String>> {
+        let implied = implied_modifier(self.trigger.as_deref()?)?;
+        let mut set = self.mods.clone();
+        set.push(implied.to_owned());
+        set.sort_unstable();
+        set.dedup();
+        Some(set)
+    }
+}
+
 /// Keys written differently that niri takes for the same. `Mod` is Super in a
 /// real session.
 pub fn key_id(key: &str) -> String {
-    let mut parts: Vec<String> = key
-        .split('+')
-        .map(|part| part.trim().to_ascii_lowercase())
-        .collect();
-    let trigger = parts.pop().unwrap_or_default();
-    for part in &mut parts {
-        let name = match part.as_str() {
-            "mod" | "win" => "super",
-            "control" => "ctrl",
-            "mod5" => "iso_level3_shift",
-            "mod3" => "iso_level5_shift",
-            _ => continue,
-        };
-        *part = name.to_owned();
-    }
-    parts.sort_unstable();
-    parts.push(trigger);
-    parts.join("+")
+    CanonicalKey::parse(key).map(|k| k.id()).unwrap_or_default()
 }
 
+/// Whether two key specs conflict in niri (including non-transitive overlaps
+/// introduced in niri 26.12 where a generic modifier like `Alt` or `Ctrl+Alt`
+/// conflicts with side-specific keysyms like `Alt_L`, `Alt_R`, or `Alt+Control_L`,
+/// while `Alt_L` and `Alt_R` remain distinct).
+pub fn keys_conflict(a: &str, b: &str) -> bool {
+    let (Some(ka), Some(kb)) = (CanonicalKey::parse(a), CanonicalKey::parse(b)) else {
+        return key_id(a) == key_id(b);
+    };
+    if ka == kb {
+        return true;
+    }
+    match (&ka.trigger, &kb.trigger) {
+        // Generic-modifier-only vs side-specific modifier trigger: conflict if
+        // the side-specific bind's effective generic modifier set matches.
+        (None, Some(_)) => kb
+            .effective_modifier_set()
+            .is_some_and(|set| set == ka.mods),
+        (Some(_), None) => ka
+            .effective_modifier_set()
+            .is_some_and(|set| set == kb.mods),
+        _ => false,
+    }
+}
 /// The keys as keycaps show them.
 pub fn key_labels(key: &str) -> Vec<String> {
     key.split('+')
@@ -366,7 +493,20 @@ pub(crate) fn bind_from(node: &KdlNode) -> Bind {
     }
     let action: Vec<String> = node
         .children()
-        .map(|c| c.nodes().iter().map(node_text).collect())
+        .map(|c| {
+            c.nodes()
+                .iter()
+                .map(|child| {
+                    let mut text = node_text(child);
+                    // On a single line (`Mod { release { ... }; }`), KDL requires
+                    // a `;` terminator after a child block's `}`.
+                    if text.ends_with('}') {
+                        text.push(';');
+                    }
+                    text
+                })
+                .collect()
+        })
         .unwrap_or_default();
     Bind {
         key: node.name().value().to_owned(),
@@ -420,23 +560,39 @@ pub fn is_one_action(action: &str) -> bool {
 // ── Direct-edit helpers ──────────────────────────────────────────────────────
 
 /// Add or replace a bind in `binds`. If `replace_key` is given, removes that
-/// previous key (if different) or updates it in place.
+/// previous key (if different) or updates it in place. Also removes any other
+/// conflicting binds (including non-transitive overlaps like `Alt` vs `Alt_L`).
 pub fn set_bind(binds: &mut Vec<Bind>, bind: Bind, replace_key: Option<&str>) {
     let new_id = key_id(&bind.key);
+    let mut pending = Some(bind);
+    let mut inserted_idx = None;
     if let Some(old_key) = replace_key
         && key_id(old_key) == new_id
     {
-        if let Some(slot) = binds.iter_mut().find(|b| b.at(old_key)) {
-            *slot = bind;
-            return;
+        if let Some(idx) = binds.iter().position(|b| b.at(old_key)) {
+            binds[idx] = pending.take().expect("pending bind");
+            inserted_idx = Some(idx);
         }
     } else if let Some(old_key) = replace_key {
         binds.retain(|b| !b.at(old_key));
     }
-    if let Some(slot) = binds.iter_mut().find(|b| b.at(&bind.key)) {
-        *slot = bind;
-    } else {
-        binds.push(bind);
+    if let Some(bind) = pending {
+        if let Some(idx) = binds.iter().position(|b| keys_conflict(&b.key, &bind.key)) {
+            binds[idx] = bind;
+            inserted_idx = Some(idx);
+        } else {
+            binds.push(bind);
+            inserted_idx = Some(binds.len() - 1);
+        }
+    }
+    if let Some(keep) = inserted_idx {
+        let kept_key = binds[keep].key.clone();
+        let mut idx = 0;
+        binds.retain(|b| {
+            let current = idx;
+            idx += 1;
+            current == keep || !keys_conflict(&b.key, &kept_key)
+        });
     }
 }
 
@@ -465,6 +621,38 @@ pub struct Entry {
     pub beneath: bool,
     /// Their own files bind it after Triton's, so nothing here can change it.
     pub fixed: bool,
+}
+
+/// Why Settings treats a shortcut as read-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOnlyReason {
+    /// Defined in a user file included after `triton/binds.kdl`.
+    FixedFile(String),
+    /// A compound niri 26.12 `press {}` / `release {}` bind preserved verbatim.
+    CompoundAction,
+}
+
+impl Entry {
+    /// Why Settings must treat this shortcut as read-only, if at all.
+    pub fn read_only_reason(&self) -> Option<ReadOnlyReason> {
+        if self.fixed {
+            let file = match &self.from {
+                Origin::File(file) => file.clone(),
+                Origin::Triton => "triton/binds.kdl".to_owned(),
+            };
+            Some(ReadOnlyReason::FixedFile(file))
+        } else if self.bind.is_compound() {
+            Some(ReadOnlyReason::CompoundAction)
+        } else {
+            None
+        }
+    }
+
+    /// Whether Settings must treat this shortcut as read-only (overridden by a
+    /// later user file, or a compound niri 26.12 `press {}` / `release {}` bind).
+    pub fn is_read_only(&self) -> bool {
+        self.read_only_reason().is_some()
+    }
 }
 
 /// The binds of the user's own files: those niri reads before `triton/binds.kdl`
@@ -506,9 +694,13 @@ impl Config {
     /// Every shortcut in force, combining external files and `triton_binds`.
     pub fn listing(&self, triton_binds: &[Bind]) -> Vec<Entry> {
         let mut entries: Vec<Entry> = Vec::new();
-        let beneath = |bind: &Bind| self.before.iter().any(|(b, _)| b.at(&bind.key));
+        let beneath = |bind: &Bind| {
+            self.before
+                .iter()
+                .any(|(b, _)| keys_conflict(&b.key, &bind.key))
+        };
         let mut put = |bind: &Bind, from: Origin, fixed: bool| {
-            entries.retain(|e| !e.bind.at(&bind.key));
+            entries.retain(|e| !keys_conflict(&e.bind.key, &bind.key));
             entries.push(Entry {
                 bind: bind.clone(),
                 from,
@@ -652,5 +844,40 @@ mod tests {
         );
         assert_eq!(chord_key(&chord("F5", false, false)).as_deref(), Some("F5"));
         assert_eq!(key_id("Mod+Shift+t"), key_id("Shift+Super+T"));
+        assert_eq!(key_id("Super+Super_L"), key_id("Super_L"));
+        assert_eq!(key_id("Ctrl+Control_R"), key_id("Control_R"));
+        assert_eq!(key_id("Alt+Shift"), key_id("Shift+Alt"));
+        assert_eq!(key_id("Mod"), key_id("Super"));
+        assert!(keys_conflict("Alt", "Alt_L"));
+        assert!(keys_conflict("Alt", "Alt_R"));
+        assert!(!keys_conflict("Alt_L", "Alt_R"));
+        assert!(keys_conflict("Ctrl+Alt", "Alt+Control_L"));
+        assert!(keys_conflict("Ctrl+Alt", "Ctrl+Alt_R"));
+        assert!(keys_conflict("Super+Super_L", "Super_L"));
+        assert!(keys_conflict("Super", "Super_L"));
+        assert!(!keys_conflict("Alt+Tab", "Alt_L"));
+    }
+
+    #[test]
+    fn compound_press_release_binds_and_pass_through_round_trip() {
+        let kdl = "binds {\n\
+            Mod {\n\
+                release { toggle-overview; }\n\
+            }\n\
+            Control_R pass-through=true {\n\
+                press { spawn \"notify-send\" \"down\"; }\n\
+                release { spawn \"notify-send\" \"up\"; }\n\
+            }\n\
+        }\n";
+        let parsed = parse_binds(kdl).expect("parses");
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed[0].is_compound());
+        assert_eq!(parsed[0].name(), "Release: Toggle overview");
+        assert!(parsed[1].is_compound());
+        assert_eq!(parsed[1].extra_options, "pass-through=true");
+
+        let rendered = crate::niri::binds::render_binds(&parsed);
+        let reparsed = parse_binds(&rendered).expect("re-rendered compound binds parse");
+        assert_eq!(reparsed, parsed);
     }
 }
