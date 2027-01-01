@@ -309,6 +309,7 @@ impl TritonShell {
             layout,
             window_rules,
             cursor,
+            installed_version,
         } = files;
         self.state.input = input;
         self.state.system_layout = system_layout;
@@ -317,6 +318,7 @@ impl TritonShell {
         self.state.window_layout = layout;
         self.state.window_rules = window_rules;
         self.state.cursor = cursor;
+        self.update_niri_caps(|caps| caps.installed = installed_version);
         self.hold_keys();
     }
 }

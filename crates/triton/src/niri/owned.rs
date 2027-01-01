@@ -20,13 +20,14 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use triton_design::color::{Scheme, Variant};
 
-use super::binds::{default_binds, render_binds};
+use super::binds::{default_binds_for, render_binds};
 use super::files;
 use super::input::Input;
 use super::layout::Layout;
 use super::outputs;
-use super::rules::render_theme;
+use super::rules::{render_theme, render_theme_for};
 use super::shortcuts::{Bind, parse_binds};
+use super::version::NiriCapabilities;
 use super::window_rules::{WindowRule, default_window_rules, render_rules};
 use crate::displays::Display;
 use crate::state::BarMode;
@@ -128,10 +129,54 @@ pub fn write_theme(
     variant: Variant,
     bar_mode: BarMode,
 ) -> Result<PathBuf, NiriConfigError> {
+    write_theme_for(
+        config_dir,
+        scheme,
+        variant,
+        bar_mode,
+        NiriCapabilities::default(),
+    )
+}
+
+/// Regenerate `triton/theme.kdl` with version-gated rules for `caps`.
+///
+/// When 26.12+ rules are emitted, the file is validated against `niri validate`
+/// first and falls back to the 26.04-safe baseline if rejected.
+pub fn write_theme_for(
+    config_dir: &Path,
+    scheme: &Scheme,
+    variant: Variant,
+    bar_mode: BarMode,
+    caps: NiriCapabilities,
+) -> Result<PathBuf, NiriConfigError> {
     let owned = ensure_owned_dir(config_dir)?;
     let path = owned.join("theme.kdl");
-    atomic_write(&path, &render_theme(scheme, variant, bar_mode))?;
+    let contents = render_theme_for(scheme, variant, bar_mode, caps);
+    if caps.has_26_12_kdl() && check(&path, &contents).is_err() {
+        tracing::warn!("niri rejected 26.12 theme.kdl rules; falling back to 26.04 baseline");
+        let fallback = render_theme(scheme, variant, bar_mode);
+        atomic_write(&path, &fallback)?;
+    } else {
+        atomic_write(&path, &contents)?;
+    }
     Ok(path)
+}
+
+/// Write `triton/binds.kdl`, falling back to `fallback` if `niri validate`
+/// rejects `binds`.
+pub fn write_binds_with_fallback(
+    config_dir: &Path,
+    binds: &[Bind],
+    fallback: &[Bind],
+) -> Result<(), NiriConfigError> {
+    match write_binds(config_dir, binds) {
+        Ok(()) => Ok(()),
+        Err(NiriConfigError::Rejected(_)) => {
+            tracing::warn!("niri rejected 26.12 binds.kdl; falling back to 26.04 baseline");
+            write_binds(config_dir, fallback)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Replace `path` only with something niri accepts: a file it refuses would
@@ -145,9 +190,55 @@ fn write_checked(path: &Path, contents: &str) -> Result<(), NiriConfigError> {
 }
 
 /// Whether niri would take `contents` in place of `path`.
+///
+/// Uses a uniquely created temporary file in the same directory so an existing
+/// user or image file is never overwritten or deleted.
 fn check(path: &Path, contents: &str) -> Result<(), NiriConfigError> {
-    let trial = path.with_extension("kdl.check");
-    atomic_write(&trial, contents)?;
+    use std::io::{self, Write as _};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+    let mut trial = None;
+    for _ in 0..64 {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".triton-check-{pid}-{seq}.kdl"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                if let Err(source) = file.write_all(contents.as_bytes()) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(NiriConfigError::Io {
+                        op: "write",
+                        path: candidate,
+                        source,
+                    });
+                }
+                trial = Some(candidate);
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(NiriConfigError::Io {
+                    op: "create",
+                    path: candidate,
+                    source,
+                });
+            }
+        }
+    }
+    let trial = trial.ok_or_else(|| NiriConfigError::Io {
+        op: "create",
+        path: parent.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate check file",
+        ),
+    })?;
     let accepted = niri_accepts(&trial);
     let _ = fs::remove_file(&trial);
     if accepted {
@@ -166,13 +257,37 @@ pub fn write_owned_files(
     variant: Variant,
     bar_mode: BarMode,
 ) -> Result<PathBuf, NiriConfigError> {
+    write_owned_files_for(
+        config_dir,
+        scheme,
+        variant,
+        bar_mode,
+        NiriCapabilities::detect_for_install(),
+    )
+}
+
+/// Ensure all 4 owned files exist, using `caps` for version-gated defaults.
+pub fn write_owned_files_for(
+    config_dir: &Path,
+    scheme: &Scheme,
+    variant: Variant,
+    bar_mode: BarMode,
+    caps: NiriCapabilities,
+) -> Result<PathBuf, NiriConfigError> {
     let owned = ensure_owned_dir(config_dir)?;
-    write_theme(config_dir, scheme, variant, bar_mode)?;
+    write_theme_for(config_dir, scheme, variant, bar_mode, caps)?;
 
     let binds_path = owned.join("binds.kdl");
     if !binds_path.exists() {
-        let binds = render_binds(&default_binds());
-        write_checked(&binds_path, &binds)?;
+        let binds = render_binds(&default_binds_for(caps));
+        if let Err(err) = write_checked(&binds_path, &binds) {
+            if caps.has_26_12_kdl() {
+                let fallback = render_binds(&default_binds_for(NiriCapabilities::default()));
+                write_checked(&binds_path, &fallback)?;
+            } else {
+                return Err(err);
+            }
+        }
     }
 
     let rules_path = owned.join("window-rules.kdl");

@@ -19,6 +19,9 @@ pub(super) struct StreamState {
     layout: usize,
     /// Screencasts by stream id.
     casts: BTreeMap<u64, ScreenCast>,
+    /// Last seen runtime touchpad toggle state on this connection.
+    /// The first event after connect is the initial snapshot and is suppressed.
+    touchpad_on: Option<bool>,
 }
 
 impl StreamState {
@@ -33,6 +36,7 @@ impl StreamState {
             layouts: Vec::new(),
             layout: 0,
             casts: BTreeMap::new(),
+            touchpad_on: None,
         }
     }
 
@@ -122,6 +126,14 @@ impl StreamState {
             }
             wire::Event::ScreenshotCaptured { path } => {
                 Self::push(events, ShellEvent::ScreenshotTaken(path.map(PathBuf::from)))
+            }
+            wire::Event::TouchpadToggled { on } => {
+                match self.touchpad_on.replace(on) {
+                    // Initial snapshot on connect or unchanged duplicate: stay quiet.
+                    None => true,
+                    Some(prev) if prev == on => true,
+                    Some(_) => Self::push(events, ShellEvent::TouchpadToggled(on)),
+                }
             }
         }
     }

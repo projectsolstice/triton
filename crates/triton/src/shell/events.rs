@@ -40,7 +40,27 @@ impl TritonShell {
                 delay: super::wallpaper::THEME_SYNC_DEBOUNCE,
             });
         }
+        if self.frame_callbacks_dirty && !self.previewing_wallpaper() {
+            self.frame_callbacks_dirty = false;
+            cmds.push(AppCommand::ScheduleTimer {
+                tag: TimerTag::ForceFrameCallbacks,
+                delay: std::time::Duration::from_millis(250),
+            });
+        }
         cmds
+    }
+
+    /// Update niri capability metadata and regenerate `theme.kdl` layer rules
+    /// whenever 26.12 KDL eligibility changes.
+    pub(super) fn update_niri_caps(
+        &mut self,
+        update: impl FnOnce(&mut crate::niri::version::NiriCapabilities),
+    ) {
+        let had_kdl = self.state.niri_caps.has_26_12_kdl();
+        update(&mut self.state.niri_caps);
+        if self.state.niri_caps.has_26_12_kdl() != had_kdl {
+            self.sync_layer_rules();
+        }
     }
 
     pub(super) fn sync_bar_titles(&mut self, now: Instant) {
@@ -124,7 +144,10 @@ impl TritonShell {
                 self.read_niri();
                 self.system_note(format!("niri kept its old settings: {reason}"), now)
             }
-            ShellEvent::NiriLost => Vec::new(),
+            ShellEvent::NiriLost => {
+                self.update_niri_caps(|caps| caps.running = None);
+                Vec::new()
+            }
             // A reload or a hotplug may have come and gone unheard.
             ShellEvent::NiriBack => {
                 self.read_displays();
@@ -132,6 +155,17 @@ impl TritonShell {
                 self.read_niri();
                 Vec::new()
             }
+            ShellEvent::NiriVersion(version) => {
+                self.update_niri_caps(|caps| caps.running = version);
+                Vec::new()
+            }
+            ShellEvent::TouchpadToggled(on) => self.show_osd(
+                OsdPayload::Toggle {
+                    what: crate::surfaces::osd::Switch::Touchpad,
+                    on,
+                },
+                None,
+            ),
             ShellEvent::Ipc { command, reply } => {
                 let (response, cmds) = self.handle_ipc_command(command, now);
                 let _ = reply.send(response);
@@ -226,6 +260,17 @@ impl TritonShell {
             ShellEvent::ScreenshotRead { path, details } => self.screenshot_read(&path, details),
             ShellEvent::OverviewChanged(open) => {
                 self.state.overview_open = open;
+                if !open && self.launcher_from_overview {
+                    self.launcher_from_overview = false;
+                    if self
+                        .state
+                        .panel
+                        .as_ref()
+                        .is_some_and(|p| p.is_open() && p.kind() == PanelKind::Launcher)
+                    {
+                        return self.close_panel(now);
+                    }
+                }
                 redraw()
             }
             ShellEvent::Service(event) => self.service_event(event, now),
@@ -344,6 +389,9 @@ impl TritonShell {
         }
         if variant_changed {
             self.sync_layer_rules();
+            if self.state.niri_caps.has_26_12_ipc() && !self.previewing_wallpaper() {
+                self.frame_callbacks_dirty = true;
+            }
         }
         self.remember_prefs();
         redraw()

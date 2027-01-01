@@ -8,6 +8,7 @@ use crate::displays::{Display, SCALE_UNIT, Setup, Transform};
 /// Request sent to niri, one JSON line per request.
 #[derive(Debug, Serialize)]
 pub enum Request {
+    Version,
     Outputs,
     EventStream,
     Action(Action),
@@ -104,6 +105,8 @@ pub enum Action {
     UnsetWorkspaceName {
         reference: Option<WorkspaceRef>,
     },
+    /// Force-send frame callbacks to all windows (niri 26.12+).
+    ForceSendFrameCallbacks {},
 }
 
 /// `ipc::WorkspaceReferenceArg` (only `Id` is needed today).
@@ -329,6 +332,10 @@ pub enum Event {
     },
     CastStopped {
         stream_id: u64,
+    },
+    /// Touchpad toggled via `toggle-touchpad` (niri 26.12+).
+    TouchpadToggled {
+        on: bool,
     },
 }
 

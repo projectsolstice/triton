@@ -6,10 +6,10 @@ pub(crate) mod draft;
 use self::draft::{ActionKind, Form, GlobalShortcutKey};
 use crate::keys::KeyPress;
 use crate::metric::settings as m;
-use crate::niri::binds::default_binds;
+use crate::niri::binds::default_binds_for;
 use crate::niri::shortcuts::{
-    ActionGroup, ActionSpec, Category, NIRI_ACTIONS, Origin, TRITON_ACTIONS, grouped_listing,
-    key_labels,
+    ActionGroup, ActionSpec, Category, NIRI_26_12_ACTIONS, NIRI_ACTIONS, Origin, TRITON_ACTIONS,
+    grouped_listing, key_labels,
 };
 use crate::settings::blocks::{
     Elements, Setting, chevron, disclosure_chevron, group, placeholder, send,
@@ -154,11 +154,16 @@ fn group_subtitle(action_group: &ActionGroup) -> Option<String> {
     let mut notes: Vec<String> = Vec::new();
     for entry in &action_group.entries {
         if let Origin::File(file) = &entry.from {
-            let label = if entry.fixed {
+            let label = if entry.is_read_only() {
                 format!("{file} · Read-only")
             } else {
                 file.clone()
             };
+            if !notes.contains(&label) {
+                notes.push(label);
+            }
+        } else if entry.bind.is_compound() {
+            let label = "Read-only".to_owned();
             if !notes.contains(&label) {
                 notes.push(label);
             }
@@ -188,7 +193,7 @@ fn action_group_row(action_group: &ActionGroup, state: &ShellState) -> Message {
     let editable_key = action_group
         .entries
         .iter()
-        .find(|e| !e.fixed)
+        .find(|e| !e.is_read_only())
         .map(|e| e.bind.key.clone());
 
     let mut keys_col = col().gap(4.0).items_end();
@@ -443,7 +448,7 @@ fn overview_body(settings: &State, state: &ShellState, ctx: &mut ViewContext<'_>
             )
             .build(state),
     ];
-    if state.triton_binds != default_binds() {
+    if state.triton_binds != default_binds_for(state.niri_caps) {
         footer_rows.push(
             Setting::new("Reset all shortcuts")
                 .glyph(Icon::RestartAlt)
@@ -663,10 +668,18 @@ fn editor_body(
     if let Some(taken) = &draft.taken {
         let keys = key_labels(&taken.keys).join(" + ");
         let (title, sub, replace_btn) = match &taken.fixed {
-            Some(file) => (
+            Some(crate::niri::shortcuts::ReadOnlyReason::FixedFile(file)) => (
                 format!("{keys} is already in use"),
                 format!(
                     "Bound to “{}” in {file} (read-only). Edit that file to change it.",
+                    taken.by
+                ),
+                None,
+            ),
+            Some(crate::niri::shortcuts::ReadOnlyReason::CompoundAction) => (
+                format!("{keys} is already in use"),
+                format!(
+                    "Bound to “{}” (press/release bind, read-only). Edit binds.kdl directly to change it.",
                     taken.by
                 ),
                 None,
@@ -766,6 +779,10 @@ fn editor_body(
                     .child(action_picker_list(TRITON_ACTIONS, form, state));
             }
             ActionKind::Niri => {
+                let mut niri_specs: Vec<ActionSpec> = NIRI_ACTIONS.to_vec();
+                if state.niri_caps.has_26_12_kdl() {
+                    niri_specs.extend_from_slice(NIRI_26_12_ACTIONS);
+                }
                 below = below
                     .child(search_box(
                         "settings-shortcut-niri-filter",
@@ -776,7 +793,7 @@ fn editor_body(
                         state,
                         ctx,
                     ))
-                    .child(action_picker_list(NIRI_ACTIONS, form, state))
+                    .child(action_picker_list(&niri_specs, form, state))
                     .child(field_input(
                         "settings-shortcut-niri-custom",
                         Field::Command,
@@ -893,7 +910,7 @@ fn editor_body(
     // ── Bottom group: Reset & Remove (away from list rows) ───────────────────
     if let Some(orig_key) = &form.editing_key {
         let mut bottom_rows = Vec::new();
-        if let Some(reset_key) = form.resettable_default_key() {
+        if let Some(reset_key) = form.resettable_default_key(state.niri_caps) {
             bottom_rows.push(
                 Setting::new("Reset to default")
                     .glyph(Icon::RestartAlt)

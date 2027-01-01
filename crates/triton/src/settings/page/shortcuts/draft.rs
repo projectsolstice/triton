@@ -2,11 +2,14 @@
 //! key recording, conflict resolution, and Reset All confirmation.
 
 use crate::keys::KeyPress;
+#[cfg(test)]
 use crate::niri::binds::default_binds;
+use crate::niri::binds::default_binds_for;
 use crate::niri::shortcuts::{
-    Bind, Category, Config, Entry, Origin, TRITON_ACTIONS, chord_key, is_one_action, key_id,
-    remove_bind, set_bind,
+    Bind, Category, Config, Entry, ReadOnlyReason, TRITON_ACTIONS, chord_key, is_one_action,
+    key_id, keys_conflict, remove_bind, set_bind,
 };
+use crate::niri::version::NiriCapabilities;
 use crate::surfaces::panel::global_shortcuts::{
     ConflictScope, GlobalChord, conflict_label_raw, interpret_global_chord,
 };
@@ -283,9 +286,9 @@ impl Form {
 
     /// Returns the original key if editing a bind that has a default differing
     /// from the current form values.
-    pub fn resettable_default_key(&self) -> Option<String> {
+    pub fn resettable_default_key(&self, caps: NiriCapabilities) -> Option<String> {
         let orig = self.editing_key.as_ref()?;
-        let def = default_binds().into_iter().find(|d| d.at(orig))?;
+        let def = default_binds_for(caps).into_iter().find(|d| d.at(orig))?;
         let current = self.build_bind();
         (current.as_ref() != Some(&def)).then(|| orig.clone())
     }
@@ -306,8 +309,36 @@ pub struct Taken {
     was: Option<Box<Entry>>,
     pub keys: String,
     pub by: String,
-    /// The file that binds them has the last word.
-    pub fixed: Option<String>,
+    /// Why this conflicting bind cannot be replaced from Settings, if read-only.
+    pub fixed: Option<ReadOnlyReason>,
+}
+
+/// Find the highest-priority conflicting entry for `key` (excluding `ignore_key`).
+///
+/// Inspects every conflicting entry so an editable bind (e.g. `Alt_L`) cannot
+/// obscure a read-only bind (e.g. `Alt_R`) when assigning an overlapping key
+/// such as `Alt`.
+fn find_conflict<'a>(
+    entries: &'a [Entry],
+    key: &str,
+    ignore_key: Option<&str>,
+) -> Option<&'a Entry> {
+    let mut first_editable = None;
+    for entry in entries {
+        if !keys_conflict(&entry.bind.key, key) {
+            continue;
+        }
+        if ignore_key.is_some_and(|old| key_id(old) == key_id(&entry.bind.key)) {
+            continue;
+        }
+        if entry.is_read_only() {
+            return Some(entry);
+        }
+        if first_editable.is_none() {
+            first_editable = Some(entry);
+        }
+    }
+    first_editable
 }
 
 #[derive(Debug, Clone, Default)]
@@ -381,12 +412,23 @@ impl Draft {
         self.form.as_ref().is_some_and(Form::ready) && !self.has_fixed_conflict()
     }
 
-    /// Take a choice; returns any updated niri binds and/or GlobalShortcuts service command.
+    /// Take a choice (26.04 compatibility floor defaults).
     pub fn update(
         &mut self,
         msg: ShortcutMsg,
         config: &Config,
         triton_binds: &[Bind],
+    ) -> (Option<Vec<Bind>>, Option<triton_services::Command>) {
+        self.update_for(msg, config, triton_binds, NiriCapabilities::default())
+    }
+
+    /// Take a choice; returns any updated niri binds and/or GlobalShortcuts service command.
+    pub fn update_for(
+        &mut self,
+        msg: ShortcutMsg,
+        config: &Config,
+        triton_binds: &[Bind],
+        caps: NiriCapabilities,
     ) -> (Option<Vec<Bind>>, Option<triton_services::Command>) {
         let entries = config.listing(triton_binds);
         let find = |key: &str| entries.iter().find(|e| key_id(&e.bind.key) == key_id(key));
@@ -431,7 +473,7 @@ impl Draft {
             }
             ShortcutMsg::Edit(key) => {
                 if let Some(entry) = find(&key)
-                    && !entry.fixed
+                    && !entry.is_read_only()
                 {
                     self.form = Some(Form::from_bind(&entry.bind));
                     self.recording = None;
@@ -493,9 +535,6 @@ impl Draft {
                 self.done();
             }
             ShortcutMsg::Save => {
-                if self.has_fixed_conflict() {
-                    return (None, None);
-                }
                 let Some(form) = self.form.as_ref() else {
                     return (None, None);
                 };
@@ -503,12 +542,19 @@ impl Draft {
                     return (None, None);
                 };
                 let editing = form.editing_key.clone();
+                if find_conflict(&entries, &bind.key, editing.as_deref())
+                    .is_some_and(Entry::is_read_only)
+                {
+                    return (None, None);
+                }
                 set_bind(&mut next, bind, editing.as_deref());
                 self.done();
             }
             ShortcutMsg::Move(key) => {
                 self.taken = None;
-                self.recording = find(&key).map(|e| Target::Move(Box::new(e.clone())));
+                self.recording = find(&key)
+                    .filter(|e| !e.is_read_only())
+                    .map(|e| Target::Move(Box::new(e.clone())));
             }
             ShortcutMsg::Record => {
                 if self.form.is_some() {
@@ -526,6 +572,11 @@ impl Draft {
                 if let Some(form) = &self.form {
                     if let Some(bind) = form.build_bind() {
                         let editing = form.editing_key.clone();
+                        if find_conflict(&entries, &bind.key, editing.as_deref())
+                            .is_some_and(Entry::is_read_only)
+                        {
+                            return (None, None);
+                        }
                         set_bind(&mut next, bind, editing.as_deref());
                         self.done();
                     } else {
@@ -536,6 +587,11 @@ impl Draft {
                         return (None, None);
                     };
                     let was_key = taken.was.as_deref().map(|w| w.bind.key.clone());
+                    if find_conflict(&entries, &bind.key, was_key.as_deref())
+                        .is_some_and(Entry::is_read_only)
+                    {
+                        return (None, None);
+                    }
                     set_bind(&mut next, bind, was_key.as_deref());
                     self.done();
                 }
@@ -544,6 +600,9 @@ impl Draft {
                 self.taken = None;
             }
             ShortcutMsg::Remove(key) => {
+                if find(&key).is_some_and(Entry::is_read_only) {
+                    return (None, None);
+                }
                 remove_bind(&mut next, &key);
                 if self
                     .form
@@ -555,7 +614,10 @@ impl Draft {
                 }
             }
             ShortcutMsg::Reset(key) => {
-                if let Some(def) = default_binds().into_iter().find(|b| b.at(&key)) {
+                if find(&key).is_some_and(Entry::is_read_only) {
+                    return (None, None);
+                }
+                if let Some(def) = default_binds_for(caps).into_iter().find(|b| b.at(&key)) {
                     set_bind(&mut next, def, Some(&key));
                 } else {
                     remove_bind(&mut next, &key);
@@ -570,7 +632,7 @@ impl Draft {
                 self.confirm_reset_all = false;
             }
             ShortcutMsg::ConfirmResetAll => {
-                next = default_binds();
+                next = default_binds_for(caps);
                 self.done();
                 self.confirm_reset_all = false;
             }
@@ -715,7 +777,6 @@ impl Draft {
             return (None, None);
         };
         let entries = config.listing(triton_binds);
-        let same = |a: &str, b: &str| key_id(a) == key_id(b);
 
         match target {
             Target::Form => {
@@ -724,14 +785,8 @@ impl Draft {
                 };
                 form.key = Some(key.clone());
                 let editing = form.editing_key.as_deref();
-                let holder = entries.iter().find(|e| {
-                    same(&e.bind.key, &key) && !editing.is_some_and(|old| same(old, &key))
-                });
-                if let Some(holder) = holder {
-                    let fixed = match (&holder.from, holder.fixed) {
-                        (Origin::File(file), true) => Some(file.clone()),
-                        _ => None,
-                    };
+                if let Some(holder) = find_conflict(&entries, &key, editing) {
+                    let fixed = holder.read_only_reason();
                     self.taken = Some(Taken {
                         bind: None,
                         was: None,
@@ -747,14 +802,8 @@ impl Draft {
             Target::Move(entry) => {
                 let mut bind = entry.bind.clone();
                 bind.key = key;
-                let holder = entries
-                    .iter()
-                    .find(|e| same(&e.bind.key, &bind.key) && !same(&entry.bind.key, &bind.key));
-                if let Some(holder) = holder {
-                    let fixed = match (&holder.from, holder.fixed) {
-                        (Origin::File(file), true) => Some(file.clone()),
-                        _ => None,
-                    };
+                if let Some(holder) = find_conflict(&entries, &bind.key, Some(&entry.bind.key)) {
+                    let fixed = holder.read_only_reason();
                     self.taken = Some(Taken {
                         keys: bind.key.clone(),
                         by: holder.bind.name(),

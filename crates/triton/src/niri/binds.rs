@@ -2,9 +2,20 @@
 
 use super::owned::GENERATED_HEADER;
 use super::shortcuts::Bind;
+use super::version::NiriCapabilities;
 
-/// All default keybinds seeded into `triton/binds.kdl` (Dux Shell layout).
+/// All default keybinds seeded into `triton/binds.kdl` (Dux Shell layout,
+/// niri 26.04 compatibility floor).
 pub fn default_binds() -> Vec<Bind> {
+    default_binds_for(NiriCapabilities::default())
+}
+
+/// Default keybinds tailored to the detected niri capabilities.
+///
+/// On niri 26.12+, binds `XF86TouchpadToggle` to `toggle-touchpad` and
+/// suppresses niri's redundant screenshot notifications (`send-notification=false`,
+/// since Triton shows its own screenshot card).
+pub fn default_binds_for(caps: NiriCapabilities) -> Vec<Bind> {
     let mut binds: Vec<Bind> = DEFAULT_BINDS
         .iter()
         .map(|spec| {
@@ -14,6 +25,15 @@ pub fn default_binds() -> Vec<Bind> {
                     format!("spawn{args};")
                 }
                 Action::SpawnSh(cmd) => format!("spawn-sh \"{cmd}\";"),
+                Action::Niri(action)
+                    if caps.has_26_12_kdl()
+                        && matches!(
+                            action,
+                            "screenshot" | "screenshot-screen" | "screenshot-window"
+                        ) =>
+                {
+                    format!("{action} send-notification=false;")
+                }
                 Action::Niri(action) => format!("{action};"),
             };
             Bind {
@@ -26,6 +46,10 @@ pub fn default_binds() -> Vec<Bind> {
             }
         })
         .collect();
+
+    if caps.has_26_12_kdl() {
+        binds.push(Bind::new("XF86TouchpadToggle", "toggle-touchpad;"));
+    }
 
     for n in 1..=9 {
         binds.push(Bind::new(
@@ -418,5 +442,25 @@ mod tests {
             let id = key_id(&bind.key);
             assert!(seen.insert(id), "duplicate default keybind: {}", bind.key);
         }
+    }
+
+    #[test]
+    fn default_binds_for_26_12_gates_touchpad_and_silent_screenshots() {
+        use crate::niri::version::{NiriCapabilities, NiriVersion};
+
+        let v26_04 = render_binds(&default_binds_for(NiriCapabilities::fixed(
+            NiriVersion::V26_04,
+        )));
+        assert!(!v26_04.contains("toggle-touchpad"));
+        assert!(!v26_04.contains("send-notification=false"));
+
+        let binds_26_12 = default_binds_for(NiriCapabilities::fixed(NiriVersion::V26_12));
+        let rendered = render_binds(&binds_26_12);
+        assert!(rendered.contains("XF86TouchpadToggle { toggle-touchpad; }"));
+        assert!(rendered.contains("screenshot send-notification=false;"));
+        assert!(rendered.contains("screenshot-screen send-notification=false;"));
+        assert!(rendered.contains("screenshot-window send-notification=false;"));
+        let parsed = parse_binds(&rendered).expect("26.12 binds parse");
+        assert_eq!(parsed, binds_26_12);
     }
 }

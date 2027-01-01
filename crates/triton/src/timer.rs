@@ -47,6 +47,8 @@ pub enum TimerTag {
     Watchdog,
     /// Debounce external desktop theme sync (GTK CSS, niri theme, gsettings).
     ThemeSync,
+    /// Nudge offscreen windows to redraw after a dark/light variant change (niri 26.12+).
+    ForceFrameCallbacks,
     /// One of the Bar's own timers, for `output`.
     Bar(crate::surfaces::bar::BarTimer, OutputKey),
     /// One of the Dock's own timers, for `output`.

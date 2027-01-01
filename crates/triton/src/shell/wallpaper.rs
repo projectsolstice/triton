@@ -15,7 +15,6 @@ use super::writes::Target;
 use super::{SurfaceId, TritonShell};
 use crate::TimerTag;
 use crate::niri::owned;
-use crate::niri::owned::OWNED_DIR;
 use crate::state::{BackendMode, OutputKey, ShellEvent};
 use crate::surfaces::panel::PanelView;
 use crate::theme::wallpaper::{CROSSFADE_DURATION, WallpaperImage};
@@ -362,7 +361,7 @@ impl TritonShell {
         }
     }
 
-    fn previewing_wallpaper(&self) -> bool {
+    pub(super) fn previewing_wallpaper(&self) -> bool {
         self.state.panel.as_ref().is_some_and(|p| {
             p.is_open() && matches!(&p.view, PanelView::Wallpapers(v) if v.tried.is_some())
         })
@@ -455,7 +454,8 @@ impl TritonShell {
         let scheme = self.state.theme.scheme;
         let variant = self.state.theme.variant;
         let bar_mode = self.state.prefs.bar_mode;
-        let snapshot = (scheme, variant, bar_mode);
+        let caps = self.state.niri_caps;
+        let snapshot = (scheme, variant, bar_mode, caps.has_26_12_kdl());
         if self.last_synced_theme == Some(snapshot) {
             return;
         }
@@ -464,7 +464,8 @@ impl TritonShell {
         let state_root = cfg.state_root.clone();
         let work = move || {
             let mut errors = Vec::new();
-            if let Err(err) = pipeline::sync_config_files_for_bar(&root, &scheme, variant, bar_mode)
+            if let Err(err) =
+                pipeline::sync_config_files_for(&root, &scheme, variant, bar_mode, caps)
             {
                 errors.push(err.to_string());
             }
@@ -479,12 +480,10 @@ impl TritonShell {
                 Err(errors.join("; "))
             }
         };
-        // One job for the lot: only the latest colours matter.
-        let key = cfg
-            .config_root
-            .join("niri")
-            .join(OWNED_DIR)
-            .join("theme.kdl");
+        // One job for the lot: only the latest colours matter. Use a distinct
+        // queue key from `sync_layer_rules` (`theme.kdl`) so capability updates
+        // never cancel a pending GTK/terminal/palette write.
+        let key = cfg.config_root.join("triton").join("theme-sync");
         self.write(
             Target::Other,
             key,
@@ -526,8 +525,10 @@ impl TritonShell {
         }
         let scheme = self.state.theme.scheme;
         let (variant, bar_mode) = (self.state.theme.variant, self.state.prefs.bar_mode);
-        let write =
-            move |dir: PathBuf| owned::write_theme(&dir, &scheme, variant, bar_mode).map(drop);
+        let caps = self.state.niri_caps;
+        let write = move |dir: PathBuf| {
+            owned::write_theme_for(&dir, &scheme, variant, bar_mode, caps).map(drop)
+        };
         let failed = "Could not update niri's theme";
         self.write_niri(Target::Other, "theme.kdl", failed, write);
     }

@@ -117,6 +117,9 @@ pub enum ShellMessage {
     NotificationBellClicked,
     /// User clicked the Bar launcher button.
     LauncherClicked,
+    /// First key typed in niri 26.12's Overview (`focus-on-type-in-overview`),
+    /// carrying the output name and the forwarded key press.
+    OverviewType(String, crate::keys::KeyPress),
     /// The pointer is at the very top of an output.
     BarEdge(OutputKey),
     /// User clicked the Bar's background apps button.
@@ -292,9 +295,20 @@ pub struct TritonShell {
     theme_sync: Option<ThemeSyncConfig>,
     /// Debounce flag: an external theme sync is owed when `TimerTag::ThemeSync` fires.
     theme_sync_dirty: bool,
+    /// Coalesced flag: nudge offscreen windows via `ForceSendFrameCallbacks`
+    /// after a dark/light variant transition propagates (niri 26.12+).
+    frame_callbacks_dirty: bool,
+    /// True when the currently open launcher was revealed by typing in Overview
+    /// (`focus-on-type-in-overview`), so closing Overview dismisses it cleanly.
+    launcher_from_overview: bool,
     portal_theme_pending: bool,
-    /// Last synced `(scheme, variant, bar_mode)` to skip redundant external writes.
-    last_synced_theme: Option<(Scheme, triton_design::color::Variant, crate::state::BarMode)>,
+    /// Last synced `(scheme, variant, bar_mode, has_26_12_kdl)` to skip redundant external writes.
+    last_synced_theme: Option<(
+        Scheme,
+        triton_design::color::Variant,
+        crate::state::BarMode,
+        bool,
+    )>,
     /// Single-worker latest-wins wallpaper decoder.
     wallpaper_decoder: crate::theme::wallpaper::WallpaperDecoder,
 }
@@ -357,6 +371,8 @@ impl TritonShell {
             fade_armed: false,
             theme_sync: None,
             theme_sync_dirty: false,
+            frame_callbacks_dirty: false,
+            launcher_from_overview: false,
             portal_theme_pending: false,
             last_synced_theme: None,
             wallpaper_decoder: crate::theme::wallpaper::WallpaperDecoder::default(),
@@ -364,6 +380,11 @@ impl TritonShell {
         let initial_outputs = shell.state.outputs.clone();
         shell.sync_output_registry(&initial_outputs, now);
         shell
+    }
+
+    /// Seed niri version capabilities discovered during startup before IPC connects.
+    pub fn set_niri_caps(&mut self, caps: crate::niri::version::NiriCapabilities) {
+        self.state.niri_caps = caps;
     }
 
     /// Borrow the active [`BarController`].
@@ -791,6 +812,12 @@ impl TritonShell {
                 let output = self.output_name(id.output).map(str::to_owned);
                 self.toggle_panel(PanelKind::Launcher, output, now)
             }
+            ShellMessage::OverviewType(output, press) => {
+                let mut cmds = self.open_panel(PanelKind::Launcher, Some(output), now);
+                self.launcher_from_overview = true;
+                cmds.extend(self.update_launcher(LauncherMsg::Key(press), now));
+                cmds
+            }
             ShellMessage::Notify(msg) => self.update_notifications(msg, now),
             ShellMessage::Media(msg) => self.update_media(Some(id), msg, now),
             ShellMessage::Centre(msg) => self.update_centre(Some(id), msg, now),
@@ -843,6 +870,15 @@ impl TritonShell {
             TimerTag::Watchdog => self.feed_watchdog(),
             TimerTag::ThemeSync => {
                 self.flush_external_theme();
+                Vec::new()
+            }
+            TimerTag::ForceFrameCallbacks => {
+                if self.previewing_wallpaper() {
+                    // Defer until the preview ends instead of dropping a real transition.
+                    self.frame_callbacks_dirty = true;
+                } else if self.state.niri_caps.has_26_12_ipc() {
+                    self.niri_action(NiriAction::ForceSendFrameCallbacks);
+                }
                 Vec::new()
             }
             TimerTag::Bar(timer, output) => {
@@ -937,6 +973,28 @@ impl ShellApp for TritonShell {
                 id,
                 panel::surface_spec(open, self.state.prefs.bar_mode, self.state.prefs.dock_mode),
             ));
+        } else if self.state.overview_open
+            && self.state.panel.is_none()
+            && self.state.niri_caps.has_26_12_ipc()
+        {
+            // Dormant OnDemand launcher surface per output for niri 26.12's
+            // `focus-on-type-in-overview`: empty input region so pointer clicks
+            // and drags pass through to Overview, waking only when a letter is typed.
+            for output in &self.state.outputs {
+                if let Some(id) = self.surface_id(PanelKind::Launcher.role(), &output.name) {
+                    specs.push((
+                        id,
+                        SurfaceSpec {
+                            keyboard: SurfaceKeyboard::OnDemand,
+                            shaped_input: true,
+                            ..SurfaceSpec::fullscreen_overlay(
+                                PanelKind::Launcher.namespace(),
+                                &output.name,
+                            )
+                        },
+                    ));
+                }
+            }
         }
 
         if let Some(open) = self.state.switcher.as_ref().filter(|s| s.open)
@@ -1039,6 +1097,33 @@ impl ShellApp for TritonShell {
                     );
                     panel::view(open, &self.state, cutout, ctx)
                 }
+                None if id.role == PanelKind::Launcher.role()
+                    && self.state.overview_open
+                    && self.state.niri_caps.has_26_12_ipc() =>
+                {
+                    let output = self.output_name(id.output).unwrap_or("").to_owned();
+                    triton_engine::col().w_full().h_full().on_surface_key(
+                        move |event: &triton_engine::InputEvent| {
+                            let triton_engine::InputEvent::KeyDown {
+                                utf8, modifiers, ..
+                            } = event
+                            else {
+                                return None;
+                            };
+                            if modifiers.ctrl || modifiers.alt || modifiers.logo {
+                                return None;
+                            }
+                            let typed = utf8
+                                .as_deref()
+                                .is_some_and(|s| !s.is_empty() && !s.chars().all(char::is_control));
+                            if !typed {
+                                return None;
+                            }
+                            let press = crate::keys::KeyPress::from_event(event)?;
+                            Some(ShellMessage::OverviewType(output.clone(), press))
+                        },
+                    )
+                }
                 _ => box_(),
             },
             SurfaceRole::Toasts => toasts::view(&self.state, self.toast_top(id), ctx),
@@ -1131,6 +1216,8 @@ impl ShellApp for TritonShell {
         cmds.extend(self.feed_watchdog());
         cmds.extend(self.follow_monitor(now));
         cmds.extend(self.follow_schedule(now));
+        // Startup schedule alignment should not trigger a post-transition nudge.
+        self.frame_callbacks_dirty = false;
         // Set for a while before a restart: end now, or keep watching.
         cmds.extend(self.follow_keep_awake(now));
         cmds.extend(self.follow_dnd(now));

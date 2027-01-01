@@ -154,6 +154,11 @@ fn serve_conn(stream: UnixStream, cfg: &MockConfig, reqs: &mpsc::Sender<String>)
             Ok(_) => {}
         }
         let request = line.trim().to_owned();
+        if request == "\"Version\"" {
+            writeln!(writer, "{{\"Ok\":{{\"Version\":\"26.12 (916ab0a)\"}}}}")
+                .expect("write version reply");
+            continue;
+        }
         let _ = reqs.send(request.clone());
         match request.as_str() {
             "\"Outputs\"" => {
@@ -662,5 +667,112 @@ fn screencasts_are_followed_and_can_be_stopped() {
     assert_eq!(
         mock.next_request(),
         r#"{"Action":{"StopCast":{"session_id":7}}}"#
+    );
+}
+
+#[test]
+fn niri_26_12_version_touchpad_osd_and_force_frame_callbacks() {
+    let mock = MockNiri::start(
+        "niri-26-12",
+        MockConfig::events(vec![
+            // Initial state on connect: must be suppressed.
+            r#"{"TouchpadToggled":{"on":true}}"#.to_owned(),
+            // Duplicate of initial state: must be suppressed.
+            r#"{"TouchpadToggled":{"on":true}}"#.to_owned(),
+            // Real runtime toggles: must be delivered.
+            r#"{"TouchpadToggled":{"on":false}}"#.to_owned(),
+            r#"{"TouchpadToggled":{"on":false}}"#.to_owned(),
+            r#"{"TouchpadToggled":{"on":true}}"#.to_owned(),
+        ]),
+    );
+    let (tx, rx) = event_channel::<ShellEvent>();
+    let ipc = NiriIpc::connect_to(mock.socket_path(), tx).expect("connect");
+
+    let events = collect_until(&rx, 3, Duration::from_secs(5), |e| {
+        matches!(
+            e,
+            ShellEvent::NiriVersion(_) | ShellEvent::TouchpadToggled(_)
+        )
+    });
+    assert!(
+        events.iter().any(
+            |e| matches!(e, ShellEvent::NiriVersion(Some(v)) if v.major == 26 && v.minor == 12)
+        ),
+        "expected NiriVersion(26.12), got {events:?}"
+    );
+    let toggles: Vec<bool> = events
+        .iter()
+        .filter_map(|e| match e {
+            ShellEvent::TouchpadToggled(on) => Some(*on),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(toggles, [false, true]);
+
+    assert_eq!(mock.next_request(), "\"EventStream\"");
+    ipc.action_sink().send(NiriAction::ForceSendFrameCallbacks);
+    assert_eq!(
+        mock.next_request(),
+        r#"{"Action":{"ForceSendFrameCallbacks":{}}}"#
+    );
+}
+
+#[test]
+fn overview_type_to_search_and_theme_callbacks_gate_on_26_12() {
+    let now = Instant::now();
+    let mut shell = TritonShell::new(BackendMode::Fake);
+    shell.on_outputs_changed(
+        &[triton_engine::OutputInfo {
+            name: "eDP-1".to_owned(),
+            physical_size: Some((1920, 1080)),
+            logical_position: Some((0, 0)),
+            logical_size: Some((1920, 1080)),
+            scale_factor: 1,
+        }],
+        now,
+    );
+
+    // On 26.04 (default / older compositor), overview does not mount dormant launcher.
+    shell.handle_event(ShellEvent::OverviewChanged(true), now);
+    let has_launcher = |s: &TritonShell| {
+        s.surfaces().into_iter().any(|(id, spec)| {
+            id.role == SurfaceRole::Panel(triton::surfaces::panel::PanelKind::Launcher)
+                && spec.keyboard == triton_engine::SurfaceKeyboard::OnDemand
+                && spec.shaped_input
+        })
+    };
+    assert!(!has_launcher(&shell));
+
+    // Once niri reports 26.12, overview mounts the dormant OnDemand launcher.
+    shell.handle_event(
+        ShellEvent::NiriVersion(Some(triton::niri::version::NiriVersion::V26_12)),
+        now,
+    );
+    assert!(has_launcher(&shell));
+
+    // Dark -> Light triggers ForceFrameCallbacks timer, which fires the IPC action.
+    let cmds = shell.handle_event(
+        ShellEvent::ApplyTheme {
+            scheme: None,
+            variant: Some(triton_design::color::Variant::Light),
+            mean_luminance: None,
+        },
+        now,
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            triton_engine::AppCommand::ScheduleTimer {
+                tag: triton::TimerTag::ForceFrameCallbacks,
+                ..
+            }
+        )),
+        "expected ForceFrameCallbacks timer on dark->light switch"
+    );
+    shell.on_timer(triton::TimerTag::ForceFrameCallbacks, now);
+    assert!(
+        shell
+            .sent_actions()
+            .contains(&NiriAction::ForceSendFrameCallbacks)
     );
 }
