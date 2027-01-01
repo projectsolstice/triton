@@ -174,7 +174,7 @@ fn writes_gtk3_gtk4_css_and_niri_colors_atomically_into_explicit_config_root() {
     let light = extract_scheme(&img, Variant::Light);
 
     // GTK 3 is pure @define-color tokens; GTK 4 adds libadwaita 1.6+ :root
-    // custom properties (with opaque grounded sidebar and window radius token)
+    // custom properties (with opaque grounded sidebar)
     // plus navigation-sidebar selection/backdrop colours — never layout rules.
     for variant in [Variant::Dark, Variant::Light] {
         let scheme = extract_scheme(&img, variant);
@@ -210,7 +210,7 @@ fn writes_gtk3_gtk4_css_and_niri_colors_atomically_into_explicit_config_root() {
             "--sidebar-backdrop-color: {};",
             hex6(scheme.surface_container_low)
         )));
-        assert!(gtk4.contains("--window-radius: 20px;"));
+        assert!(!gtk4.contains("radius"));
         assert!(
             !gtk4.contains("window.background"),
             "GTK 4 must not override window.background with translucent blur"

@@ -2,13 +2,12 @@
 //! Material 3 Futura [`Scheme`] and [`Variant`].
 //!
 //! Keeps styling durable and toolkit-native — semantic palette tokens,
-//! libadwaita 1.6+ CSS custom properties (`--window-radius`, opaque grounded
+//! libadwaita 1.6+ CSS custom properties (opaque grounded
 //! sidebar, true Triton surface ladder), and navigation selection/backdrop
 //! colors — without reconstructing widget internals or altering app layout.
 
 use triton_design::color::{Color, Scheme, Variant};
 use triton_design::material::{self, ShadowToken};
-use triton_design::shape::RADII;
 
 use crate::theme::pipeline::hex6;
 
@@ -107,12 +106,10 @@ impl GtkPalette {
 
 /// Render the GTK 4 / libadwaita 1.6+ stylesheet from a [`Scheme`] and [`Variant`].
 ///
-/// Palette tokens, `:root` custom properties (including `--window-radius` from
-/// `triton-design`), and navigation-sidebar selection/backdrop colors only —
-/// never layout, spacing, or internal widget-tree overrides.
+/// Leave window geometry to libadwaita so it can square tiled and maximized
+/// windows and choose the native radius for floating windows.
 pub fn render_gtk4_css(scheme: &Scheme, variant: Variant) -> String {
     let p = GtkPalette::from_scheme(scheme, variant);
-    let window_radius = RADII.lg as u32;
 
     format!(
         "{GENERATED_CSS_HEADER}\
@@ -192,7 +189,6 @@ pub fn render_gtk4_css(scheme: &Scheme, variant: Variant) -> String {
   --secondary-sidebar-backdrop-color: {surface_low};
   --shade-color: {shade};
   --scrollbar-outline-color: {scrollbar_outline};
-  --window-radius: {window_radius}px;
 }}
 
 .navigation-sidebar row:selected,

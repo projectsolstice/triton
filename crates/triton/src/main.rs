@@ -260,7 +260,6 @@ fn run_daemon(args: &DaemonArgs) -> Result<()> {
     if args.backend == BackendMode::RealServices {
         app.set_niri_caps(triton::niri::version::NiriCapabilities::detect_for_install());
         install_niri_config(&app);
-        configure_theme_sync(&mut app);
         app.use_locale_week();
     }
 
@@ -271,6 +270,9 @@ fn run_daemon(args: &DaemonArgs) -> Result<()> {
         } else {
             connect_services(&mut app, event_tx.clone());
         }
+        // set_theme_sync immediately publishes the backdrop, so establish
+        // whether this is a simulated session before configuring it.
+        configure_theme_sync(&mut app);
         // Now that services are connected, sync gsettings (color-scheme,
         // gtk-theme, accent-color) and greeter/lock backdrop from the initial
         // wallpaper palette so first boot matches immediately.
