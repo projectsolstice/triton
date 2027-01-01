@@ -449,10 +449,19 @@ pub(crate) fn initial(
     }
     let expected = if require_choice { path } else { None };
     if let Some(kept) = dirs.iter().find_map(|dir| kept_wallpaper(dir, expected)) {
+        if !require_choice {
+            tracing::info!(
+                system_background = kept.image.path.starts_with("/usr/share/backgrounds"),
+                "using cached login backdrop"
+            );
+        }
         return (
             accent.or_else(|| Some(theme_from(kept.image.seed))),
             Backdrop::Pending(kept.image.data),
         );
+    }
+    if !require_choice && path.is_some() {
+        tracing::info!("no usable login backdrop cache, trying fallback wallpaper");
     }
     if let Some((image, theme)) = path.and_then(decode) {
         return (accent.or(Some(theme)), Backdrop::Pending(image));

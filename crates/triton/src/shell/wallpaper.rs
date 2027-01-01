@@ -371,18 +371,25 @@ impl TritonShell {
     /// beside the remembered wallpaper, and the login screen's own folder,
     /// which `dist/greetd/enable.sh` makes, on the real session.
     fn screen_dirs(&self) -> Vec<PathBuf> {
+        self.screen_dirs_with_greeter(Path::new(backdrop::GREETER_DIR))
+    }
+
+    fn screen_dirs_with_greeter(&self, greeter: &Path) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = (self.files.wallpaper.as_deref())
             .and_then(Path::parent)
             .map(Path::to_path_buf)
             .into_iter()
             .collect();
+        // Nested niri uses RealServices and in-memory GSettings, but
+        // /var/lib is still shared with the host.
         let real = self.state.backend == BackendMode::RealServices
+            && !self.simulates_services()
             && self
                 .theme_sync
                 .as_ref()
                 .is_some_and(|cfg| cfg.apply_gsettings);
-        if real && Path::new(backdrop::GREETER_DIR).is_dir() {
-            dirs.push(PathBuf::from(backdrop::GREETER_DIR));
+        if real && greeter.is_dir() {
+            dirs.push(greeter.to_path_buf());
         }
         dirs
     }
@@ -588,5 +595,30 @@ fn keep_picture_soon(wallpaper: PathBuf, cover: (u32, u32), dirs: Vec<PathBuf>) 
         .spawn(keep)
     {
         warn!(%err, "the lock screen keeps its old picture");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_session_keeps_only_its_own_lock_screen_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let greeter = root.path().join("greeter");
+        std::fs::create_dir(&greeter).unwrap();
+        let mut app = TritonShell::new(BackendMode::RealServices);
+        app.files.wallpaper = Some(state.join("wallpaper"));
+        app.theme_sync = Some(pipeline::ThemeSyncConfig::real_services(
+            root.path().join("config"),
+        ));
+        assert_eq!(
+            app.screen_dirs_with_greeter(&greeter),
+            [state.clone(), greeter.clone()]
+        );
+
+        app.simulate_services();
+        assert_eq!(app.screen_dirs_with_greeter(&greeter), [state]);
     }
 }
